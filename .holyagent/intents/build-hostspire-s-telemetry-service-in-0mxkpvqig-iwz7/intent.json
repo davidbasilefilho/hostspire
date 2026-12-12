@@ -34,7 +34,8 @@
       "State records are public: they never hold absolute or home paths, user names, email addresses, or the hardware, software and games of a real machine. Paths are relative to the repository, and reports are cleaned before an assignment is closed",
       "Owner: nothing of the project is compiled or tested on the development machine; CI does it. The remote is updated as needed, and changes that the CI pipeline requires on main may be pushed there",
       "Owner approved: merging pull requests into dev once CI passes on the three systems and the review has no open problem; the reconcile deploy key (created); protecting main, dev and release tags once CI passes; on the owner's machine, reading the GPU and installing the service from a CI binary, when no game is running; using the owner's browser when needed",
-      "Still needs the owner: the first publication to crates.io with a token only the owner handles, turning publishing on, and the release pull request from dev to main"
+      "Still needs the owner: the first publication to crates.io with a token only the owner handles, turning publishing on, and the release pull request from dev to main",
+      "Owner: the service updates itself. It runs its own copy, picks up a newly installed version, optionally installs stable releases through cargo binstall, and goes back when an update fails (docs/design.md, Updates)"
     ]
   },
   "createdAt": "2026-12-12T17:57:01.816Z"
