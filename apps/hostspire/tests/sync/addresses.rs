@@ -15,12 +15,12 @@ fn only_addresses_that_cannot_carry_a_credential_or_reach_a_local_path_are_accep
         assert!(check_remote(accepted).is_ok(), "{accepted}");
     }
     for refused in [
-        "https://alice:s3cret@example.org/owner/data.git",
+        "https://alice:canary@example.org/owner/data.git",
         "https://alice@example.org/owner/data.git",
         "https://example.org/owner/data.git?token=abc",
         "https://example.org/owner/data.git#fragment",
         "https://example.org",
-        "ssh://alice:s3cret@example.org/owner/data.git",
+        "ssh://alice:canary@example.org/owner/data.git",
         "http://example.org/owner/data.git",
         "git://example.org/owner/data.git",
         "file:///srv/data.git",

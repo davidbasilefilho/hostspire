@@ -153,25 +153,22 @@ mod tests {
     fn credentials_in_what_git_prints_are_hidden() {
         for (input, secret) in [
             (
-                "fatal: unable to access 'https://alice:s3cr3t@example.com/x.git/': timed out",
-                "s3cr3t",
+                "fatal: unable to access 'https://alice:canary@example.com/x.git/': timed out",
+                "canary",
             ),
             (
-                "fatal: unable to access 'https://ghp_abcdefghijklmnopqrstuvwxyz0123456789@example.com/x.git'",
+                "fatal: unable to access 'https://ghp_canary@example.com/x.git'",
                 "ghp_",
             ),
             (
-                "remote: Invalid username or password. info=password=s3cr3t&x=1",
-                "s3cr3t",
+                "remote: Invalid username or password. info=password=canary&x=1",
+                "canary",
             ),
-            ("> Authorization: Basic czNjcjN0", "czNjcjN0"),
+            ("> Authorization: Basic Y2FuYXJ5", "Y2FuYXJ5"),
+            ("failed with token github_pat_canary", "github_pat_"),
             (
-                "failed with token github_pat_11ABCDEFG0abcdefghijkl_mnopqrstuvwxyz",
-                "github_pat_11",
-            ),
-            (
-                "ssh://deploy:s3cr3t@example.com/x.git and https://bob:s3cr3t@host/y",
-                "s3cr3t",
+                "ssh://deploy:canary@example.com/x.git and https://bob:canary@host/y",
+                "canary",
             ),
         ] {
             let redacted = redact(input);
@@ -184,7 +181,7 @@ mod tests {
     fn addresses_are_replaced_whole_and_the_rest_is_kept_and_bounded() {
         assert_eq!(
             redact(
-                "fatal: unable to access 'https://alice:s3cr3t@example.com/x.git/': Could not resolve host"
+                "fatal: unable to access 'https://alice:canary@example.com/x.git/': Could not resolve host"
             ),
             "fatal: unable to access '<url>': Could not resolve host"
         );

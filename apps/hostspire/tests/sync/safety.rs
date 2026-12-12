@@ -12,7 +12,7 @@ use super::sync::{Config, Selection, SyncError, Synchroniser};
 fn credentials_never_reach_errors_logs_or_stored_state() {
     // Catches a password typed in the address, or put there by an insteadOf rewrite, showing up in
     // an error, a log line or a file of the synchronisation folder.
-    let secret = "s3cretToken";
+    let secret = "canaryToken";
     let world = World::new(
         "credentials",
         &format!(
