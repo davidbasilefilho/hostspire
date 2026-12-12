@@ -343,6 +343,14 @@ name = "hostspire-collect"
 version = "0.1.0"
 dependencies = [
  "hostspire-model",
+ "hostspire-platform",
+ "proptest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "time",
+ "uuid",
 ]
 
 [[package]]
