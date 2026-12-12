@@ -1,0 +1,190 @@
+//! The service as a LaunchAgent that starts at login.
+//!
+//! launchd restarts a job that exits with a failure after `ThrottleInterval` seconds, with no
+//! limit on the number of restarts, so "at most 3 in 10 minutes" is not expressible: the restart
+//! delay is 30 seconds and launchd keeps trying.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use crate::command;
+use crate::service::{
+    InstallOutcome, Mechanism, RunState, ServiceError, ServiceSpec, ServiceStatus,
+    compare, write_if_changed, xml_escape, xml_unescape,
+};
+
+const TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The macOS implementation of the service interface.
+pub(crate) struct System;
+
+/// The LaunchAgent property list.
+pub(crate) fn render_plist(spec: &ServiceSpec) -> String {
+    let arguments = std::iter::once(spec.program.to_string_lossy().into_owned())
+        .chain(spec.arguments.iter().cloned())
+        .map(|argument| format!("    <string>{}</string>\n", xml_escape(&argument)))
+        .collect::<String>();
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+<plist version=\"1.0\">\n\
+<dict>\n\
+  <key>Label</key>\n  <string>{label}</string>\n\
+  <key>ProgramArguments</key>\n  <array>\n{arguments}  </array>\n\
+  <key>RunAtLoad</key>\n  <true/>\n\
+  <key>KeepAlive</key>\n  <dict>\n    <key>SuccessfulExit</key>\n    <false/>\n  </dict>\n\
+  <key>ThrottleInterval</key>\n  <integer>30</integer>\n\
+  <key>ProcessType</key>\n  <string>Background</string>\n\
+  <key>LowPriorityIO</key>\n  <true/>\n\
+  <key>Nice</key>\n  <integer>10</integer>\n\
+</dict>\n\
+</plist>\n",
+        label = xml_escape(&spec.name),
+    )
+}
+
+/// The first `ProgramArguments` string, which is the executable.
+pub(crate) fn parse_program(plist: &str) -> Option<String> {
+    let after = plist.split("<key>ProgramArguments</key>").nth(1)?;
+    let start = after.find("<string>")? + "<string>".len();
+    let end = after[start..].find("</string>")? + start;
+    Some(xml_unescape(&after[start..end]))
+}
+
+/// Reads the `state = ...` line of `launchctl print`.
+pub(crate) fn parse_state(print: &str) -> RunState {
+    let value = |key: &str| {
+        print
+            .lines()
+            .map(str::trim)
+            .find_map(|line| line.strip_prefix(key))
+            .map(|rest| rest.trim_start_matches([' ', '=']).trim())
+    };
+    if value("state").is_some_and(|state| state == "running") {
+        return RunState::Running;
+    }
+    // `last exit code = 0` after a clean exit, a non-zero number after a failure and
+    // `(never exited)` before the first exit.
+    match value("last exit code").and_then(|code| code.parse::<i64>().ok()) {
+        Some(code) if code != 0 => RunState::Failed,
+        _ => RunState::Stopped,
+    }
+}
+
+fn plist_path(name: &str) -> Result<PathBuf, ServiceError> {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .ok_or_else(|| ServiceError::Unavailable("the home folder is unknown".to_owned()))?;
+    Ok(home.join("Library").join("LaunchAgents").join(format!("{name}.plist")))
+}
+
+fn launchctl(step: &'static str, arguments: &[&str]) -> Result<command::Captured, ServiceError> {
+    command::run(std::path::Path::new("/bin/launchctl"), arguments, TIMEOUT)
+        .map_err(|detail| ServiceError::Tool { step, detail })
+}
+
+/// `gui/<uid>`, the domain of the logged-in user's agents.
+fn domain() -> Result<String, ServiceError> {
+    let output = command::run(std::path::Path::new("/usr/bin/id"), &["-u"], TIMEOUT)
+        .map_err(|detail| ServiceError::Tool { step: "finding the user", detail })?;
+    let uid = output.stdout.trim();
+    if output.success && !uid.is_empty() && uid.chars().all(|c| c.is_ascii_digit()) {
+        Ok(format!("gui/{uid}"))
+    } else {
+        Err(ServiceError::Unavailable("the user id could not be read".to_owned()))
+    }
+}
+
+fn checked(step: &'static str, arguments: &[&str]) -> Result<(), ServiceError> {
+    let output = launchctl(step, arguments)?;
+    if output.success {
+        Ok(())
+    } else {
+        let detail = output.stderr.lines().find(|line| !line.trim().is_empty());
+        Err(ServiceError::Tool {
+            step,
+            detail: detail.unwrap_or("launchctl failed; is the user logged in?").trim().to_owned(),
+        })
+    }
+}
+
+/// The output of `launchctl print` when the agent is loaded.
+fn loaded(name: &str) -> Result<Option<String>, ServiceError> {
+    let target = format!("{}/{name}", domain()?);
+    let output = launchctl("reading the agent state", &["print", &target])?;
+    Ok(output.success.then_some(output.stdout))
+}
+
+impl Mechanism for System {
+    fn registration(spec: &ServiceSpec) -> Result<String, ServiceError> {
+        Ok(render_plist(spec))
+    }
+
+    fn install(spec: &ServiceSpec) -> Result<InstallOutcome, ServiceError> {
+        let plist = Self::registration(spec)?;
+        let path = plist_path(&spec.name)?;
+        let outcome = write_if_changed(&path, &plist)?;
+        let target = format!("{}/{}", domain()?, spec.name);
+        match (outcome, loaded(&spec.name)?) {
+            // Already registered with the same content: nothing to do, a running job keeps running.
+            (InstallOutcome::Unchanged, Some(_)) => {}
+            // launchd keeps the old definition until the agent is unloaded, which stops it. It is
+            // loaded again below and started again when it ran before.
+            (_, Some(previous)) => {
+                let was_running = parse_state(&previous) == RunState::Running;
+                checked("unloading the old definition", &["bootout", &target])?;
+                checked("loading the agent", &["bootstrap", &domain()?, &path.to_string_lossy()])?;
+                if was_running {
+                    checked("starting the agent", &["kickstart", &target])?;
+                }
+            }
+            (_, None) => checked("loading the agent", &["bootstrap", &domain()?, &path.to_string_lossy()])?,
+        }
+        Ok(outcome)
+    }
+
+    fn uninstall(name: &str) -> Result<(), ServiceError> {
+        let path = plist_path(name)?;
+        if loaded(name)?.is_some() {
+            checked("unloading the agent", &["bootout", &format!("{}/{name}", domain()?)])?;
+        }
+        if path.is_file() {
+            std::fs::remove_file(&path).map_err(|source| ServiceError::File { action: "removed", source })?;
+        }
+        Ok(())
+    }
+
+    fn start(name: &str) -> Result<(), ServiceError> {
+        let path = plist_path(name)?;
+        if !path.is_file() {
+            return Err(ServiceError::NotInstalled);
+        }
+        if loaded(name)?.is_none() {
+            checked("loading the agent", &["bootstrap", &domain()?, &path.to_string_lossy()])?;
+        }
+        checked("starting the agent", &["kickstart", &format!("{}/{name}", domain()?)])
+    }
+
+    fn stop(name: &str) -> Result<(), ServiceError> {
+        if !plist_path(name)?.is_file() {
+            return Err(ServiceError::NotInstalled);
+        }
+        if loaded(name)?.is_some() {
+            // The daemon leaves with a success code on SIGTERM, so KeepAlive does not restart it.
+            checked("stopping the agent", &["kill", "SIGTERM", &format!("{}/{name}", domain()?)])?;
+        }
+        Ok(())
+    }
+
+    fn status(spec: &ServiceSpec) -> Result<ServiceStatus, ServiceError> {
+        let expected = Self::registration(spec)?;
+        let registered = std::fs::read_to_string(plist_path(&spec.name)?).ok();
+        let registration = compare(&expected, registered.as_deref(), parse_program);
+        let run = match loaded(&spec.name)? {
+            Some(print) => parse_state(&print),
+            None => RunState::Stopped,
+        };
+        Ok(ServiceStatus { registration, run })
+    }
+}
