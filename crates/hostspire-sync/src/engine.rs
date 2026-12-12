@@ -600,7 +600,7 @@ impl Synchroniser {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use std::process::{Command, Stdio};
 
@@ -609,7 +609,6 @@ mod tests {
     /// Catches a lock that outlives its owner when a child process, forked meanwhile by another
     /// thread of the daemon, still holds a copy of the descriptor: the next step of the folder would
     /// find it busy.
-    #[cfg(unix)]
     #[test]
     #[cfg_attr(miri, ignore)]
     fn the_lock_is_free_again_even_when_a_child_holds_a_copy_of_its_descriptor() {
