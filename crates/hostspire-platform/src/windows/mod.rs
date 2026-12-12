@@ -24,7 +24,7 @@ const BATTERY_FLAG_NONE: u8 = 128;
 const UNKNOWN: u8 = 255;
 
 impl Source for Battery {
-    fn read(&mut self, _context: &mut Context<'_>, out: &mut Vec<Observation>) -> SourceStatus {
+    fn read(&mut self, _context: &mut Context, out: &mut Vec<Observation>) -> SourceStatus {
         const NAME: &str = "windows.battery";
         let Some(status) = system::power_status() else {
             return SourceStatus::unavailable(NAME, BATTERY, "the power status could not be read");

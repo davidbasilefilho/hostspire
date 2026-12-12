@@ -128,7 +128,9 @@ pub enum ServiceError {
 /// The one interface every system implements with the same signatures, so a missing function
 /// fails to compile on every system.
 pub(crate) trait Mechanism {
-    /// The registration this version writes, as text, without touching the system.
+    /// The registration this version writes, as text, without touching the system. On Windows
+    /// only the tests ask for it, because the scheduler rewrites what it stores.
+    #[cfg(any(not(windows), test))]
     fn registration(spec: &ServiceSpec) -> Result<String, ServiceError>;
     /// Registers the service to start at login, or updates the registration, and changes
     /// nothing else: a service that runs keeps running, and a new registration does not start

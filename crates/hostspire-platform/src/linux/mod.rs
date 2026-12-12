@@ -177,7 +177,7 @@ pub(crate) fn label_gpu(labels: &mut GpuLabels, bus: Option<u32>) -> String {
 }
 
 impl Source for Hwmon {
-    fn read(&mut self, context: &mut Context<'_>, out: &mut Vec<Observation>) -> SourceStatus {
+    fn read(&mut self, context: &mut Context, out: &mut Vec<Observation>) -> SourceStatus {
         let readings = read_hwmon(&self.root);
         if readings.is_empty() {
             return SourceStatus::unavailable(
@@ -247,7 +247,7 @@ pub(crate) fn read_battery(root: &Path) -> Option<(f64, Option<f64>)> {
 }
 
 impl Source for Battery {
-    fn read(&mut self, _context: &mut Context<'_>, out: &mut Vec<Observation>) -> SourceStatus {
+    fn read(&mut self, _context: &mut Context, out: &mut Vec<Observation>) -> SourceStatus {
         match read_battery(&self.root) {
             Some((charge, watts)) => {
                 out.extend(Observation::new(Quantity::BatteryCharge, None, charge));
@@ -670,7 +670,6 @@ pub(crate) fn game_roots() -> crate::games::GameRoots {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::source::GpuLabels;
 
     fn write(root: &Path, relative: &str, text: &str) {
         let path = root.join(relative);
@@ -679,11 +678,7 @@ mod tests {
     }
 
     fn read_all(source: &mut dyn Source) -> (Vec<Observation>, SourceStatus) {
-        let mut labels = GpuLabels::default();
-        let mut context = Context {
-            swap_total_bytes: 0,
-            gpus: &mut labels,
-        };
+        let mut context = Context::default();
         let mut out = Vec::new();
         let status = source.read(&mut context, &mut out);
         (out, status)

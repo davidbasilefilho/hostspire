@@ -64,7 +64,7 @@ fn load() -> Result<Nvml, String> {
 }
 
 impl Source for NvidiaSource {
-    fn read(&mut self, context: &mut Context<'_>, out: &mut Vec<Observation>) -> SourceStatus {
+    fn read(&mut self, context: &mut Context, out: &mut Vec<Observation>) -> SourceStatus {
         let nvml = match &self.state {
             Ok(nvml) => nvml,
             Err(reason) => return SourceStatus::unavailable(NAME, PROVIDES, reason.clone()),

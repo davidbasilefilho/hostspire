@@ -10,7 +10,7 @@ use sysinfo::{
 };
 
 use crate::os;
-use crate::source::{Context, ForegroundSource, GpuLabels, Source};
+use crate::source::{Context, ForegroundSource, Source};
 use crate::types::{Foreground, Observation, ProcessInfo, Quantity, SourceStatus, Tick};
 
 /// How a [`Sampler`] behaves.
@@ -48,14 +48,13 @@ pub struct Sampler {
     gpus: Result<Gpus, String>,
     extra: Vec<Box<dyn Source>>,
     foreground: Box<dyn ForegroundSource>,
-    labels: GpuLabels,
+    context: Context,
     last_tick: Option<Instant>,
     last_cpu_refresh: Instant,
     last_slow: Option<Instant>,
     previous_disk: Option<(u64, u64)>,
     previous_network: Option<(u64, u64)>,
     logical_cores: usize,
-    swap_total_bytes: u64,
     #[cfg(windows)]
     processes: os::processes::Processes,
 }
@@ -116,14 +115,13 @@ impl Sampler {
             gpus: gpus.map_err(|error| error.to_string()),
             extra: os::sources(),
             foreground: os::foreground(),
-            labels: GpuLabels::default(),
+            context: Context::default(),
             last_tick: None,
             last_cpu_refresh: Instant::now(),
             last_slow: None,
             previous_disk: None,
             previous_network: None,
             logical_cores,
-            swap_total_bytes: 0,
             #[cfg(windows)]
             processes: os::processes::Processes::new(),
         }
@@ -156,12 +154,8 @@ impl Sampler {
         if slow_due {
             self.last_slow = Some(now);
         }
-        let mut context = Context {
-            swap_total_bytes: self.swap_total_bytes,
-            gpus: &mut self.labels,
-        };
         for source in &mut self.extra {
-            sources.push(source.read(&mut context, &mut out));
+            sources.push(source.read(&mut self.context, &mut out));
         }
         let foreground = match self.foreground.pid() {
             Ok(Some(pid)) => {
@@ -241,7 +235,10 @@ impl Sampler {
             ));
         }
         let swap_total = system.total_swap();
-        self.swap_total_bytes = swap_total;
+        #[cfg(windows)]
+        {
+            self.context.swap_total_bytes = swap_total;
+        }
         if cfg!(windows) {
             // The page file counter reports it; see `PageFileSource`.
         } else if swap_total > 0 && system.used_swap() <= swap_total {
@@ -487,7 +484,7 @@ impl Sampler {
         // Seeding in bus order keeps the labels the same from one run to the next.
         listed.sort_by(|a, b| a.pci().cmp(b.pci()));
         for gpu in listed {
-            let label = Some(self.labels.label(gpu.pci().bus));
+            let label = Some(self.context.gpus.label(gpu.pci().bus));
             if let Some(usage) = gpu.usage() {
                 out.extend(Observation::new(
                     Quantity::GpuUtil,

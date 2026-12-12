@@ -149,7 +149,7 @@ impl AmdSource {
 }
 
 impl Source for AmdSource {
-    fn read(&mut self, context: &mut Context<'_>, out: &mut Vec<Observation>) -> SourceStatus {
+    fn read(&mut self, context: &mut Context, out: &mut Vec<Observation>) -> SourceStatus {
         let (adl, adapters) = match &self.state {
             Ok(open) => open,
             Err(reason) => return SourceStatus::unavailable(NAME, PROVIDES, reason.clone()),

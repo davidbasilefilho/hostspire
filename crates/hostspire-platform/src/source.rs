@@ -29,19 +29,21 @@ impl GpuLabels {
     }
 }
 
-/// What a source may need to read.
-pub(crate) struct Context<'a> {
-    /// Size of the swap or page file, for sources that report a share of it.
+/// What the sources share, kept from one reading to the next.
+#[derive(Default)]
+pub(crate) struct Context {
+    /// Size of the page file. The counter that Windows offers is a share of it.
+    #[cfg(windows)]
     pub swap_total_bytes: u64,
     /// Labels shared by every GPU source.
-    pub gpus: &'a mut GpuLabels,
+    pub gpus: GpuLabels,
 }
 
 /// A source of readings that only one system has.
 pub(crate) trait Source: Send {
     /// Reads current values and says whether the source works. A failing source adds nothing
     /// to `out` and explains itself in the returned status.
-    fn read(&mut self, context: &mut Context<'_>, out: &mut Vec<Observation>) -> SourceStatus;
+    fn read(&mut self, context: &mut Context, out: &mut Vec<Observation>) -> SourceStatus;
 
     /// Turns on or off a measurement that is costly while it runs. Sources without one ignore it.
     fn set_fps_tracking(&mut self, _on: bool) {}
@@ -75,16 +77,16 @@ impl Missing {
 }
 
 impl Source for Missing {
-    fn read(&mut self, _context: &mut Context<'_>, _out: &mut Vec<Observation>) -> SourceStatus {
+    fn read(&mut self, _context: &mut Context, _out: &mut Vec<Observation>) -> SourceStatus {
         SourceStatus::unavailable(self.name, self.provides, self.reason)
     }
 }
 
-#[cfg(any(not(windows), test))]
 /// A foreground source for systems that do not expose the focused application.
+#[cfg(any(target_os = "linux", test))]
 pub(crate) struct NoForeground(pub &'static str);
 
-#[cfg(any(not(windows), test))]
+#[cfg(any(target_os = "linux", test))]
 impl ForegroundSource for NoForeground {
     fn pid(&mut self) -> Result<Option<u32>, String> {
         Err(self.0.to_owned())

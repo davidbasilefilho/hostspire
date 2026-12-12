@@ -47,7 +47,7 @@ impl Source for FpsSource {
         }
     }
 
-    fn read(&mut self, context: &mut Context<'_>, out: &mut Vec<Observation>) -> SourceStatus {
+    fn read(&mut self, context: &mut Context, out: &mut Vec<Observation>) -> SourceStatus {
         let shared = match &self.state {
             Ok(shared) => shared,
             Err(reason) => return SourceStatus::unavailable(NAME, PROVIDES, reason.clone()),

@@ -78,7 +78,7 @@ pub(crate) fn hottest(readings: impl IntoIterator<Item = (String, f32)>) -> Vec<
 }
 
 impl Source for Sensors {
-    fn read(&mut self, _context: &mut Context<'_>, out: &mut Vec<Observation>) -> SourceStatus {
+    fn read(&mut self, _context: &mut Context, out: &mut Vec<Observation>) -> SourceStatus {
         let Some(components) = self.components.as_mut() else {
             return SourceStatus::unavailable(
                 "macos.sensors",
@@ -128,7 +128,7 @@ pub(crate) struct Battery;
 const BATTERY: &[Quantity] = &[Quantity::BatteryCharge];
 
 impl Source for Battery {
-    fn read(&mut self, _context: &mut Context<'_>, out: &mut Vec<Observation>) -> SourceStatus {
+    fn read(&mut self, _context: &mut Context, out: &mut Vec<Observation>) -> SourceStatus {
         match command::run(Path::new("/usr/bin/pmset"), &["-g", "batt"], TIMEOUT) {
             Ok(output) if output.success => match parse_pmset(&output.stdout) {
                 Some(charge) => {

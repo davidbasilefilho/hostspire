@@ -16,6 +16,10 @@ use crate::update::by_link;
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 
+/// `kickstart` is answered only when the new process runs, and launchd keeps a job that started less
+/// than `ThrottleInterval` ago waiting for the rest of it.
+const KICKSTART_TIMEOUT: Duration = Duration::from_secs(90);
+
 /// The macOS implementation of the service interface.
 pub(crate) struct System;
 
@@ -84,7 +88,12 @@ fn plist_path(name: &str) -> Result<PathBuf, ServiceError> {
 }
 
 fn launchctl(step: &'static str, arguments: &[&str]) -> Result<command::Captured, ServiceError> {
-    command::run(std::path::Path::new("/bin/launchctl"), arguments, TIMEOUT)
+    let timeout = if arguments.first() == Some(&"kickstart") {
+        KICKSTART_TIMEOUT
+    } else {
+        TIMEOUT
+    };
+    command::run(std::path::Path::new("/bin/launchctl"), arguments, timeout)
         .map_err(|detail| ServiceError::Tool { step, detail })
 }
 

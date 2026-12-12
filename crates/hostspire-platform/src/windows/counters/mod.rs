@@ -138,7 +138,7 @@ impl ClockSource {
 }
 
 impl Source for ClockSource {
-    fn read(&mut self, _context: &mut Context<'_>, out: &mut Vec<Observation>) -> SourceStatus {
+    fn read(&mut self, _context: &mut Context, out: &mut Vec<Observation>) -> SourceStatus {
         let query = match &self.state {
             Ok(query) => query,
             Err(reason) => return SourceStatus::unavailable(NAME, PROVIDES, reason.clone()),
@@ -196,7 +196,7 @@ pub(crate) fn page_file_percent(items: &[Item]) -> Option<f64> {
 }
 
 impl Source for PageFileSource {
-    fn read(&mut self, context: &mut Context<'_>, out: &mut Vec<Observation>) -> SourceStatus {
+    fn read(&mut self, context: &mut Context, out: &mut Vec<Observation>) -> SourceStatus {
         let query = match &self.state {
             Ok(query) => query,
             Err(reason) => {
@@ -256,7 +256,7 @@ pub(crate) fn largest_dedicated_usage(items: &[Item]) -> Option<f64> {
 }
 
 impl Source for GpuMemorySource {
-    fn read(&mut self, context: &mut Context<'_>, out: &mut Vec<Observation>) -> SourceStatus {
+    fn read(&mut self, context: &mut Context, out: &mut Vec<Observation>) -> SourceStatus {
         let query = match &self.state {
             Ok(query) => query,
             Err(reason) => {

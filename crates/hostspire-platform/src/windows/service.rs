@@ -125,6 +125,7 @@ fn set_enabled(name: &str, enabled: bool) -> Result<(), ServiceError> {
 }
 
 impl Mechanism for System {
+    #[cfg(test)]
     fn registration(spec: &ServiceSpec) -> Result<String, ServiceError> {
         // What a new registration looks like: installing only registers, so it is disabled.
         Ok(render_task(spec, &current_user()?, false))

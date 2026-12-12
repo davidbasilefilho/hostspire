@@ -24,11 +24,12 @@ use hostspire_platform::{
 const NAME: &str = "hostspire-conformance-test";
 /// A number of seconds that only this suite's sleeping program uses.
 const SECONDS: &str = "86311";
-/// The file name of the service's own copy, which is also the name of its process.
+/// The file name of the service's own copy, which is also the name of its process. Linux keeps only
+/// 15 characters of a process name.
 const PROGRAM: &str = if cfg!(windows) {
-    "hostspire-conformance-program.exe"
+    "hostspire-test.exe"
 } else {
-    "hostspire-conformance-program"
+    "hostspire-test"
 };
 /// Modification times that tell the two versions of the program apart, because a rename keeps
 /// them: the old program and the update.
