@@ -87,24 +87,27 @@ Raw samples are kept for 7 days, minute rollups for 400 days; inventory, session
 
 ## Synchronisation
 
-One dedicated Git repository, many machines, one branch, no conflicts:
+One dedicated Git repository, one branch per machine. Each machine pushes only its own branch, so there is nothing to merge and nothing to conflict:
 
 ```
-.hostspire-data                       marker and format version
-machines/<machine-id>/
+main                              written once by setup
+  .hostspire-data                 marker and format version
+  README.md                       what this repository is and how to read it
+
+machines/<machine-id>             written only by that machine
   machine.json                    display name, OS, hardware summary
   inventory/<timestamp>.json      one file per change
   hours/YYYY/MM/DD/HH.json        minute rollups, sessions and events of one closed UTC hour
 ```
 
-- The machine id is a random UUID created on first run. A hardware fingerprint hash kept only locally detects a cloned disk and issues a new id.
-- A machine writes only under its own directory, and an hour file is immutable once published, so two machines never touch the same path. Late data for a published hour goes to a new `HH.<n>.json` file.
-- When another machine pushed first, the sync fetches, **merges** and pushes again, three times at most. It merges rather than rebases, and accepts unrelated histories, so a host that squashed a pull request causes no conflict: both sides hold identical files. A machine's own files always win in its own directory; any other conflict aborts and leaves the clone as it was.
-- When `main` refuses the push (a protected branch), the machine pushes its own `machines/<machine-id>` branch and, with `gh` signed in on github.com, opens or reuses a pull request.
-- The data stays compact in the database and becomes a file only when it is published. The service's clone keeps no checked-out copy: it writes and reads Git objects, which Git compresses, so plain JSON never piles up on disk and nothing from the remote is written as a file. Only the remote's `machines/` tree is read; links and any other file are ignored.
+- The machine id is a random UUID created on first run. A hardware fingerprint hash kept only locally detects a cloned disk and issues a new id, and with it a new branch.
+- An hour file is immutable once published. Late data for a published hour goes to a new `HH.<n>.json` file.
+- A push is always a fast-forward of the machine's own branch and never forced. If the remote branch holds commits this machine does not know, as after a restored backup, the machine continues from the remote tip and keeps its files. If it cannot, it stops synchronising and says so; it never rewrites the branch.
+- **Other machines are fetched only on request.** Synchronising uploads and downloads nothing else. `sync machines` lists the machines of the repository, and `sync pull <machine>` or `sync pull --all` fetches their current files without their history. `sessions`, `events` and `report` then take `--machine`.
+- **Data stays compressed on disk.** The service's clone has no checked-out files: it writes and reads Git objects, which Git compresses. JSON is produced once, at the cheapest moment. Nothing from the remote is written as a file; links and unexpected paths are ignored, and sizes are limited.
+- Files are plain JSON that a person can read on the Git host by choosing the machine's branch: named metrics, values in their real units, times in ISO 8601, and one series, session or event per line. Git compresses what it stores and sends, so compressing the files first would only hide them.
 - The service works in its own clone inside its data directory and never touches another repository. It refuses a remote that has content without the `.hostspire-data` marker.
 - Git runs without prompts and uses the person's existing credential helper. Commits use a neutral `hostspire` identity, set per command, so no personal address enters the data repository. Accepted remotes are `https://host/path` without credentials, query or fragment, `ssh://` and `user@host:path`; local paths, `file://`, `http://`, `git://`, `ext::` and a host starting with `-` are refused, after `insteadOf` rewrites are applied. Git runs with hooks, the file system monitor and terminal prompts off, and a timeout on every network call. `sync setup --create` makes a private repository and never a public one.
-- Files are plain JSON that a person can read on the Git host: named metrics, values in their real units, times in ISO 8601, and one series, session or event per line so that a file stays short. Git compresses what it stores and sends, so compressing the files first would only hide them.
 - Default interval 15 minutes, with exponential backoff. Being offline is normal and never an error that stops collection. Only exported hours are marked as synced, after the push succeeded.
 - Raw samples, process names outside sessions and project names are not synced unless enabled.
 
@@ -160,7 +163,7 @@ Updating needs one command at most, and the service takes care of itself.
 
 ## CLI
 
-`hostspire run` (foreground), `status`, `inventory`, `watch`, `sessions`, `events`, `report`, `mark`, `doctor` (which sources work and why others do not), `export`, `sync setup | preview | now | status`, `service …`, `config path | show`. `sessions` and `report` accept `--app <name>` to follow one program through its whole history, such as every session of one game. Read commands accept `--json`.
+`hostspire run` (foreground), `status`, `inventory`, `watch`, `sessions`, `events`, `report`, `mark`, `doctor` (which sources work and why others do not), `export`, `sync setup | preview | now | status | machines | pull`, `service …`, `config path | show`. `sessions` and `report` accept `--app <name>` to follow one program through its whole history, such as every session of one game. Read commands accept `--json`.
 
 Nothing is stored that its owner cannot check. `export` writes everything the database holds, readings included, as JSON or CSV, for one period, program or metric or for all of it. `sync preview` prints exactly what the next synchronisation would publish, and sends nothing.
 

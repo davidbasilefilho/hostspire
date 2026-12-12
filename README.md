@@ -69,7 +69,7 @@ cargo binstall hostspire --version ">=0.2.0-dev, <0.2.0"
 - **Performance with context.** Games, builds and applications become sessions with their own averages, peaks and duration, so you compare real work and not isolated numbers.
 - **Before and after.** Changes to the BIOS, drivers, hardware and system are noticed on their own, and `hostspire mark` adds yours. `hostspire report` compares any two periods.
 - **Stability you can look up.** Crashes, hangs, hardware errors, graphics resets and unexpected shutdowns are collected in one timeline and tied to what was running.
-- **Many machines, no conflicts.** Each machine writes only to its own folder of a Git repository you own ([design](docs/design.md#synchronisation)).
+- **Many machines, no conflicts.** Each machine has its own branch in a Git repository you own, and downloads another machine's data only when you ask ([design](docs/design.md#synchronisation)).
 - **Private by default.** It never records command lines, window titles, user names, home paths or network addresses.
 - **Honest readings.** What a machine cannot provide is shown as unavailable with the reason, never as zero.
 - **Unprivileged.** No administrator rights, no kernel driver and no setting of your hardware is ever changed.
