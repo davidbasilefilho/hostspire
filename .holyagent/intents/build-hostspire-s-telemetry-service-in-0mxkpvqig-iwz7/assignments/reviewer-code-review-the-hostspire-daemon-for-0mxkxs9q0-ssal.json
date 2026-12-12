@@ -5,7 +5,7 @@
   "roleTask": "Reviewer.code",
   "slug": "review-the-hostspire-daemon-for",
   "objective": "Review the hostspire daemon for correctness against docs/design.md, sections Service and Updates",
-  "state": "Running",
+  "state": "Cancelled",
   "scope": [
     "Supervisor, jobs, life cycle, stop path, single instance, configuration, service installation, updates with their rollback, and their tests"
   ],
@@ -43,7 +43,9 @@
     "agentId": "a731b92e40e3a4ab2",
     "model": "sonnet",
     "effort": "xhigh",
-    "startedAt": "2026-12-12T21:38:17.017Z"
+    "startedAt": "2026-12-12T21:38:17.017Z",
+    "finishedAt": "2026-12-12T21:48:16.709Z"
   },
+  "result": "interrupted",
   "createdAt": "2026-12-12T21:38:17.017Z"
 }
