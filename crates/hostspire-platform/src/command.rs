@@ -18,16 +18,20 @@ pub(crate) struct Captured {
     pub stdout: String,
     /// Standard error, lossily decoded.
     pub stderr: String,
+    /// Standard output was longer than what is kept, so its end is missing. The program is then
+    /// likely to report a failure, because nobody read the rest.
+    pub cut: bool,
 }
 
-fn drain<R: Read + Send + 'static>(stream: Option<R>) -> thread::JoinHandle<String> {
+fn drain<R: Read + Send + 'static>(stream: Option<R>) -> thread::JoinHandle<(String, bool)> {
     thread::spawn(move || {
         let mut bytes = Vec::new();
         if let Some(stream) = stream {
             // A failed read leaves what was read so far, which is all that can be used.
             let _ = stream.take(MAX_OUTPUT).read_to_end(&mut bytes);
         }
-        String::from_utf8_lossy(&bytes).into_owned()
+        let cut = bytes.len() as u64 >= MAX_OUTPUT;
+        (String::from_utf8_lossy(&bytes).into_owned(), cut)
     })
 }
 
@@ -65,10 +69,13 @@ pub(crate) fn run(
             }
         }
     };
+    let (stdout, cut) = stdout.join().unwrap_or_default();
+    let (stderr, _) = stderr.join().unwrap_or_default();
     Ok(Captured {
         success: status.success(),
-        stdout: stdout.join().unwrap_or_default(),
-        stderr: stderr.join().unwrap_or_default(),
+        stdout,
+        stderr,
+        cut,
     })
 }
 

@@ -501,31 +501,37 @@ pub(crate) fn events(since: OffsetDateTime, limit: usize) -> EventRead {
         return read;
     }
     let since_argument = format!("--since=@{}", since.unix_timestamp());
-    let lines = format!("--lines={limit}");
-    let invocations: [Vec<&str>; 2] = [
-        vec![
-            "-k",
-            "-o",
-            "json",
-            "--no-pager",
-            "-q",
-            &since_argument,
-            &lines,
-        ],
-        vec![
-            "-o",
-            "json",
-            "--no-pager",
-            "-q",
-            &since_argument,
-            &lines,
-            "MESSAGE_ID=fc2e22bc6ee647b6b90729ab34a250b1",
-        ],
+    // Both queries cover every boot, not only the current one as `-k` would, because the entries
+    // that explain a crash are in the boot that ended with it. Neither asks for a number of
+    // lines: journalctl counts those from the end, and the oldest must come first.
+    let queries: [&[&str]; 2] = [
+        &["--priority=warning", "_TRANSPORT=kernel"],
+        &["MESSAGE_ID=fc2e22bc6ee647b6b90729ab34a250b1"],
     ];
-    for arguments in &invocations {
-        match command::run(program, arguments, JOURNAL_TIMEOUT) {
-            Ok(output) if output.success => {
+    for query in queries {
+        let mut arguments = vec![
+            "--output=json",
+            "--output-fields=MESSAGE,MESSAGE_ID,COREDUMP_COMM,COREDUMP_EXE,COREDUMP_SIGNAL_NAME",
+            "--no-pager",
+            &since_argument,
+        ];
+        arguments.extend(query);
+        match command::run(program, &arguments, JOURNAL_TIMEOUT) {
+            Ok(output) if output.success || output.cut => {
                 read.events.extend(parse_journal(&output.stdout, since));
+                if output.cut
+                    && let Some(last) = last_journal_time(&output.stdout)
+                {
+                    read.cut_at(last);
+                }
+                if output.stderr.contains("not seeing messages") {
+                    read.diagnostics.push(Diagnostic {
+                        source: "events",
+                        reason: "only your own journal entries are readable; membership of the \
+                                 systemd-journal group shows those of the system"
+                            .to_owned(),
+                    });
+                }
             }
             Ok(output) => read.diagnostics.push(Diagnostic {
                 source: "events",
@@ -545,9 +551,23 @@ pub(crate) fn events(since: OffsetDateTime, limit: usize) -> EventRead {
             }),
         }
     }
-    read.events.sort_by_key(|event| event.at);
-    read.events.dedup_by(|a, b| a.id == b.id);
+    read.diagnostics.dedup();
+    read.keep_oldest(limit);
     read
+}
+
+/// When the last entry of `journalctl -o json` output was written. A line that was cut short is no
+/// entry.
+pub(crate) fn last_journal_time(text: &str) -> Option<OffsetDateTime> {
+    text.lines()
+        .rev()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find_map(|entry| journal_time(&entry))
+}
+
+fn journal_time(entry: &serde_json::Value) -> Option<OffsetDateTime> {
+    let micros: i128 = field(entry, "__REALTIME_TIMESTAMP")?.parse().ok()?;
+    OffsetDateTime::from_unix_timestamp_nanos(micros.checked_mul(1000)?).ok()
 }
 
 /// Parses `journalctl -o json` lines and keeps the entries that matter.
@@ -567,8 +587,7 @@ fn field<'a>(entry: &'a serde_json::Value, name: &str) -> Option<&'a str> {
 /// monotonic time and the realtime of the entry.
 fn classify_journal(entry: &serde_json::Value) -> Option<RawEvent> {
     let cursor = field(entry, "__CURSOR")?.to_owned();
-    let micros: i128 = field(entry, "__REALTIME_TIMESTAMP")?.parse().ok()?;
-    let at = OffsetDateTime::from_unix_timestamp_nanos(micros.checked_mul(1000)?).ok()?;
+    let at = journal_time(entry)?;
     let message = field(entry, "MESSAGE").unwrap_or_default();
 
     if field(entry, "MESSAGE_ID") == Some(COREDUMP_MESSAGE_ID) {
@@ -804,6 +823,12 @@ mod tests {
         assert_eq!(events[3].executable.as_deref(), Some("game"));
         assert!(!format!("{:?}", events[3]).contains("alice"));
         assert!(parse_journal(&text, since + time::Duration::seconds(250)).len() == 1);
+        // Output that was cut in the middle of a line was read up to the line before.
+        let cut = format!("{text}\n{{\"__CURSOR\":\"c6\",\"__REALTIME_TIMESTAMP\":\"17650005");
+        assert_eq!(
+            last_journal_time(&cut),
+            Some(since + time::Duration::seconds(400))
+        );
     }
 
     #[test]

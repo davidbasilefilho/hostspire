@@ -33,7 +33,16 @@ pub(crate) fn events(since: OffsetDateTime, limit: usize) -> EventRead {
             TIMEOUT,
         );
         match result {
-            Ok(output) if output.success => read.events.extend(wevt::parse(log, &output.stdout)),
+            Ok(output) if output.success => {
+                let events = wevt::parse(log, &output.stdout);
+                // As many records as were asked for: the log may hold more after the last one.
+                if output.stdout.matches("</Event>").count() >= limit
+                    && let Some(last) = events.last()
+                {
+                    read.cut_at(last.at);
+                }
+                read.events.extend(events);
+            }
             Ok(output) => read.diagnostics.push(Diagnostic {
                 source: "events",
                 reason: format!(

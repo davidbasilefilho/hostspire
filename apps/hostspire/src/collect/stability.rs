@@ -174,10 +174,10 @@ impl<S: EventSource> StabilityReader<S> {
     /// Reads what happened since `cursor` and returns the events not seen before, with the
     /// cursor to resume from.
     ///
-    /// Reading starts `overlap` before the cursor. When a log returned as many entries as the
-    /// limit, there may be more: the cursor then advances only to the newest entry returned and
-    /// the next reading goes on from there, without going back, until the log is read to the end.
-    /// Otherwise the cursor advances to `now` less the overlap.
+    /// Reading starts `overlap` before the cursor. When a log holds more than the limit, the cursor
+    /// advances only to the moment up to which every log was read, and the next reading goes on
+    /// from there, without going back, until all of them are read to the end. Otherwise the cursor
+    /// advances to `now` less the overlap.
     #[must_use]
     pub fn read(&self, cursor: &Cursor, now: OffsetDateTime) -> StabilityRead {
         let overlap = Duration::seconds(self.config.overlap_seconds);
@@ -188,7 +188,6 @@ impl<S: EventSource> StabilityReader<S> {
             None => now - Duration::seconds(self.config.first_lookback_seconds),
         };
         let raw = self.source.read(since, self.config.limit);
-        let truncated = raw.events.len() >= self.config.limit;
 
         let mut known: HashSet<String> = cursor.seen.iter().map(|seen| seen.key.clone()).collect();
         let mut events = Vec::new();
@@ -208,10 +207,12 @@ impl<S: EventSource> StabilityReader<S> {
         events.sort_by(|a, b| a.at.cmp(&b.at).then_with(|| a.key.cmp(&b.key)));
 
         let floor = now - overlap;
-        let at = if truncated {
-            newest
-        } else {
-            Some(newest.map_or(floor, |newest| newest.max(floor)))
+        let at = match raw.complete_until {
+            Some(end) if end > since => Some(end),
+            // More entries than the limit carry one moment, and asking again would return the same
+            // ones for ever. The rest of that moment is given up, and nothing after it.
+            Some(_) => Some(since + Duration::milliseconds(1)),
+            None => Some(newest.map_or(floor, |newest| newest.max(floor))),
         };
         let keep_from = at.map_or(since, |at| at - overlap);
         let seen: Vec<Seen> = cursor
@@ -229,7 +230,7 @@ impl<S: EventSource> StabilityReader<S> {
             cursor: Cursor {
                 at,
                 seen,
-                behind: truncated,
+                behind: raw.complete_until.is_some(),
             },
             report,
         }
@@ -438,6 +439,7 @@ pub fn marker(text: &str, at: OffsetDateTime, redactor: &Redactor) -> Event {
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
+    use std::collections::BTreeMap;
     use std::path::PathBuf;
 
     use hostspire_platform::Diagnostic;
@@ -460,8 +462,8 @@ mod tests {
         }
     }
 
-    /// A log that returns, oldest first, the entries at or after the time asked for, at most the
-    /// limit, and remembers what it was asked.
+    /// Logs that each return, oldest first, the entries at or after the time asked for, at most the
+    /// limit, and remember what they were asked. The source of an entry names its log.
     struct Log {
         entries: RefCell<Vec<RawEvent>>,
         asked: RefCell<Vec<OffsetDateTime>>,
@@ -481,19 +483,27 @@ mod tests {
     impl EventSource for &Log {
         fn read(&self, since: OffsetDateTime, limit: usize) -> EventRead {
             self.asked.borrow_mut().push(since);
-            let mut events: Vec<RawEvent> = self
-                .entries
-                .borrow()
-                .iter()
-                .filter(|entry| entry.at >= since)
-                .cloned()
-                .collect();
-            events.sort_by_key(|entry| entry.at);
-            events.truncate(limit);
-            EventRead {
-                events,
-                diagnostics: self.diagnostics.clone(),
+            let mut logs: BTreeMap<String, Vec<RawEvent>> = BTreeMap::new();
+            for entry in self.entries.borrow().iter().filter(|e| e.at >= since) {
+                logs.entry(entry.source.clone())
+                    .or_default()
+                    .push(entry.clone());
             }
+            let mut read = EventRead {
+                diagnostics: self.diagnostics.clone(),
+                ..EventRead::default()
+            };
+            for mut entries in logs.into_values() {
+                entries.sort_by_key(|entry| entry.at);
+                if entries.len() >= limit {
+                    entries.truncate(limit);
+                    let last = entries.last().map(|entry| entry.at);
+                    read.complete_until = [read.complete_until, last].into_iter().flatten().min();
+                }
+                read.events.extend(entries);
+            }
+            read.events.sort_by_key(|entry| entry.at);
+            read
         }
     }
 
@@ -564,6 +574,54 @@ mod tests {
         assert_eq!(keys.len(), 5, "every entry once: {keys:?}");
         let unique: HashSet<&String> = keys.iter().collect();
         assert_eq!(unique.len(), 5);
+    }
+
+    // Mistake caught: a quiet log with a recent entry moving the cursor past the entries that a busy
+    // log still has to return, so that they are lost for good.
+    #[test]
+    fn a_quiet_log_does_not_make_a_busy_one_skip_entries() {
+        let mut entries: Vec<RawEvent> = (0..5)
+            .map(|index| {
+                raw(
+                    &format!("e{index}"),
+                    100 + index * 10,
+                    EventClass::DiskError,
+                )
+            })
+            .collect();
+        let mut recent = raw("recent", 900, EventClass::AppCrash);
+        recent.source = "Application/Example-Provider 1".to_owned();
+        entries.push(recent);
+        let log = Log::new(entries);
+        let reader = reader(&log, 2);
+        let mut cursor = Cursor::new();
+        let mut keys = Vec::new();
+        for round in 0..6 {
+            let read = reader.read(&cursor, at(1_000 + round));
+            keys.extend(read.events.iter().map(|event| event.key.clone()));
+            cursor = read.cursor;
+        }
+        assert_eq!(keys.len(), 6, "every entry once: {keys:?}");
+    }
+
+    // Mistake caught: more entries than the limit at one moment, which a failing disk writes, keeping
+    // the reader at that moment for ever.
+    #[test]
+    fn a_burst_at_one_moment_does_not_stop_the_reading() {
+        let mut entries: Vec<RawEvent> = (0..5)
+            .map(|index| raw(&format!("e{index}"), 100, EventClass::DiskError))
+            .collect();
+        entries.push(raw("later", 200, EventClass::AppCrash));
+        let log = Log::new(entries);
+        let reader = reader(&log, 2);
+        let mut cursor = Cursor::new();
+        let mut kinds = Vec::new();
+        for round in 0..6 {
+            let read = reader.read(&cursor, at(1_000 + round));
+            kinds.extend(read.events.iter().map(|event| event.kind));
+            cursor = read.cursor;
+        }
+        assert!(kinds.contains(&EventKind::AppCrash));
     }
 
     // Mistake caught: a cursor that does not survive being stored (events duplicated after a

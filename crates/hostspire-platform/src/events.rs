@@ -69,9 +69,36 @@ pub struct EventRead {
     pub events: Vec<RawEvent>,
     /// Logs that could not be read, and why.
     pub diagnostics: Vec<Diagnostic>,
+    /// Set when a log holds more than was returned: every log was read completely up to this
+    /// moment, and the next reading goes on from here. Events after it can be in the result, and
+    /// more of them can be missing from it. `None` when every log was read to its end.
+    pub complete_until: Option<OffsetDateTime>,
 }
 
-/// Reads the events that happened at or after `since`, oldest first, at most `limit` per log.
+impl EventRead {
+    /// Notes that one of the logs was read only up to `at`.
+    pub(crate) fn cut_at(&mut self, at: OffsetDateTime) {
+        self.complete_until = Some(self.complete_until.map_or(at, |end| end.min(at)));
+    }
+
+    /// Puts the events in order, without repeats, and keeps the `limit` oldest. The newest are
+    /// the ones to leave for the next reading: dropping the oldest would lose them, because
+    /// reading goes on from the last event that was kept.
+    #[cfg(any(target_os = "linux", target_os = "macos", test))]
+    pub(crate) fn keep_oldest(&mut self, limit: usize) {
+        self.events.sort_by_key(|event| event.at);
+        self.events.dedup_by(|a, b| a.id == b.id);
+        if self.events.len() > limit {
+            self.events.truncate(limit);
+            if let Some(last) = self.events.last().map(|event| event.at) {
+                self.cut_at(last);
+            }
+        }
+    }
+}
+
+/// Reads the events that happened at or after `since`, oldest first, at most `limit` per log. When a
+/// log holds more, its oldest are returned and [`EventRead::complete_until`] says where to go on.
 ///
 /// An event that was already read is returned again if it is not older than `since`: the caller
 /// removes repeats by [`RawEvent::id`]. A log that cannot be read is explained in the result and
@@ -79,4 +106,41 @@ pub struct EventRead {
 #[must_use]
 pub fn read_events(since: OffsetDateTime, limit: usize) -> EventRead {
     os::events(since, limit.max(1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn event(id: &str, second: i64) -> RawEvent {
+        RawEvent {
+            id: id.to_owned(),
+            at: OffsetDateTime::UNIX_EPOCH + time::Duration::seconds(second),
+            class: EventClass::DiskError,
+            level: Level::Error,
+            source: "log".to_owned(),
+            detail: String::new(),
+            executable: None,
+        }
+    }
+
+    // Mistake caught: a long log losing its oldest events, because the newest were kept and reading
+    // goes on after them.
+    #[test]
+    fn a_log_longer_than_the_limit_gives_its_oldest_and_says_where_it_stopped() {
+        let mut read = EventRead {
+            events: vec![event("c", 3), event("a", 1), event("b", 2), event("a", 1)],
+            ..EventRead::default()
+        };
+        read.keep_oldest(3);
+        assert_eq!(read.complete_until, None, "the repeat does not count");
+        read.keep_oldest(2);
+        let ids: Vec<&str> = read.events.iter().map(|event| event.id.as_str()).collect();
+        assert_eq!(ids, ["a", "b"]);
+        assert_eq!(read.complete_until, Some(event("b", 2).at));
+        // Another log that stopped earlier decides.
+        read.cut_at(event("x", 1).at);
+        read.cut_at(event("x", 5).at);
+        assert_eq!(read.complete_until, Some(event("x", 1).at));
+    }
 }

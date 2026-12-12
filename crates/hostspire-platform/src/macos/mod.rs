@@ -403,7 +403,8 @@ pub(crate) struct ReportName {
     pub class: EventClass,
 }
 
-/// Parses `Name_2026-12-11-190504_hostname.ips`. The host name part is dropped.
+/// Parses `Name-2026-12-11-190504.ips` and the older `Name_2026-12-11-190504_hostname.crash`. The host
+/// name part is dropped. Reports about resource use, which are no failure, are left out.
 pub(crate) fn parse_report_name(file: &str) -> Option<ReportName> {
     let (stem, extension) = file.rsplit_once('.')?;
     let class = match extension {
@@ -412,22 +413,40 @@ pub(crate) fn parse_report_name(file: &str) -> Option<ReportName> {
         "hang" | "spin" => EventClass::AppHang,
         _ => return None,
     };
-    let mut parts = stem.splitn(3, '_');
-    let program = parts.next()?;
-    let stamp = parts.next()?;
-    let valid_stamp = stamp.len() == 17
-        && stamp.chars().enumerate().all(|(i, c)| {
-            if matches!(i, 4 | 7 | 10) {
+    let (program, stamp) = stem
+        .char_indices()
+        .filter(|(_, c)| matches!(c, '-' | '_'))
+        .find_map(|(at, _)| {
+            let stamp = stem.get(at + 1..at + 1 + STAMP)?;
+            is_stamp(stamp).then(|| (&stem[..at], stamp))
+        })?;
+    if program.is_empty() || program.ends_with("_resource") {
+        return None;
+    }
+    Some(ReportName {
+        program: program.to_owned(),
+        stamp: stamp.to_owned(),
+        // macOS writes this report when it ends programs because memory ran out.
+        class: if program == "JetsamEvent" {
+            EventClass::OutOfMemory
+        } else {
+            class
+        },
+    })
+}
+
+/// The length of `2026-12-11-190504`.
+const STAMP: usize = 17;
+
+fn is_stamp(text: &str) -> bool {
+    text.len() == STAMP
+        && text.chars().enumerate().all(|(index, c)| {
+            if matches!(index, 4 | 7 | 10) {
                 c == '-'
             } else {
                 c.is_ascii_digit()
             }
-        });
-    (valid_stamp && !program.is_empty()).then(|| ReportName {
-        program: program.to_owned(),
-        stamp: stamp.to_owned(),
-        class,
-    })
+        })
 }
 
 fn report_dirs() -> Vec<PathBuf> {
@@ -468,6 +487,9 @@ pub(crate) fn events_from(dirs: &[PathBuf], since: OffsetDateTime, limit: usize)
             }
             let (level, detail) = match name.class {
                 EventClass::SystemCrash => (Level::Critical, "The system panicked".to_owned()),
+                EventClass::OutOfMemory => {
+                    (Level::Error, "The system ran out of memory".to_owned())
+                }
                 EventClass::AppHang => (
                     Level::Warning,
                     format!("{} stopped responding", name.program),
@@ -481,7 +503,8 @@ pub(crate) fn events_from(dirs: &[PathBuf], since: OffsetDateTime, limit: usize)
                 level,
                 source: "DiagnosticReports".to_owned(),
                 detail,
-                executable: (name.class != EventClass::SystemCrash).then_some(name.program),
+                executable: matches!(name.class, EventClass::AppCrash | EventClass::AppHang)
+                    .then_some(name.program),
             });
         }
     }
@@ -491,10 +514,7 @@ pub(crate) fn events_from(dirs: &[PathBuf], since: OffsetDateTime, limit: usize)
             reason: "the crash report folders are not readable".to_owned(),
         });
     }
-    read.events.sort_by_key(|event| event.at);
-    read.events.dedup_by(|a, b| a.id == b.id);
-    let excess = read.events.len().saturating_sub(limit);
-    read.events.drain(..excess);
+    read.keep_oldest(limit);
     read
 }
 
@@ -594,6 +614,9 @@ mod tests {
             "Kernel_2026-12-10-030000_alices-macbook.panic",
             "notes.txt",
             "Retired_2026-12-11-190504_alices-macbook.diag",
+            "My-App-2026-12-12-101112.ips",
+            "JetsamEvent-2026-12-12-101500.ips",
+            "Busy.cpu_resource-2026-12-12-101600.ips",
         ] {
             fs::write(dir.path().join(file), "contents that are never read").expect("write");
         }
@@ -613,8 +636,16 @@ mod tests {
                     EventClass::AppHang
                 ),
                 (
+                    "macos/JetsamEvent/2026-12-12-101500".to_owned(),
+                    EventClass::OutOfMemory
+                ),
+                (
                     "macos/Kernel/2026-12-10-030000".to_owned(),
                     EventClass::SystemCrash
+                ),
+                (
+                    "macos/My-App/2026-12-12-101112".to_owned(),
+                    EventClass::AppCrash
                 ),
                 (
                     "macos/Safari/2026-12-11-190504".to_owned(),
