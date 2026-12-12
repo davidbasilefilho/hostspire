@@ -5,7 +5,7 @@
   "roleTask": "Reviewer.code",
   "slug": "review-hostspire-s-storage-and",
   "objective": "Review hostspire's storage and synchronisation for correctness against docs/design.md",
-  "state": "Running",
+  "state": "Cancelled",
   "scope": [
     "apps/hostspire/src/store, apps/hostspire/src/sync, apps/hostspire/src/model and their tests"
   ],
@@ -45,7 +45,9 @@
     "agentId": "a4fbb4f70650857a4",
     "model": "sonnet",
     "effort": "xhigh",
-    "startedAt": "2026-12-12T21:20:26.717Z"
+    "startedAt": "2026-12-12T21:20:26.717Z",
+    "finishedAt": "2026-12-12T21:48:12.061Z"
   },
+  "result": "interrupted",
   "createdAt": "2026-12-12T21:20:26.717Z"
 }
