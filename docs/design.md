@@ -143,11 +143,11 @@ Exit codes are fixed and documented: success, failure, wrong usage, invalid conf
 | Mechanism | Scheduled Task | `systemd --user` unit | LaunchAgent |
 | Starts | at logon | at login | at login |
 | Runs as | the user, limited rights | the user | the user |
-| After a failure | restarts after 30 s, at most 3 times in 10 min | same | as close as launchd allows, stated in the documentation |
+| After a failure | starts again within a minute | starts again after 30 s, at most 3 times in 10 min | starts again after 30 s |
 | Priority | below normal | below normal | background |
 | Window or console | none | none | none |
 
-Installing twice updates the registration and changes nothing else. Uninstalling removes it and keeps the data. `status` compares the registration with what this version expects and says how to repair a stale path after an upgrade. A per-user service can see the foreground application and the person's Git credentials, which a system service cannot, and needs no elevation.
+Installing registers the service and starts it. Installing twice updates the registration and changes nothing else. `stop` keeps it stopped until `start`, across logins too on Windows, where the task is disabled meanwhile. Uninstalling removes it and keeps the data. `status` compares the registration with what this version expects and says how to repair a stale path after an upgrade. A per-user service can see the foreground application and the person's Git credentials, which a system service cannot, and needs no elevation.
 
 One conformance test suite runs against the real mechanism of each system in CI, with the same steps and the same expected results: install, start, status, kill and recover, stop cleanly, install again, uninstall.
 
