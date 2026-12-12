@@ -2,15 +2,15 @@
 //!
 //! A reading is quantised to the resolution of its metric (see [`resolution`](super::resolution)), and a
 //! series is stored as the differences between neighbouring steps in LEB128, so the slow-moving readings of
-//! a long session cost about one byte each. The binary form is private to the database; the type
-//! serialises to plain JSON for the data repository, where the compression of the hour file takes over.
+//! a long session cost about one byte each. The binary form is private to the database; the types
+//! serialise to plain JSON in real units for the data repository, where Git's compression takes over.
 //!
 //! Binary layout: a version byte, the interval in seconds, the start in milliseconds, the number of
 //! tracks, then for each track its metric name, its label (empty when there is none), its scale as 8
 //! bytes, the number of points and one code per point. A code is 0 for an unavailable reading and
 //! otherwise 1 plus the zigzag difference from the previous available point.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::codec::{Reader, put, put_text, unzigzag, zigzag};
 use super::instant::{from_ms, to_ms};
@@ -20,17 +20,54 @@ use super::{Metric, OffsetDateTime, StoreError};
 const VERSION: u8 = 1;
 
 /// One metric over the points of a series.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+///
+/// In JSON a track reads `{"metric": "cpu.util", "label": "0", "values": [12.5, null, 13.0]}`: the
+/// values are in the real unit of the metric, as short decimals, and `null` is a reading that was
+/// unavailable. The steps and the scale are the business of the database and never leave it; reading
+/// the JSON back gives the same steps, because every value is a whole number of steps.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Track {
     /// What is measured.
     pub metric: Metric,
     /// Which instance of the metric, such as a core or a sensor.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
     /// Steps per unit: a point of value `q` stands for `q / scale`.
     pub scale: f64,
     /// One entry per point of the series. `None` is a reading that was unavailable, which is never a zero.
     pub values: Vec<Option<i64>>,
+}
+
+/// The JSON form of a track, in real units.
+#[derive(Serialize, Deserialize)]
+struct Readable {
+    metric: Metric,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    label: Option<String>,
+    values: Vec<Option<f64>>,
+}
+
+impl Serialize for Track {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        Readable {
+            metric: self.metric,
+            label: self.label.clone(),
+            values: (0..self.values.len())
+                .map(|index| self.reading(index))
+                .collect(),
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Track {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Track, D::Error> {
+        let readable = Readable::deserialize(deserializer)?;
+        Ok(Track::new(
+            readable.metric,
+            readable.label,
+            &readable.values,
+        ))
+    }
 }
 
 impl Track {
@@ -232,7 +269,13 @@ mod tests {
         let bytes = series.encode().unwrap();
 
         // The JSON of the same series, which a plain `Vec<f64>` per metric would resemble, is far larger.
-        let json = serde_json::to_vec(&series).unwrap().len();
+        let text = serde_json::to_vec(&series).unwrap();
+        let json = text.len();
+        assert_eq!(
+            serde_json::from_slice::<SessionSeries>(&text).unwrap(),
+            series,
+            "the JSON in real units reads back as the same steps"
+        );
         println!(
             "3 h session, 12 metrics: {points} points, {} bytes stored, {json} bytes as JSON",
             bytes.len()
@@ -265,6 +308,23 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Catches steps or a scale leaking into the file, which would make it unreadable and tie it to this
+    /// version's resolution, and a value that changes when read back.
+    #[test]
+    fn a_track_is_written_in_real_units_and_reads_back_to_the_same_steps() {
+        let track = Track::new(
+            Metric::CpuUtil,
+            Some("0".to_owned()),
+            &[Some(12.5), None, Some(13.0)],
+        );
+        let json = serde_json::to_string(&track).unwrap();
+        assert_eq!(
+            json,
+            r#"{"metric":"cpu.util","label":"0","values":[12.5,null,13.0]}"#
+        );
+        assert_eq!(serde_json::from_str::<Track>(&json).unwrap(), track);
     }
 
     /// Catches a truncated or padded series accepted as whole.

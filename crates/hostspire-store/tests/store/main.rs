@@ -19,6 +19,8 @@ mod programs;
 #[cfg(test)]
 mod queries;
 #[cfg(test)]
+mod read;
+#[cfg(test)]
 mod rollups;
 #[cfg(test)]
 mod storage;

@@ -25,6 +25,13 @@
 //! count, sum, minimum and maximum as whole numbers of that resolution, so they merge into longer
 //! periods exactly, in any order and grouping.
 //!
+//! # Handing data out and reading it all back
+//!
+//! [`Store::take_exports`] and [`Store::acknowledge`] hand closed hours to synchronisation exactly once;
+//! [`Store::preview_exports`] shows what the next hand-over holds and changes nothing, so it works on a
+//! store opened for reading. [`Store::read`] walks everything stored over a period, one item at a time
+//! and in bounded memory, for export and inspection.
+//!
 //! # Passive
 //!
 //! A `Store` starts no threads, timers or retries: each call does one step and returns. What to do after
@@ -41,6 +48,7 @@ mod lifecycle;
 mod precision;
 mod programs;
 mod query;
+mod read;
 mod records;
 mod retention;
 mod run;
@@ -68,6 +76,7 @@ pub use programs::{
     SessionPoint, SessionRecord,
 };
 pub use query::{Comparison, EventTotals, Period, PeriodSummary, SeriesChange, SessionTotals};
+pub use read::{ReadFilter, Stored};
 pub use records::InventoryRecord;
 pub use retention::{PruneReport, RetentionPolicy};
 pub use run::PreviousRun;

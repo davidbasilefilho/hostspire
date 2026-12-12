@@ -415,6 +415,14 @@ fn a_session_that_spans_hours_and_midnight_leaves_once_with_its_series_in_the_ho
         detail.series, long.detail.series,
         "the series is the one that was stored, and survives being frozen"
     );
+    // In the file the series reads in real units and ISO times, without steps or scales.
+    let json = serde_json::to_string(&carrying[0].session_details[0]).unwrap();
+    assert!(
+        json.contains(r#""start":"2026-03-02T23:30:00Z""#)
+            && json.contains(r#""values":[40.0,41.0,42.0,"#)
+            && !json.contains("scale"),
+        "{json}"
+    );
 
     store
         .acknowledge(
@@ -423,4 +431,78 @@ fn a_session_that_spans_hours_and_midnight_leaves_once_with_its_series_in_the_ho
         )
         .unwrap();
     assert_eq!(take(&mut store, at(31, 0, 0)), Exports::default());
+}
+
+/// Catches a preview that differs from what the publication then writes, one that needs the writer
+/// (it must work on a read-only handle), and one that hides a frozen document or a late revision.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn the_preview_is_what_taking_hands_out_and_needs_no_write() {
+    let dir = TempDir::new("export-preview");
+    let mut store = open(&dir);
+    let options = ExportOptions::default();
+
+    // Hour 1 is frozen and never confirmed; hour 2 is published, then gets a late event.
+    store
+        .record_samples(&[sample(
+            at(1, 10, 0),
+            vec![reading(Metric::CpuUtil, None, 5.0)],
+        )])
+        .unwrap();
+    take(&mut store, at(2, 0, 0));
+    store
+        .record_samples(&[sample(
+            at(2, 10, 0),
+            vec![reading(Metric::CpuUtil, None, 7.0)],
+        )])
+        .unwrap();
+    take(&mut store, at(3, 0, 0));
+    store.acknowledge(&[(at(2, 0, 0), 0)], &[]).unwrap();
+    store
+        .record_events(&[event("late", at(2, 40, 0))], None)
+        .unwrap();
+
+    // Hour 3 is closed but still in recent ticks, with a process series that stays home, a session and an inventory.
+    store
+        .record_samples(&[
+            sample(
+                at(3, 10, 0),
+                vec![
+                    reading(Metric::CpuUtil, None, 10.0),
+                    reading(Metric::ProcessCpu, Some("secret.exe"), 90.0),
+                ],
+            ),
+            sample(at(3, 10, 30), vec![reading(Metric::CpuUtil, None, 30.0)]),
+        ])
+        .unwrap();
+    store
+        .record_session(&session(1, Some(at(3, 20, 0)), None))
+        .unwrap();
+    store
+        .record_inventory(at(3, 0, 5), &Inventory::default())
+        .unwrap();
+
+    let reader = Store::open_read_only(dir.db()).unwrap();
+    let previewed = reader
+        .preview_exports(MACHINE, at(4, 30, 0), options)
+        .unwrap();
+    let hours: Vec<_> = previewed
+        .hours
+        .iter()
+        .map(|hour| (hour.document.hour, hour.revision))
+        .collect();
+    assert_eq!(
+        hours,
+        [(at(1, 0, 0), 0), (at(2, 0, 0), 1), (at(3, 0, 0), 0)]
+    );
+    assert_eq!(previewed.inventories.len(), 1);
+    assert_eq!(
+        reader
+            .preview_exports(MACHINE, at(4, 30, 0), options)
+            .unwrap(),
+        previewed,
+        "previewing changes nothing"
+    );
+
+    assert_eq!(take(&mut store, at(4, 30, 0)), previewed);
 }

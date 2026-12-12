@@ -4,22 +4,21 @@
 //! [`Store::take_exports`] moves the data that is new since the last exchange into frozen hour
 //! documents, in one transaction that also clears it from the pending state, and keeps the documents
 //! until [`Store::acknowledge`] confirms they were published. Taking again before that returns the
-//! same documents.
+//! same documents. [`Store::preview_exports`] shows what the next taking would hand out and changes nothing.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
-use rusqlite::{Transaction, TransactionBehavior};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 use uuid::Uuid;
 
-use super::blocks::decode_aggregates;
+use super::blocks::{Aggregate, Point, aggregate, decode_aggregates, decode_tick};
 use super::instant::{HOUR_MS, floor, from_ms, to_ms};
-use super::precision::dequantise;
 use super::programs::{SessionExtras, record_from_row};
 use super::records::event_from_row;
 use super::series::SessionSeries;
 use super::{
     Event, HourDocument, Inventory, MachineDocument, Metric, MinuteRollup, OffsetDateTime,
-    SYNC_FORMAT, SeriesStats, Stats, Store, StoreError,
+    SYNC_FORMAT, SeriesStats, Store, StoreError,
 };
 
 /// What leaves the machine. Everything here is off by default.
@@ -75,47 +74,96 @@ fn is_process_metric(name: &str) -> bool {
     name.starts_with("process.")
 }
 
-/// The minute rollups of the hour that are new since the last export, oldest minute first.
-fn pending_minutes(
-    tx: &Transaction<'_>,
-    hour: i64,
+/// A series that may leave the machine, as the documents name it.
+struct Exported {
+    metric: Metric,
+    label: Option<String>,
+    scale: f64,
+}
+
+/// The series that may leave the machine, by id.
+fn exported_series(
+    conn: &Connection,
     options: ExportOptions,
-) -> Result<Vec<MinuteRollup>, StoreError> {
-    let mut by_minute: BTreeMap<i64, Vec<SeriesStats>> = BTreeMap::new();
-    let mut statement = tx.prepare(
-        "SELECT s.metric, s.label, s.scale, p.data FROM rollup_pending p JOIN series s ON s.id = p.series
-         WHERE p.hour = ?1",
-    )?;
-    let mut rows = statement.query([hour])?;
+) -> Result<HashMap<i64, Exported>, StoreError> {
+    let mut statement = conn.prepare("SELECT id, metric, label, scale FROM series")?;
+    let mut rows = statement.query([])?;
+    let mut series = HashMap::new();
     while let Some(row) = rows.next()? {
-        let (name, label, scale, data): (String, String, f64, Vec<u8>) =
+        let (id, name, label, scale): (i64, String, String, f64) =
             (row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?);
+        // A metric this build does not know was written by a newer one.
         let Some(metric) = Metric::from_name(&name) else {
             continue;
         };
         if is_process_metric(&name) && !options.include_processes {
             continue;
         }
-        for aggregate in decode_aggregates(hour, &data)? {
-            let stats = Stats {
-                count: u64::try_from(aggregate.count)
-                    .map_err(|_| StoreError::Corrupt("negative count".to_owned()))?,
-                sum: aggregate.sum as f64 / scale,
-                min: dequantise(aggregate.min, scale),
-                max: dequantise(aggregate.max, scale),
-            };
-            let label = (!label.is_empty()).then(|| label.clone());
-            by_minute
-                .entry(aggregate.minute)
-                .or_default()
-                .push(SeriesStats {
-                    metric,
-                    label,
-                    stats,
-                    p95: None,
-                });
+        series.insert(
+            id,
+            Exported {
+                metric,
+                label: (!label.is_empty()).then_some(label),
+                scale,
+            },
+        );
+    }
+    Ok(series)
+}
+
+/// The minute rollups of the hour that are new since the last export, oldest minute first: the pending
+/// rollups, and the readings still in ticks, which become rollups here exactly as packing would make them.
+/// Exporting packs first, so then no tick of a closed hour is left and only the preview meets them.
+fn pending_minutes(
+    conn: &Connection,
+    hour: i64,
+    exported: &HashMap<i64, Exported>,
+) -> Result<Vec<MinuteRollup>, StoreError> {
+    let mut by_minute: BTreeMap<i64, Vec<SeriesStats>> = BTreeMap::new();
+    let mut add = |series: &Exported, minute: &Aggregate| -> Result<(), StoreError> {
+        by_minute
+            .entry(minute.minute)
+            .or_default()
+            .push(SeriesStats {
+                metric: series.metric,
+                label: series.label.clone(),
+                stats: minute.stats(series.scale)?,
+                p95: None,
+            });
+        Ok(())
+    };
+
+    let mut statement = conn.prepare("SELECT series, data FROM rollup_pending WHERE hour = ?1")?;
+    let mut rows = statement.query([hour])?;
+    while let Some(row) = rows.next()? {
+        let (id, data): (i64, Vec<u8>) = (row.get(0)?, row.get(1)?);
+        if let Some(series) = exported.get(&id) {
+            for minute in decode_aggregates(hour, &data)? {
+                add(series, &minute)?;
+            }
         }
     }
+
+    let mut points: BTreeMap<i64, Vec<Point>> = BTreeMap::new();
+    let mut statement =
+        conn.prepare("SELECT at, data FROM tick WHERE at >= ?1 AND at < ?2 ORDER BY at")?;
+    let mut rows = statement.query((hour, hour + HOUR_MS))?;
+    while let Some(row) = rows.next()? {
+        let (at, data): (i64, Vec<u8>) = (row.get(0)?, row.get(1)?);
+        for (id, steps) in decode_tick(&data)? {
+            if exported.contains_key(&id) {
+                points.entry(id).or_default().push(Point { at, steps });
+            }
+        }
+    }
+    for (id, points) in points {
+        if let Some(series) = exported.get(&id) {
+            for minute in aggregate(&points)? {
+                add(series, &minute)?;
+            }
+        }
+    }
+
     by_minute
         .into_iter()
         .map(|(minute, mut series)| {
@@ -129,19 +177,20 @@ fn pending_minutes(
 }
 
 fn hour_document(
-    tx: &Transaction<'_>,
+    conn: &Connection,
     machine: Uuid,
     hour: i64,
+    exported: &HashMap<i64, Exported>,
     options: ExportOptions,
 ) -> Result<Frozen, StoreError> {
     let end = hour + HOUR_MS;
 
-    let minutes = pending_minutes(tx, hour, options)?;
+    let minutes = pending_minutes(conn, hour, exported)?;
 
     // A session leaves once, in the hour it ended, however many hours or days it lasted.
     let mut sessions = Vec::new();
     let mut session_details = Vec::new();
-    let mut statement = tx.prepare(
+    let mut statement = conn.prepare(
         "SELECT session.*, session_series.data AS series FROM session
          LEFT JOIN session_series ON session_series.session = session.id
          WHERE exported = 0 AND ended_at >= ?1 AND ended_at < ?2 ORDER BY ended_at, id",
@@ -164,7 +213,7 @@ fn hour_document(
     }
 
     let mut events: Vec<Event> = Vec::new();
-    let mut statement = tx.prepare(
+    let mut statement = conn.prepare(
         "SELECT * FROM event WHERE exported = 0 AND at >= ?1 AND at < ?2 ORDER BY at, key",
     )?;
     let mut rows = statement.query((hour, end))?;
@@ -186,18 +235,124 @@ fn hour_document(
 }
 
 /// Clears everything of the hour from the pending state, so it is exported exactly once.
-fn clear_pending(tx: &Transaction<'_>, hour: i64) -> Result<(), StoreError> {
+fn clear_pending(conn: &Connection, hour: i64) -> Result<(), StoreError> {
     let end = hour + HOUR_MS;
-    tx.execute("DELETE FROM rollup_pending WHERE hour = ?1", [hour])?;
-    tx.execute(
+    conn.execute("DELETE FROM rollup_pending WHERE hour = ?1", [hour])?;
+    conn.execute(
         "UPDATE session SET exported = 1 WHERE exported = 0 AND ended_at >= ?1 AND ended_at < ?2",
         (hour, end),
     )?;
-    tx.execute(
+    conn.execute(
         "UPDATE event SET exported = 1 WHERE exported = 0 AND at >= ?1 AND at < ?2",
         (hour, end),
     )?;
     Ok(())
+}
+
+/// The document an hour would freeze now, with the revision it would get.
+struct Candidate {
+    hour: i64,
+    revision: i64,
+    frozen: Frozen,
+}
+
+impl Candidate {
+    /// Whether there is nothing to publish for the hour, which happens when all that was pending
+    /// is data that does not leave the machine.
+    fn is_empty(&self) -> bool {
+        let document = &self.frozen.document;
+        document.minutes.is_empty() && document.sessions.is_empty() && document.events.is_empty()
+    }
+}
+
+/// What the closed hours would freeze, oldest hour first. Reads only, so the same answer serves
+/// taking the exports and previewing them.
+fn candidates(
+    conn: &Connection,
+    machine: Uuid,
+    closed_before: i64,
+    options: ExportOptions,
+) -> Result<Vec<Candidate>, StoreError> {
+    let hours: Vec<i64> = {
+        let mut statement = conn.prepare(
+            "SELECT h FROM (
+                 SELECT hour AS h FROM rollup_pending WHERE hour < ?1
+                 UNION SELECT at / ?2 * ?2 FROM tick WHERE at < ?1
+                 UNION SELECT ended_at / ?2 * ?2 FROM session
+                     WHERE exported = 0 AND ended_at IS NOT NULL AND ended_at < ?1
+                 UNION SELECT at / ?2 * ?2 FROM event WHERE exported = 0 AND at < ?1
+             ) ORDER BY h",
+        )?;
+        let rows = statement.query_map((closed_before, HOUR_MS), |row| row.get(0))?;
+        rows.collect::<Result<_, _>>()?
+    };
+    let exported = exported_series(conn, options)?;
+    hours
+        .into_iter()
+        .map(|hour| {
+            let revision: Option<i64> = conn
+                .query_row(
+                    "SELECT next_revision FROM export_hour WHERE hour = ?1",
+                    [hour],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            Ok(Candidate {
+                hour,
+                revision: revision.unwrap_or(0),
+                frozen: hour_document(conn, machine, hour, &exported, options)?,
+            })
+        })
+        .collect()
+}
+
+fn export_of(
+    revision: i64,
+    document: HourDocument,
+    session_details: Vec<SessionExtras>,
+) -> Result<HourExport, StoreError> {
+    Ok(HourExport {
+        revision: u32::try_from(revision)
+            .map_err(|_| StoreError::Corrupt("revision".to_owned()))?,
+        document,
+        session_details,
+    })
+}
+
+/// The documents frozen and not yet confirmed, oldest first, stamped with `machine`.
+fn frozen_documents(conn: &Connection, machine: Uuid) -> Result<Vec<HourExport>, StoreError> {
+    let mut statement =
+        conn.prepare("SELECT revision, document FROM export_batch ORDER BY hour, revision")?;
+    let mut rows = statement.query([])?;
+    let mut hours = Vec::new();
+    while let Some(row) = rows.next()? {
+        let revision: i64 = row.get(0)?;
+        let frozen: String = row.get(1)?;
+        let Frozen {
+            mut document,
+            session_details,
+        } = serde_json::from_str(&frozen)?;
+        document.machine = machine;
+        hours.push(export_of(revision, document, session_details)?);
+    }
+    Ok(hours)
+}
+
+/// The inventories that changed and were not confirmed, oldest first.
+fn unpublished_inventories(conn: &Connection) -> Result<Vec<InventoryExport>, StoreError> {
+    let mut statement =
+        conn.prepare("SELECT at, document FROM inventory WHERE exported = 0 ORDER BY at, id")?;
+    let mut rows = statement.query([])?;
+    let mut inventories = Vec::new();
+    while let Some(row) = rows.next()? {
+        let at: i64 = row.get(0)?;
+        let document: String = row.get(1)?;
+        inventories.push(InventoryExport {
+            at: from_ms(at)?,
+            inventory: serde_json::from_str(&document)?,
+        });
+    }
+    Ok(inventories)
 }
 
 impl Store {
@@ -229,83 +384,66 @@ impl Store {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
 
-        let hours: Vec<i64> = {
-            let mut statement = tx.prepare(
-                "SELECT h FROM (
-                     SELECT hour AS h FROM rollup_pending WHERE hour < ?1
-                     UNION SELECT ended_at / ?2 * ?2 FROM session
-                         WHERE exported = 0 AND ended_at IS NOT NULL AND ended_at < ?1
-                     UNION SELECT at / ?2 * ?2 FROM event WHERE exported = 0 AND at < ?1
-                 ) ORDER BY h",
-            )?;
-            let rows = statement.query_map((closed_before, HOUR_MS), |row| row.get(0))?;
-            rows.collect::<Result<_, _>>()?
-        };
-
-        for hour in hours {
-            let frozen = hour_document(&tx, machine, hour, options)?;
-            let document = &frozen.document;
-            if !(document.minutes.is_empty()
-                && document.sessions.is_empty()
-                && document.events.is_empty())
-            {
-                let revision: i64 = tx
-                    .query_row(
-                        "SELECT next_revision FROM export_hour WHERE hour = ?1",
-                        [hour],
-                        |row| row.get(0),
-                    )
-                    .or_else(|error| match error {
-                        rusqlite::Error::QueryReturnedNoRows => Ok(0),
-                        other => Err(other),
-                    })?;
+        for candidate in candidates(&tx, machine, closed_before, options)? {
+            if !candidate.is_empty() {
                 tx.execute(
                     "INSERT INTO export_hour (hour, next_revision) VALUES (?1, ?2)
                      ON CONFLICT (hour) DO UPDATE SET next_revision = excluded.next_revision",
-                    (hour, revision + 1),
+                    (candidate.hour, candidate.revision + 1),
                 )?;
                 tx.execute(
                     "INSERT INTO export_batch (hour, revision, document) VALUES (?1, ?2, ?3)",
-                    (hour, revision, serde_json::to_string(&frozen)?),
+                    (
+                        candidate.hour,
+                        candidate.revision,
+                        serde_json::to_string(&candidate.frozen)?,
+                    ),
                 )?;
             }
-            clear_pending(&tx, hour)?;
+            clear_pending(&tx, candidate.hour)?;
         }
 
-        let mut exports = Exports::default();
-        {
-            let mut statement =
-                tx.prepare("SELECT revision, document FROM export_batch ORDER BY hour, revision")?;
-            let mut rows = statement.query([])?;
-            while let Some(row) = rows.next()? {
-                let revision: i64 = row.get(0)?;
-                let frozen: String = row.get(1)?;
-                let Frozen {
-                    mut document,
-                    session_details,
-                } = serde_json::from_str(&frozen)?;
-                document.machine = machine;
-                exports.hours.push(HourExport {
-                    revision: u32::try_from(revision)
-                        .map_err(|_| StoreError::Corrupt("revision".to_owned()))?,
-                    document,
-                    session_details,
-                });
-            }
-            let mut statement = tx
-                .prepare("SELECT at, document FROM inventory WHERE exported = 0 ORDER BY at, id")?;
-            let mut rows = statement.query([])?;
-            while let Some(row) = rows.next()? {
-                let at: i64 = row.get(0)?;
-                let document: String = row.get(1)?;
-                exports.inventories.push(InventoryExport {
-                    at: from_ms(at)?,
-                    inventory: serde_json::from_str(&document)?,
-                });
-            }
-        }
+        let exports = Exports {
+            hours: frozen_documents(&tx, machine)?,
+            inventories: unpublished_inventories(&tx)?,
+        };
         tx.commit()?;
         Ok(exports)
+    }
+
+    /// What [`Store::take_exports`] would hand out at `now`, without freezing, packing or confirming
+    /// anything, so it also works on a store opened for reading only while the service writes.
+    ///
+    /// The answer is the one taking would give, in the same order and with the same revisions, so it is
+    /// what the next publication writes, provided nothing is recorded in the meantime.
+    ///
+    /// # Errors
+    ///
+    /// Fails when a time is out of range, SQLite fails, or a stored document cannot be read.
+    pub fn preview_exports(
+        &self,
+        machine: Uuid,
+        now: OffsetDateTime,
+        options: ExportOptions,
+    ) -> Result<Exports, StoreError> {
+        let closed_before = floor(to_ms(now)?, HOUR_MS);
+        // One snapshot, so the frozen documents and the data still pending agree.
+        let tx = self.conn.unchecked_transaction()?;
+        let mut hours = frozen_documents(&tx, machine)?;
+        for candidate in candidates(&tx, machine, closed_before, options)? {
+            if !candidate.is_empty() {
+                let Frozen {
+                    document,
+                    session_details,
+                } = candidate.frozen;
+                hours.push(export_of(candidate.revision, document, session_details)?);
+            }
+        }
+        hours.sort_by_key(|export| (export.document.hour, export.revision));
+        Ok(Exports {
+            hours,
+            inventories: unpublished_inventories(&tx)?,
+        })
     }
 
     /// Confirms that documents were published, so they are not handed out again.

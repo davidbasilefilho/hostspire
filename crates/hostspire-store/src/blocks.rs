@@ -10,9 +10,10 @@
 //!   minutes as runs of equal gaps, then one column each of counts, minimums, ranges and spreads, as
 //!   differences or small non-negative numbers, so a steady metric costs a byte or two a minute.
 
-use super::StoreError;
 use super::codec::{Reader, put, put_signed};
 use super::instant::MINUTE_MS;
+use super::precision::dequantise;
+use super::{Stats, StoreError};
 
 const VERSION: u8 = 1;
 
@@ -48,6 +49,17 @@ impl Aggregate {
             min: steps,
             max: steps,
         }
+    }
+
+    /// Count, sum, minimum and maximum in real units, for a series that has `scale` steps to the unit.
+    pub(super) fn stats(&self, scale: f64) -> Result<Stats, StoreError> {
+        Ok(Stats {
+            count: u64::try_from(self.count)
+                .map_err(|_| StoreError::Corrupt("negative count".to_owned()))?,
+            sum: self.sum as f64 / scale,
+            min: dequantise(self.min, scale),
+            max: dequantise(self.max, scale),
+        })
     }
 
     /// Folds in another aggregate of the same minute.
@@ -415,7 +427,7 @@ pub(super) fn merge_aggregates(
 
 #[cfg(test)]
 mod tests {
-    use super::super::precision::{dequantise, quantise, scale};
+    use super::super::precision::{quantise, scale};
     use super::super::{Metric, resolution};
     use super::*;
 
