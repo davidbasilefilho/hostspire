@@ -10,6 +10,7 @@ A graphical app, `hostspire-desktop`, with live and historical charts comes late
 - **Cheap.** Target on an 8-core desktop at the default 2 s interval: under 1% of total CPU on average and under 80 MB of memory. Expensive queries (installed software, inventory) run rarely.
 - **Unprivileged.** The service runs as the logged-in user. It never asks for elevation, never installs or loads a kernel driver, and never changes a hardware setting.
 - **Private by default.** It never records command lines, window titles, file contents, environment variables, IP or MAC addresses, user names or home paths. Serial numbers are not collected. Project names stay local unless the person opts in.
+- **Never touches another program.** It only observes from outside: it never reads or writes the memory of another process, injects code, installs a hook or draws over a window. On Windows it opens a process with the limited query right and nothing more, so that games with anti-cheat see nothing unusual. What cannot be known that way, such as the working directory of a program on Windows, stays unknown.
 - **Unsafe code in one place.** `hostspire` forbids `unsafe`. `hostspire-platform` denies it everywhere except in files named `ffi.rs`. Dependencies are not restricted.
 - **Survives failure.** One failing collector never stops the others. A crash or power cut loses at most the last few seconds and is itself recorded as an event.
 
@@ -188,7 +189,7 @@ CI does no work twice. Each check, test and build has one job that owns it, and 
 
 ## Branches and releases
 
-Work branches target `dev` through pull requests merged by squash, whose Conventional Commits title becomes the commit. Only `dev` may open a pull request into `main`, with a version higher than `main`'s. After a release, a workflow merges `main` back into `dev`, so the next release never conflicts.
+Work branches target `dev` through pull requests merged by squash, whose Conventional Commits title becomes the commit. Only `dev` may open a pull request into `main`. The manifest always holds the plain next version `0.Y.Z`, and a pull request that changes more than documentation must keep it higher than `main`'s, in the pull request's own checks. After a release, a workflow merges `main` back into `dev`, so the next release never conflicts.
 
 Cargo has no distribution tags; pre-release versions are its equivalent. A plain `cargo install` or `cargo binstall` takes the newest stable version, like `latest`, and never a pre-release, which must be asked for:
 
@@ -197,7 +198,9 @@ Cargo has no distribution tags; pre-release versions are its equivalent. A plain
 | stable | `main` | `0.Y.Z` | `cargo binstall hostspire` |
 | dev | `dev` | `0.Y.Z-dev.<n>` | `cargo binstall hostspire --version ">=0.Y.Z-dev, <0.Y.Z"` takes the newest pre-release of that version |
 
-Each release builds archives for every supported target with checksums and build provenance. A published version is never replaced.
+Nobody writes a development number. On `dev` the release workflow derives `<n>` as the number of first-parent commits of the pushed commit, so it always rises and a rerun gives the same value, and writes the version into the manifests and the lockfile only inside the jobs that build and publish.
+
+Each release builds archives for every supported target with checksums and build provenance, and then installs the release it just created with `cargo binstall`, for every target, to prove that it can be installed. A published version is never replaced.
 
 ## Unsafe code
 
