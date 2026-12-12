@@ -194,7 +194,7 @@ impl Source for Hwmon {
                 | Quantity::GpuPower
                 | Quantity::GpuClock
                 | Quantity::GpuMemClock
-                | Quantity::GpuFan => Some(label_gpu(context.gpus, reading.gpu_bus)),
+                | Quantity::GpuFan => Some(label_gpu(&mut context.gpus, reading.gpu_bus)),
                 _ => reading.label,
             };
             out.extend(Observation::new(reading.quantity, label, reading.value));
