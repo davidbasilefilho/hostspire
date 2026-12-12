@@ -5,7 +5,7 @@
   "roleTask": "Worker.implementation",
   "slug": "write-the-hostspire-command-line-every",
   "objective": "Write the hostspire command line: every command of docs/design.md, with readable terminal output and one --json envelope",
-  "state": "Ready",
+  "state": "Running",
   "scope": [
     "Commands: run, status, inventory, watch, sessions, events, report, mark, doctor, export, sync setup|preview|now|status|machines|pull, service install [--auto-update]|uninstall|start|stop|restart|status, config path|show. README.md shows the first use and must stay true: list any claim of it that the code contradicts",
     "Another writer does the daemon at the same time and provides: paths::Paths::for_user() -> Result<Paths, PathsError> and Paths::under(root), with methods data_dir, config_file, log_dir, database, sync_dir and service_executable; config::Config::load(&Paths) and Config::to_toml(&self); exit::Exit with codes Success 0, Failure 1, Usage 2, Configuration 3, AlreadyRunning 4, Storage 5; logging::init_cli(verbosity); daemon::run(Paths, Config) -> Exit; service::{install(&Paths, &Config, InstallOptions { auto_update }), uninstall, start, stop, restart, status}. Read its files in apps/hostspire/src when they appear"
@@ -70,5 +70,10 @@
   ],
   "dependencies": [],
   "independentFrom": [],
+  "specialist": {
+    "model": "sonnet",
+    "effort": "xhigh",
+    "startedAt": "2026-12-12T21:22:12.556Z"
+  },
   "createdAt": "2026-12-12T20:22:52.074Z"
 }
