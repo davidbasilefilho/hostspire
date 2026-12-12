@@ -2,16 +2,17 @@ name: Stable
 
 # Merging the release pull request into protected main is the one act that releases everything:
 # validation (only when no run has validated this tree yet), then the archives of every supported
-# target, then the tag hostspire-<version> and its GitHub release, then the crates on crates.io, so
-# that cargo binstall finds the binaries as soon as a version appears. A pushed tag never starts it.
+# target, then the tag hostspire-<version> and its GitHub release, then a check that cargo binstall
+# installs that release for every target, and the crates on crates.io. A pushed tag never starts it.
 # A rerun after a failure completes only what is missing and fails when something that exists does
 # not match (see release.sh and crates.sh).
 #
-# Release builds restore no compiler cache and save none, so a poisoned cache can never reach a
+# Release builds restore no build cache and save none, so a poisoned cache can never reach a
 # published binary, and neither can it reach the crates that are published.
 #
-# Publishing to crates.io stays off until the repository variable CRATES_PUBLISH_ENABLED is true.
-# Merging main back into dev depends only on the push, so a failed release does not block it.
+# Publishing to crates.io stays off until the repository variable CRATES_PUBLISH_ENABLED is true;
+# the archives and the cargo binstall check do not wait for it. Merging main back into dev depends
+# only on the push, so a failed release does not block it.
 on:
   push:
     branches: [main]
@@ -93,9 +94,18 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/hostspire-" --paginate \
             --jq '.[] | (.ref | sub("refs/tags/"; "")) + " " + .object.sha' > "$RUNNER_TEMP/tags.txt"
 
+      # The manifest of main holds the version that is released, plain.
+      - name: Read the version
+        id: manifest
+        run: |
+          version=$(bash .github/scripts/version.sh plain Cargo.toml)
+          echo "version=$version" | tee -a "$GITHUB_OUTPUT"
+
       - name: Check the version
         id: version
-        run: bash .github/scripts/version.sh release stable Cargo.toml "$RUNNER_TEMP/tags.txt" "$GITHUB_SHA" | tee -a "$GITHUB_OUTPUT"
+        env:
+          VERSION: ${{ steps.manifest.outputs.version }}
+        run: bash .github/scripts/version.sh release stable "$VERSION" "$RUNNER_TEMP/tags.txt" "$GITHUB_SHA" | tee -a "$GITHUB_OUTPUT"
 
       - name: Plan the archives
         id: plan
@@ -206,9 +216,36 @@ jobs:
           TAG: ${{ needs.plan.outputs.tag }}
         run: bash .github/scripts/release.sh publish "$TAG" "$GITHUB_SHA" false dist
 
+  # cargo binstall must install the release that was just created, for every target. The check
+  # reads the manifest of this checkout instead of crates.io and disables compiling and the
+  # third-party archives, so a missing or misnamed archive fails here.
+  binstall:
+    needs: [plan, release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up cargo binstall
+        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          version: 2026.11.14
+          install_args: cargo-binstall
+          cache: false
+
+      - name: Install the release for every target
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: bash .github/scripts/binstall.sh "$VERSION"
+
   # The crates, in dependency order, through crates.io trusted publishing: the job asks crates.io
   # for a token that lasts 30 minutes, with its OIDC identity. See docs/development.md for the
-  # one-time setup on crates.io and GitHub.
+  # one-time setup on crates.io and GitHub, and for the first release, which goes out by hand.
   crates:
     needs: [plan, release]
     if: ${{ vars.CRATES_PUBLISH_ENABLED == 'true' }}
@@ -239,33 +276,6 @@ jobs:
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
         run: bash .github/scripts/crates.sh publish
-
-  # cargo binstall must resolve the new version to the GitHub release archive of every target. The
-  # check disables source compilation, so a missing or misnamed archive fails here. It runs only
-  # when crates are published, since binstall reads the version from crates.io.
-  binstall:
-    needs: [plan, crates]
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    steps:
-      - name: Check out
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Set up cargo binstall
-        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
-        with:
-          version: 2026.11.14
-          install_args: cargo-binstall
-          cache: false
-
-      - name: Resolve the release archives
-        env:
-          VERSION: ${{ needs.plan.outputs.version }}
-        run: bash .github/scripts/binstall.sh "$VERSION"
 
   # After a release, main goes back into dev so that the next release never conflicts. It depends
   # only on the push: a failed release must not block it. The job pushes with a deploy key that the

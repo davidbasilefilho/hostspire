@@ -4,7 +4,8 @@
 #
 #   validated.sh <commit> [<commit before the push>]
 #
-# Prints validated=true|false, and with a commit before the push also skip=true|false.
+# Prints validated=true|false, and with a commit before the push also skip=true|false and
+# dependencies=true|false.
 #
 # validated=true needs proof: a commit with exactly the same Git tree, which is the commit itself, a
 # parent or the head of a pull request merged into it, has a run of this repository's own validation
@@ -16,6 +17,9 @@
 # skip=true says the push carries nothing to validate or release: a merge whose tree is its first
 # parent's tree (main merged back into dev), or a change that touches only documentation.
 #
+# dependencies=true says the push changed Cargo.lock, a Cargo.toml, mise.toml or mise.lock, so the
+# build cache of the branch is out of date. A list of files that cannot be read counts as changed.
+#
 # Environment: GH_TOKEN and GITHUB_REPOSITORY (GH_REPO). The token needs read access to actions,
 # contents and pull requests.
 set -uo pipefail
@@ -26,18 +30,19 @@ commit=${1:-}
 before=${2:-}
 limit=12 # commits to look at, which is far more than a chain of squash merges is long
 
-result() {
+result() { # validated [skip dependencies]
   echo "validated=$1"
-  if [ $# -ge 2 ]; then echo "skip=$2"; fi
+  if [ $# -ge 3 ]; then
+    echo "skip=$2"
+    echo "dependencies=$3"
+  fi
   exit 0
 }
 
 if [[ ! $commit =~ ^[0-9a-f]{40}$ ]] || [[ ! $repository =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
   echo "usage: validated.sh <commit> [<before>]; GITHUB_REPOSITORY must be owner/name" >&2
-  skip=
-  [ -z "$before" ] || skip=false
-  # shellcheck disable=SC2086
-  result false $skip
+  if [ -n "$before" ]; then result false false true; fi
+  result false
 fi
 
 api() { gh api "repos/$repository/$1" --jq "$2" 2>/dev/null; }
@@ -97,13 +102,19 @@ fi
 [ -n "$before" ] || result "$validated"
 
 skip=${skip_merge:-false}
-if [ "$skip" = false ] && [[ $before =~ ^[0-9a-f]{40}$ ]] && [[ ! $before =~ ^0+$ ]]; then
+# A merge with its first parent's tree changes no file; any other list that cannot be read counts as
+# a change.
+dependencies=true
+if [ "$skip" = true ]; then
+  dependencies=false
+elif [[ $before =~ ^[0-9a-f]{40}$ ]] && [[ ! $before =~ ^0+$ ]]; then
   files=$(api "compare/$before...$commit" '.files[].filename') || files=
   count=$(printf '%s\n' "$files" | grep -c . || true)
   # GitHub lists at most 300 files, so a longer list is incomplete and says nothing.
-  if [ "$count" -gt 0 ] && [ "$count" -lt 300 ] &&
-    [ "$(printf '%s\n' "$files" | bash "$here/changes.sh" | sed -n 's/^code=//p')" = false ]; then
-    skip=true
+  if [ "$count" -gt 0 ] && [ "$count" -lt 300 ]; then
+    classified=$(printf '%s\n' "$files" | bash "$here/changes.sh")
+    if [ "$(sed -n 's/^code=//p' <<<"$classified")" = false ]; then skip=true; fi
+    dependencies=$(sed -n 's/^dependencies=//p' <<<"$classified")
   fi
 fi
-result "$validated" "$skip"
+result "$validated" "$skip" "$dependencies"

@@ -6,15 +6,20 @@ name: Dev
 # --version ">=0.Y.Z-dev, <0.Y.Z" for the newest development version before 0.Y.Z. A pushed tag
 # never starts it.
 #
+# Nobody writes a development number. The manifest holds the next release version 0.Y.Z, which a
+# pull request must keep above main's, and the plan job derives N as the number of first-parent
+# commits of the pushed commit, so it always rises and a rerun gives the same value. The jobs that
+# build and publish write that version into their own checkout (manifest and lockfile) and nowhere
+# else; the commit keeps the plain version.
+#
 # Nothing runs for a push that carries nothing new: the merge of main back into dev has the tree of
-# dev, and a change to documentation only has nothing to build or ship. A dev that carries a release
-# version 0.Y.Z has nothing to release as a pre-release either, and the run ends there.
+# dev, and a change to documentation only has nothing to build or ship.
 #
 # Validation runs only when no run has validated the tree of the pushed commit yet; the squash merge
 # of a pull request that was up to date with dev has exactly the tree that the pull request tested.
-# Release builds restore no compiler cache and save none, so a poisoned cache can never reach a
+# Release builds restore no build cache and save none, so a poisoned cache can never reach a
 # published binary. Publishing to crates.io stays off until the repository variable
-# CRATES_PUBLISH_ENABLED is true.
+# CRATES_PUBLISH_ENABLED is true; the archives and the cargo binstall check do not wait for it.
 on:
   push:
     branches: [dev]
@@ -36,8 +41,9 @@ defaults:
     shell: bash
 
 jobs:
-  # Decides whether the push has anything to do, and whether its tree needs validating. No proof, or
-  # none that can be read, means validating.
+  # Decides whether the push has anything to do, whether its tree needs validating, and whether the
+  # build cache of dev is out of date. No proof, or none that can be read, means validating, and a
+  # list of changed files that cannot be read means refreshing.
   lookup:
     if: ${{ github.ref == 'refs/heads/dev' && github.ref_protected && github.repository == 'davidbasilefilho/hostspire' }}
     runs-on: ubuntu-latest
@@ -49,6 +55,7 @@ jobs:
     outputs:
       validated: ${{ steps.lookup.outputs.validated }}
       skip: ${{ steps.lookup.outputs.skip }}
+      dependencies: ${{ steps.lookup.outputs.dependencies }}
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -72,6 +79,59 @@ jobs:
       actions: read
       pull-requests: read
 
+  # Pull requests into dev restore the build cache of dev, which only a push to dev can save, and
+  # only when the dependencies changed: Cargo.lock, a Cargo.toml, mise.toml or mise.lock. It builds
+  # what the build job of validation.yml builds, so that its entry is the one the pull requests
+  # read, and does nothing else: no validation, no release.
+  cache:
+    name: cache (${{ matrix.name }})
+    needs: lookup
+    if: ${{ !cancelled() && needs.lookup.result == 'success' && needs.lookup.outputs.dependencies == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows
+            os: windows-latest
+          - name: linux
+            os: ubuntu-latest
+          - name: macos
+            os: macos-latest
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    # The key digest of the cache includes the RUST* and CARGO_* variables, so these are the values
+    # that validation.yml sets, or the entry saved here would never be read.
+    env:
+      RUST_BACKTRACE: "1"
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust
+        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          version: 2026.11.14
+          install_args: rust mr-boxington
+
+      # Dev is protected and not the default branch, which is what this input is for.
+      - name: Restore and save the build cache
+        uses: jdx/mr-boxington-action@3f106fb3da31d787c9c05b5b3fdb3f9b4ffca0b6 # v1.10.0
+        with:
+          save-on-protected-branch: "true"
+
+      - name: Compile the lint
+        run: mise run lint:rust
+
+      - name: Compile the tests
+        run: mise run test:compile
+
+      - name: Compile the release build
+        run: mise run install:check
+
   # Reads the version and what already exists, and decides what has to be built.
   plan:
     needs: [lookup, validation]
@@ -81,15 +141,16 @@ jobs:
     permissions:
       contents: read
     outputs:
-      skip: ${{ steps.version.outputs.skip }}
       version: ${{ steps.version.outputs.version }}
       tag: ${{ steps.version.outputs.tag }}
       build: ${{ steps.plan.outputs.build }}
       matrix: ${{ steps.plan.outputs.matrix }}
     steps:
+      # The whole history, because the development number counts the commits.
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - name: List the release tags
@@ -99,13 +160,20 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/hostspire-" --paginate \
             --jq '.[] | (.ref | sub("refs/tags/"; "")) + " " + .object.sha' > "$RUNNER_TEMP/tags.txt"
 
+      - name: Derive the development version
+        id: derive
+        run: |
+          version=$(bash .github/scripts/version.sh derive Cargo.toml "$GITHUB_SHA")
+          echo "version=$version" | tee -a "$GITHUB_OUTPUT"
+
       - name: Check the version
         id: version
-        run: bash .github/scripts/version.sh release dev Cargo.toml "$RUNNER_TEMP/tags.txt" "$GITHUB_SHA" | tee -a "$GITHUB_OUTPUT"
+        env:
+          VERSION: ${{ steps.derive.outputs.version }}
+        run: bash .github/scripts/version.sh release dev "$VERSION" "$RUNNER_TEMP/tags.txt" "$GITHUB_SHA" | tee -a "$GITHUB_OUTPUT"
 
       - name: Plan the archives
         id: plan
-        if: ${{ steps.version.outputs.skip != 'true' }}
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.version.outputs.tag }}
@@ -135,6 +203,12 @@ jobs:
           version: 2026.11.14
           install_args: rust
           cache: false
+
+      # The manifest and the lockfile of this job's checkout, and nothing committed.
+      - name: Set the development version
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: bash .github/scripts/version.sh apply "$VERSION"
 
       - name: Add the target
         env:
@@ -188,7 +262,7 @@ jobs:
   # The tag and the GitHub pre-release, idempotently. Only this job writes to the repository.
   release:
     needs: [plan, package, attest]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.skip != 'true' && (needs.package.result == 'success' || needs.package.result == 'skipped') && (needs.attest.result == 'success' || needs.attest.result == 'skipped') }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.package.result == 'success' || needs.package.result == 'skipped') && (needs.attest.result == 'success' || needs.attest.result == 'skipped') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -213,9 +287,36 @@ jobs:
           TAG: ${{ needs.plan.outputs.tag }}
         run: bash .github/scripts/release.sh publish "$TAG" "$GITHUB_SHA" true dist
 
+  # cargo binstall must install the release that was just created, for every target. The check
+  # reads the manifest of this checkout instead of crates.io and disables compiling and the
+  # third-party archives, so a missing or misnamed archive fails here.
+  binstall:
+    needs: [plan, release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up cargo binstall
+        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          version: 2026.11.14
+          install_args: cargo-binstall
+          cache: false
+
+      - name: Install the release for every target
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: bash .github/scripts/binstall.sh "$VERSION"
+
   # The crates, in dependency order, through crates.io trusted publishing: the job asks crates.io
   # for a token that lasts 30 minutes, with its OIDC identity. See docs/development.md for the
-  # one-time setup on crates.io and GitHub.
+  # one-time setup on crates.io and GitHub, and for the first release, which goes out by hand.
   crates:
     needs: [plan, release]
     if: ${{ vars.CRATES_PUBLISH_ENABLED == 'true' }}
@@ -238,6 +339,12 @@ jobs:
           install_args: rust
           cache: false
 
+      # The manifest and the lockfile of this job's checkout, and nothing committed.
+      - name: Set the development version
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: bash .github/scripts/version.sh apply "$VERSION"
+
       - name: Get a short-lived crates.io token
         id: auth
         uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
@@ -246,30 +353,3 @@ jobs:
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
         run: bash .github/scripts/crates.sh publish
-
-  # cargo binstall must resolve the new version to the GitHub release archive of every target. The
-  # check disables source compilation, so a missing or misnamed archive fails here. It runs only
-  # when crates are published, since binstall reads the version from crates.io.
-  binstall:
-    needs: [plan, crates]
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    steps:
-      - name: Check out
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Set up cargo binstall
-        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
-        with:
-          version: 2026.11.14
-          install_args: cargo-binstall
-          cache: false
-
-      - name: Resolve the release archives
-        env:
-          VERSION: ${{ needs.plan.outputs.version }}
-        run: bash .github/scripts/binstall.sh "$VERSION"

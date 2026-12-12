@@ -3,6 +3,7 @@
   "verified_allowed": false,
   "patterns_allowed": [
     "jdx/mise-action@*",
+    "jdx/mr-boxington-action@*",
     "rust-lang/crates-io-auth-action@*"
   ]
 }

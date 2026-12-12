@@ -23,7 +23,7 @@ Every test earns its place: it protects a behavior someone relies on, and it fai
 ## Git
 
 - Work branches target `dev`; only `dev` targets `main`. Merge by squash. The pull request title is a Conventional Commit and becomes the commit.
-- A pull request that changes code raises the version in `[workspace.package]` and in the internal dependencies of `[workspace.dependencies]` to the next `0.Y.Z-dev.N`; the release into `main` carries `0.Y.Z`. Versions are ZeroVer. Documentation-only changes keep the version.
+- The manifest holds the plain next version `0.Y.Z`, in `[workspace.package]` and in the internal dependencies of `[workspace.dependencies]`. Never write a development number: `dev.yml` derives `0.Y.Z-dev.N` and writes it only inside the jobs that build and publish. A pull request that changes more than documentation keeps the version higher than the one on `main`, so the first change after a release raises it. Versions are ZeroVer.
 - Never push a tag to release, and never edit or delete a release tag. A release comes only from a merge into `dev` or `main`.
 
 ## Workflows and scripts

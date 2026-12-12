@@ -152,6 +152,13 @@ esac
 "#,
         )
         .expect("writable");
+        // A command that PATH finds needs the executable bit; the real gh would answer instead.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            fs::set_permissions(dir.join("gh"), fs::Permissions::from_mode(0o755))
+                .expect("writable");
+        }
         dir
     }
 
@@ -253,7 +260,9 @@ esac
 
     /// Catches: a release whose version does not rise (a tag that already exists on another
     /// commit, a development number compared as text so that dev.10 sorts below dev.9, a rerun that
-    /// fails or tags twice), and a release into main that is not higher than main.
+    /// fails or tags twice, a pre-release below the release it leads up to, which cargo never
+    /// selects), a plain version released as a pre-release or the reverse, and a manifest that
+    /// holds a development number or a version that is not higher than main's.
     #[test]
     fn version_rules_decide_what_may_be_released() {
         let scratch = Scratch::new("versions");
@@ -269,7 +278,7 @@ esac
             let tag_file = posix(&scratch.write("tags", tags));
             script(
                 "version.sh",
-                &["release", channel, &manifest(version), &tag_file, &commit],
+                &["release", channel, version, &tag_file, &commit],
                 "",
             )
         };
@@ -309,13 +318,23 @@ esac
             "a rerun reuses its tag"
         );
 
-        let release_on_dev = plan("dev", "0.2.0", "");
-        assert!(
-            release_on_dev.out.contains("skip=true"),
-            "dev holding a release version has nothing to pre-release"
+        let below_release = plan("dev", "0.2.0-dev.5", &format!("hostspire-0.2.0 {other}\n"));
+        assert_ne!(
+            below_release.code, 0,
+            "dev must be above the latest release of main"
+        );
+        assert_ne!(
+            plan("dev", "0.2.0", "").code,
+            0,
+            "a plain version is not a pre-release"
+        );
+        assert_ne!(
+            plan("stable", "0.2.0-dev.1", "").code,
+            0,
+            "main releases no pre-release"
         );
 
-        let into_main = |head: &str, main: &str| {
+        let newer = |head: &str, main: &str| {
             script(
                 "version.sh",
                 &["newer", &manifest(head), &manifest(main)],
@@ -323,17 +342,27 @@ esac
             )
             .code
         };
-        assert_eq!(into_main("0.2.0", "0.1.9"), 0);
+        assert_eq!(newer("0.2.0", "0.1.9"), 0);
         assert_ne!(
-            into_main("0.1.9", "0.1.9"),
+            newer("0.1.9", "0.1.9"),
             0,
-            "an unchanged version must not reach main"
+            "an unchanged version must reach neither dev nor main"
         );
         assert_ne!(
-            into_main("0.3.0-dev.1", "0.2.0"),
+            newer("0.3.0-dev.1", "0.2.0"),
             0,
-            "main takes releases, not pre-releases"
+            "the manifest holds the next release, never a development number"
         );
+        let first = script(
+            "version.sh",
+            &[
+                "newer",
+                &manifest("0.1.0"),
+                &posix(&scratch.0.join("absent.toml")),
+            ],
+            "",
+        );
+        assert_eq!(first.code, 0, "{}", first.err);
     }
 
     /// Catches: a feature branch merged straight into main, a pull request into dev from main, and
@@ -354,38 +383,66 @@ esac
         assert_ne!(title("feat: "), 0);
     }
 
-    /// Catches: a code change that is classified as documentation and so skips the builds and the
-    /// tests, and a change to the platform package that skips Miri and AddressSanitizer.
+    /// Catches: a code change that is classified as documentation and so skips the builds, the
+    /// tests and the version rule, a change to the platform package that skips Miri and
+    /// AddressSanitizer, a change of the dependencies that leaves the build cache of dev stale, and
+    /// a list of files that cannot be read being taken for documentation.
     #[test]
     fn changes_are_classified_for_validation() {
         let classify = |paths: &str| script("changes.sh", &[], paths).out;
         assert_eq!(
             classify("docs/usage.md\nAGENTS.md\n"),
-            "code=false\nplatform=false\n"
+            "code=false\nplatform=false\ndependencies=false\n"
         );
         assert_eq!(
             classify("docs/usage.md\nREADME.md\n"),
-            "code=true\nplatform=true\n"
+            "code=true\nplatform=true\ndependencies=false\n"
         );
         assert_eq!(
             classify("apps/hostspire/src/lib.rs\n"),
-            "code=true\nplatform=false\n"
+            "code=true\nplatform=false\ndependencies=false\n"
         );
         assert_eq!(
             classify("crates/hostspire-platform/src/lib.rs\n"),
-            "code=true\nplatform=true\n"
+            "code=true\nplatform=true\ndependencies=false\n"
+        );
+        assert_eq!(
+            classify("apps/hostspire/Cargo.toml\n"),
+            "code=true\nplatform=false\ndependencies=true\n"
+        );
+        assert_eq!(
+            classify("docs/usage.md\nmise.lock\n"),
+            "code=true\nplatform=true\ndependencies=true\n"
         );
         assert_eq!(
             classify(""),
-            "code=true\nplatform=true\n",
+            "code=true\nplatform=true\ndependencies=true\n",
             "unknown paths validate everything"
+        );
+
+        let scratch = Scratch::new("changes");
+        let gh = fake_gh(&scratch);
+        let env = with_gh(&gh);
+        let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let pull_request =
+            || script_in(&root(), "changes.sh", &["pull-request", "7"], "", &env).out;
+        assert_eq!(
+            pull_request(),
+            "code=true\nplatform=true\ndependencies=true\n",
+            "files that cannot be read validate everything"
+        );
+        answer(&gh, "repos/o/r/pulls/7/files", "docs/usage.md\n");
+        assert_eq!(
+            pull_request(),
+            "code=false\nplatform=false\ndependencies=false\n"
         );
     }
 
     /// Catches: skipping validation on a push without proof, which would release a tree that never
     /// passed: proof from another repository or workflow, proof for a different tree, and a GitHub
     /// that cannot be read must all mean validating, and a merge of main back into dev, or a push
-    /// of documentation only, must mean nothing to do.
+    /// of documentation only, must mean nothing to do. The build cache of dev must be refreshed
+    /// when the dependencies changed, and only then (or when the files cannot be read).
     #[test]
     fn a_push_is_validated_unless_the_tree_has_proof() {
         let scratch = Scratch::new("validated");
@@ -485,11 +542,12 @@ esac
         // A merge whose tree is its first parent's tree carries no new content.
         describe(&pushed, "tree-a", &format!("{parent} {}", sha(5)));
         describe(&parent, "tree-a", &sha(4));
+        let merged_back = lookup(&before).out;
         assert!(
-            lookup(&before).out.contains("skip=true"),
-            "main merged back into dev"
+            merged_back.contains("skip=true") && merged_back.contains("dependencies=false"),
+            "main merged back into dev: nothing to validate, release or cache"
         );
-        // Documentation only, and then code.
+        // Documentation only, and then code, and then code with the lockfile.
         describe(&pushed, "tree-a", &parent);
         describe(&parent, "tree-b", &sha(4));
         answer(
@@ -506,7 +564,24 @@ esac
             &format!("repos/o/r/compare/{before}...{pushed}"),
             "docs/usage.md\nsrc/main.rs\n",
         );
-        assert!(lookup(&before).out.contains("skip=false"), "code changed");
+        let code = lookup(&before).out;
+        assert!(
+            code.contains("skip=false") && code.contains("dependencies=false"),
+            "code changed, the dependencies did not"
+        );
+        answer(
+            &gh,
+            &format!("repos/o/r/compare/{before}...{pushed}"),
+            "src/main.rs\nCargo.lock\n",
+        );
+        assert!(
+            lookup(&before).out.contains("dependencies=true"),
+            "the lockfile changed, so the cache of dev is out of date"
+        );
+        assert!(
+            lookup(&sha(8)).out.contains("dependencies=true"),
+            "a list of files that cannot be read refreshes the cache"
+        );
     }
 
     /// Runs git in a directory and returns its output; the repository's own history is never read.
@@ -620,6 +695,116 @@ esac
             issues.contains("issue create") && issues.contains("conflict at"),
             "{issues}"
         );
+    }
+
+    /// Runs cargo in a directory. The workspace of the test below has no dependencies, so it needs
+    /// no network.
+    fn cargo(dir: &Path, args: &[&str]) {
+        let program = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+        let output = Command::new(program)
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .expect("cargo is installed");
+        assert!(
+            output.status.success(),
+            "cargo {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    /// Catches: a development number that is counted wrongly (every commit of every branch, or the
+    /// few commits of a shallow clone, which can fall below the number of an earlier release), and
+    /// a version that is written into the manifest but not into the internal dependency
+    /// requirements or the lockfile, which breaks the locked build and the publication of a
+    /// development release.
+    #[test]
+    fn development_versions_follow_the_first_parent_history_and_reach_every_manifest() {
+        let scratch = Scratch::new("derive");
+        let config = scratch.write(
+            "gitconfig",
+            "[init]\n\tdefaultBranch = main\n[commit]\n\tgpgsign = false\n",
+        );
+        let repo = scratch.0.join("repo");
+        scratch.write(
+            "repo/Cargo.toml",
+            "[workspace]\nresolver = \"3\"\nmembers = [\"alpha\", \"beta\"]\n\n[workspace.package]\nversion = \"0.3.0\"\nedition = \"2024\"\n\n[workspace.dependencies]\nbeta = { version = \"0.3.0\", path = \"beta\" }\n",
+        );
+        scratch.write(
+            "repo/alpha/Cargo.toml",
+            "[package]\nname = \"alpha\"\nversion.workspace = true\nedition.workspace = true\n\n[dependencies]\nbeta.workspace = true\n",
+        );
+        scratch.write("repo/alpha/src/lib.rs", "");
+        scratch.write(
+            "repo/beta/Cargo.toml",
+            "[package]\nname = \"beta\"\nversion.workspace = true\nedition.workspace = true\n",
+        );
+        scratch.write("repo/beta/src/lib.rs", "");
+        git(&repo, &["init", "--quiet"], &config);
+        cargo(&repo, &["generate-lockfile"]);
+        git(&repo, &["add", "."], &config);
+        git(&repo, &["commit", "--quiet", "-m", "one"], &config);
+        git(
+            &repo,
+            &["commit", "--quiet", "--allow-empty", "-m", "two"],
+            &config,
+        );
+        git(&repo, &["checkout", "--quiet", "-b", "side"], &config);
+        git(
+            &repo,
+            &["commit", "--quiet", "--allow-empty", "-m", "side"],
+            &config,
+        );
+        git(&repo, &["checkout", "--quiet", "main"], &config);
+        git(
+            &repo,
+            &["merge", "--quiet", "--no-ff", "-m", "merge", "side"],
+            &config,
+        );
+        let head = git(&repo, &["rev-parse", "HEAD"], &config);
+
+        // The merge, "two" and "one" are the first-parent line; the commit of the side branch is not.
+        let derive =
+            |dir: &Path| script_in(dir, "version.sh", &["derive", "Cargo.toml", &head], "", &[]);
+        let derived = derive(&repo);
+        assert_eq!(derived.out.trim(), "0.3.0-dev.3", "{}", derived.err);
+
+        let shallow = scratch.0.join("shallow");
+        let root_slash = if cfg!(windows) { "/" } else { "" };
+        git(
+            &scratch.0,
+            &[
+                "clone",
+                "--quiet",
+                "--depth",
+                "1",
+                &format!("file://{root_slash}{}", posix(&repo)),
+                &posix(&shallow),
+            ],
+            &config,
+        );
+        assert_ne!(derive(&shallow).code, 0, "a shallow clone counts too few");
+
+        let applied = script_in(&repo, "version.sh", &["apply", "0.3.0-dev.3"], "", &[]);
+        assert_eq!(applied.code, 0, "{}", applied.err);
+        let manifest = fs::read_to_string(repo.join("Cargo.toml")).expect("readable");
+        assert!(
+            manifest.contains("[workspace.package]\nversion = \"0.3.0-dev.3\"\n"),
+            "{manifest}"
+        );
+        assert!(
+            manifest.contains("beta = { version = \"0.3.0-dev.3\", path = \"beta\" }"),
+            "{manifest}"
+        );
+        let lock = fs::read_to_string(repo.join("Cargo.lock")).expect("readable");
+        for package in ["alpha", "beta"] {
+            assert!(
+                lock.contains(&format!(
+                    "name = \"{package}\"\nversion = \"0.3.0-dev.3\"\n"
+                )),
+                "{lock}"
+            );
+        }
     }
 
     /// Catches: a package that neither inherits nor restates the workspace lints, which would drop
@@ -840,9 +1025,10 @@ esac
     }
 
     /// Catches: a package that never reaches crates.io, a publishing order that fails halfway
-    /// through a release (a crate published before the one it depends on), and an internal
-    /// dependency that still asks for the previous version after a bump, which would publish a
-    /// crate that cannot be installed.
+    /// through a release (a crate published before the one it depends on), an internal dependency
+    /// that still asks for the previous version after a bump, which would publish a crate that
+    /// cannot be installed, and a package with a version of its own, which the development
+    /// version that the release writes into the workspace would never reach.
     #[test]
     fn crates_are_published_in_dependency_order_and_agree_on_the_version() {
         let list = read(".github/scripts/crates.sh");
@@ -861,6 +1047,12 @@ esac
             .map(|package| package.name.as_str())
             .collect();
         for package in &members {
+            assert_eq!(
+                lookup(&package.manifest, "package", "version.workspace"),
+                Some("true"),
+                "{} must take the workspace version",
+                package.name
+            );
             let publishable = lookup(&package.manifest, "package", "publish") != Some("false");
             assert_eq!(
                 order.contains(&package.name),
