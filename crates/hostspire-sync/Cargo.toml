@@ -1,6 +1,6 @@
 [package]
 name = "hostspire-sync"
-description = "Conflict-free Git synchronisation between machines for hostspire"
+description = "Git synchronisation between machines for hostspire, with one branch per machine"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -15,10 +15,12 @@ test-transport = []
 [dependencies]
 hostspire-model.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+# float_roundtrip makes reading a number give exactly the number that was written.
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+thiserror = "2"
 time.workspace = true
+tracing = "0.1"
 uuid.workspace = true
-zstd = "0.14"
 
 [dev-dependencies]
 # Turns the test-only transport on for this package's own tests, and for nothing else.

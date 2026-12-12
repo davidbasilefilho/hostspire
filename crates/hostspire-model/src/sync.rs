@@ -31,12 +31,12 @@ pub struct MinuteRollup {
     pub series: Vec<SeriesStats>,
 }
 
-/// `machines/<id>/machine.json`
+/// `machine.json` at the root of the branch `machines/<id>`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MachineDocument {
     /// The [`SYNC_FORMAT`](crate::SYNC_FORMAT) the document was written with.
     pub format: u32,
-    /// The machine's random identifier, also the name of its directory.
+    /// The machine's random identifier, also the name of its branch, `machines/<id>`.
     pub machine: Uuid,
     /// Name the person sees for the machine.
     pub display_name: String,
@@ -50,7 +50,8 @@ pub struct MachineDocument {
     pub hostspire_version: String,
 }
 
-/// `machines/<id>/hours/YYYY/MM/DD/HH.json.zst`: one closed UTC hour, immutable once published.
+/// `hours/YYYY/MM/DD/HH.json` on the branch `machines/<id>`: one closed UTC hour, immutable once
+/// published. Late data for a published hour goes to a new file, `HH.<n>.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HourDocument {
     /// The [`SYNC_FORMAT`](crate::SYNC_FORMAT) the document was written with.
