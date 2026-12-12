@@ -59,7 +59,7 @@ depends = ["lint:rust", "lint:ci"]
 
 [tasks.test]
 description = "Run every test, doc tests included, on this system; arguments after -- go to the test harness"
-run = "{{vars.cargo}} test --workspace --locked --"
+run = "{{vars.cargo}} test --workspace --locked --no-fail-fast --"
 
 # Compiles what `test` runs, without running it: the cache refresh on dev uses it.
 [tasks."test:compile"]
