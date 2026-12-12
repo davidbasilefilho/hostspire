@@ -38,7 +38,8 @@
       "Owner: the service updates itself. It runs its own copy, picks up a newly installed version, optionally installs stable releases through cargo binstall, and goes back when an update fails (docs/design.md, Updates)",
       "First publication: wait until the release is ready, then guide the owner through crates.io in the owner's browser, one page at a time in a single tab, moving to the next only after the owner says the step is done; the owner alone creates and enters the token",
       "Owner: the test on the owner's machine (reading the GPU and installing the service from a CI binary) may also run while a game is open; this replaces the earlier limit to when no game is running",
-      "Blocker before any run on a real machine: on Windows no other process is opened with memory access, and its working directory stays unknown (docs/design.md, Principles)"
+      "Blocker before any run on a real machine: on Windows no other process is opened with memory access, and its working directory stays unknown (docs/design.md, Principles)",
+      "Owner: data must be easy to read and check. Synced files are plain JSON; hostspire export writes everything stored as JSON or CSV, and sync preview shows what would be published (docs/design.md, Synchronisation and CLI)"
     ]
   },
   "createdAt": "2026-12-12T17:57:01.816Z"
