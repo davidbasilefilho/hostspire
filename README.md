@@ -42,7 +42,13 @@ hostspire service install
 hostspire doctor
 ```
 
-To update, run the first command again, then `hostspire service restart`.
+To update, stop the service first, because Windows does not replace a program that is running:
+
+```sh
+hostspire service stop
+cargo binstall hostspire
+hostspire service start
+```
 
 <details>
 <summary>Other ways to install</summary>
