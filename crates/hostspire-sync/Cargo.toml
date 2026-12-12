@@ -1,0 +1,28 @@
+[package]
+name = "hostspire-sync"
+description = "Conflict-free Git synchronisation between machines for hostspire"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+# Lets a caller use local bare repositories as remotes and set the environment of git.
+# Only tests turn it on; no default or production build does.
+test-transport = []
+
+[dependencies]
+hostspire-model.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+time.workspace = true
+uuid.workspace = true
+zstd = "0.14"
+
+[dev-dependencies]
+# Turns the test-only transport on for this package's own tests, and for nothing else.
+hostspire-sync = { path = ".", features = ["test-transport"] }
+
+[lints]
+workspace = true

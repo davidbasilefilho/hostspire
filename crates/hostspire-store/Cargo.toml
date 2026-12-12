@@ -1,0 +1,21 @@
+[package]
+name = "hostspire-store"
+description = "SQLite storage, rollups and retention for hostspire"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+hostspire-model.workspace = true
+rusqlite = { version = "0.44", features = ["bundled"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror = "2"
+time.workspace = true
+tracing = "0.1"
+uuid.workspace = true
+
+[lints]
+workspace = true
