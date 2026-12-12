@@ -31,7 +31,8 @@
       "Owner: CI steps and workflow runs are never redundant; nothing already validated or built is repeated",
       "Owner: everything in the project is standardised, the daemon above all: one job trait and supervisor, one life cycle, one registration contract with one conformance suite on the three systems (docs/design.md, Service and Conventions)",
       "Decided: SQLite through rusqlite with compact blocks; Turso rejected for now. The evaluated tools and reasons are in docs/decisions.md",
-      "State records are public: they never hold absolute or home paths, user names, email addresses, or the hardware, software and games of a real machine. Paths are relative to the repository, and reports are cleaned before an assignment is closed"
+      "State records are public: they never hold absolute or home paths, user names, email addresses, or the hardware, software and games of a real machine. Paths are relative to the repository, and reports are cleaned before an assignment is closed",
+      "Owner: nothing of the project is compiled or tested on the development machine; CI does it. The remote is updated as needed, and changes that the CI pipeline requires on main may be pushed there"
     ]
   },
   "createdAt": "2026-12-12T17:57:01.816Z"
