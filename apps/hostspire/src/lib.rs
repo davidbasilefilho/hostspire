@@ -7,8 +7,23 @@
 //! - [`collect`]: readings, sessions of games, builds and applications, and stability events.
 //! - [`store`]: the SQLite database, which is safe to read while the service writes.
 //! - [`sync`]: the Git repository that several machines share, one branch each.
+//!
+//! The `app` feature, on by default, adds the service and what it needs: [`daemon`], [`service`],
+//! [`config`], [`paths`], [`logging`] and [`exit`]. A program that only reads the data turns it off.
 
 pub mod collect;
+#[cfg(feature = "app")]
+pub mod config;
+#[cfg(feature = "app")]
+pub mod daemon;
+#[cfg(feature = "app")]
+pub mod exit;
+#[cfg(feature = "app")]
+pub mod logging;
 pub mod model;
+#[cfg(feature = "app")]
+pub mod paths;
+#[cfg(feature = "app")]
+pub mod service;
 pub mod store;
 pub mod sync;

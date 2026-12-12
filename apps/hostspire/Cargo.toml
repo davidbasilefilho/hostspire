@@ -8,6 +8,16 @@ license.workspace = true
 repository.workspace = true
 
 [features]
+default = ["app"]
+# The service and the command line. A program that only reads the data turns the default off.
+app = [
+    "dep:semver",
+    "dep:tokio",
+    "dep:tokio-util",
+    "dep:toml",
+    "dep:tracing-appender",
+    "dep:tracing-subscriber",
+]
 # Lets a caller use local bare repositories as remotes and set the environment of git.
 # Only tests turn it on; no default or production build does.
 test-transport = []
@@ -15,12 +25,18 @@ test-transport = []
 [dependencies]
 hostspire-platform.workspace = true
 rusqlite = { version = "0.44", features = ["bundled"] }
+semver = { version = "1", optional = true }
 serde.workspace = true
 # float_roundtrip makes reading a number give exactly the number that was written.
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 thiserror = "2"
 time.workspace = true
+tokio = { version = "1", features = ["macros", "process", "rt", "rt-multi-thread", "signal", "sync", "time"], optional = true }
+tokio-util = { version = "0.7", optional = true }
+toml = { version = "1", optional = true }
 tracing = "0.1"
+tracing-appender = { version = "0.2", optional = true }
+tracing-subscriber = { version = "0.3", optional = true }
 uuid.workspace = true
 
 [dev-dependencies]
@@ -28,6 +44,23 @@ uuid.workspace = true
 hostspire = { path = ".", features = ["test-transport"] }
 proptest = "1"
 tempfile = "3"
+tokio = { version = "1", features = ["test-util"] }
+
+[[bin]]
+name = "hostspire"
+path = "src/main.rs"
+required-features = ["app"]
+
+# Without a console window on Windows.
+[[bin]]
+name = "hostspired"
+path = "src/bin/hostspired.rs"
+required-features = ["app"]
+
+[[test]]
+name = "daemon"
+path = "tests/daemon/main.rs"
+required-features = ["app"]
 
 [package.metadata.binstall]
 pkg-url = "{ repo }/releases/download/hostspire-{ version }/{ name }-{ target }-{ version }{ archive-suffix }"

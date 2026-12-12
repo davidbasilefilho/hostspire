@@ -1,0 +1,131 @@
+//! The contract that every background job follows.
+//!
+//! A job declares who it is and how it wants to be run, implements one step of work and, when it
+//! holds something unsaved, how to finish. It never starts a thread, sleeps, retries or decides
+//! to stop: the [`Supervisor`](super::Supervisor) owns the schedule, the time limit, the restarts
+//! and the status of every job.
+
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::Duration;
+
+use time::OffsetDateTime;
+use tokio_util::sync::CancellationToken;
+
+use crate::store::StoreError;
+
+/// A future that can be moved between threads, which is what a job step returns.
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// The time of day, which tests replace to run months of the service in an instant.
+pub trait Clock: Send + Sync {
+    /// The current time in UTC.
+    fn now(&self) -> OffsetDateTime;
+}
+
+/// The clock of the machine.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now(&self) -> OffsetDateTime {
+        OffsetDateTime::now_utc()
+    }
+}
+
+/// What the supervisor gives a job with each step.
+#[derive(Clone)]
+pub struct Context {
+    /// Cancelled when the service is stopping. A step that can end early when it is, does.
+    pub stop: CancellationToken,
+    /// The time of day.
+    pub clock: Arc<dyn Clock>,
+}
+
+/// How a job wants to be run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JobSpec {
+    /// The name of the job, the same in storage, in `status` and in the logs.
+    pub name: &'static str,
+    /// The time between the starts of two steps. A step that takes longer makes the starts it
+    /// missed collapse into one that follows at once, instead of piling up; the schedule then goes
+    /// on in step with the interval.
+    pub interval: Duration,
+    /// The longest a step, or the finishing, may take before it is ended and counted as failed.
+    pub limit: Duration,
+    /// Whether the service is not working properly until the job has worked once: it stays
+    /// `starting` until then.
+    pub essential: bool,
+}
+
+/// Why a step of a job failed. The supervisor logs it, counts it and tries again after a delay.
+#[derive(Debug, thiserror::Error)]
+pub enum JobError {
+    /// Storage failed. When it cannot be used at all the service stops; see
+    /// [`JobError::is_fatal`].
+    #[error("storage failed: {0}")]
+    Storage(#[from] StoreError),
+    /// The work failed, with what was being done and what went wrong.
+    #[error("{what}: {detail}")]
+    Failed {
+        /// What was being done, and what to do about it when a person can.
+        what: &'static str,
+        /// What went wrong, without paths or names.
+        detail: String,
+    },
+    /// The step did not end within the time limit of the job, so it was ended.
+    #[error("the step took longer than {seconds} s and was ended; it will be tried again")]
+    TimedOut {
+        /// The limit, in seconds.
+        seconds: u64,
+    },
+    /// The step panicked. The job goes on, and no other job is affected.
+    #[error("the step panicked: {message}; it will be tried again")]
+    Panicked {
+        /// What the panic said.
+        message: String,
+    },
+}
+
+impl JobError {
+    /// A failure of `what` that went wrong as `detail` says.
+    pub fn failed(what: &'static str, detail: impl std::fmt::Display) -> JobError {
+        JobError::Failed {
+            what,
+            detail: detail.to_string(),
+        }
+    }
+
+    /// Whether the service cannot go on: storage cannot be used at all (the database is
+    /// unreadable, the disk is full or a newer version wrote it). Another process holding the
+    /// database for a moment is not.
+    #[must_use]
+    pub fn is_fatal(&self) -> bool {
+        matches!(
+            self,
+            JobError::Storage(
+                StoreError::Database(_)
+                    | StoreError::Corrupt(_)
+                    | StoreError::NewerSchema { .. }
+                    | StoreError::OlderSchema { .. }
+            )
+        )
+    }
+}
+
+/// One thing the service does continuously.
+pub trait Job: Send {
+    /// How the job wants to be run.
+    fn spec(&self) -> JobSpec;
+
+    /// Does one step of work. The supervisor calls it at the interval of the job, never twice at
+    /// the same time, and ends it at the time limit. A step that is ended or fails is called
+    /// again later on the same job, so what it holds must survive that.
+    fn step<'a>(&'a mut self, context: &'a Context) -> BoxFuture<'a, Result<(), JobError>>;
+
+    /// Saves what the job holds when the service stops. The default has nothing to save.
+    fn finish<'a>(&'a mut self, _context: &'a Context) -> BoxFuture<'a, Result<(), JobError>> {
+        Box::pin(async { Ok(()) })
+    }
+}
