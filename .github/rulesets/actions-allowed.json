@@ -1,0 +1,8 @@
+{
+  "github_owned_allowed": true,
+  "verified_allowed": false,
+  "patterns_allowed": [
+    "jdx/mise-action@*",
+    "rust-lang/crates-io-auth-action@*"
+  ]
+}
