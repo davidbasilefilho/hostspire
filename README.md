@@ -8,36 +8,61 @@ It runs on Windows, Linux and macOS.
 
 ## How do I install it?
 
-There is no published release yet. Until the first one, build it from a checkout with a current Rust toolchain:
-
-```sh
-cargo install --path apps/hostspire
-```
-
-Once released, [cargo-binstall](https://github.com/cargo-bins/cargo-binstall) is the recommended way. It downloads the ready-made binary for your system in seconds:
+Install it with [cargo-binstall](https://github.com/cargo-bins/cargo-binstall), which downloads the ready-made binary for Windows, Linux or macOS:
 
 ```sh
 cargo binstall hostspire
 ```
 
-Without it, Cargo compiles hostspire from source, which needs a current Rust toolchain:
+<details>
+<summary>Install cargo-binstall first</summary>
 
-```sh
-cargo install hostspire --locked
+These are its [official installers](https://github.com/cargo-bins/cargo-binstall#installation).
+
+Windows, in PowerShell:
+
+```powershell
+Set-ExecutionPolicy Unrestricted -Scope Process; iex (iwr -UseBasicParsing "https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.ps1").Content
 ```
 
-Then install the service for your user, which needs no administrator rights, and check which sources your machine offers:
+Linux and macOS:
+
+```sh
+curl -L --proto '=https' --tlsv1.2 -sSf https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh | bash
+```
+
+With [mise](https://mise.jdx.dev) or Homebrew: `mise use -g cargo-binstall` or `brew install cargo-binstall`.
+
+</details>
+
+Then start the service for your user, which needs no administrator rights, and check which sources your machine offers:
 
 ```sh
 hostspire service install
 hostspire doctor
 ```
 
-Development versions are pre-releases, which Cargo never picks on its own. Ask for the newest one of an upcoming version with a range:
+To update, run the first command again, then `hostspire service restart`.
+
+<details>
+<summary>Other ways to install</summary>
+
+**From source.** Cargo compiles it, which needs a current Rust toolchain and a C compiler:
+
+```sh
+cargo install hostspire --locked
+```
+
+**Development versions.** They are pre-releases, which Cargo never picks on its own. Ask for the newest one of an upcoming version with a range:
 
 ```sh
 cargo binstall hostspire --version ">=0.2.0-dev, <0.2.0"
 ```
+
+</details>
+
+> [!NOTE]
+> There is no published release yet. Until the first one, these commands find nothing.
 
 ## Why hostspire?
 
