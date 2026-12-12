@@ -76,7 +76,8 @@ pub(crate) fn parse_program(unit: &str) -> Option<String> {
     None
 }
 
-/// Reads `ActiveState=` and `Result=` of `systemctl show`.
+/// Reads `ActiveState=` and `Result=` of `systemctl show`. A unit that waits to be started again after a
+/// failure is `activating` with the result of that failure, and it does not run.
 pub(crate) fn parse_state(show: &str) -> RunState {
     let value = |key: &str| {
         show.lines()
@@ -87,7 +88,9 @@ pub(crate) fn parse_state(show: &str) -> RunState {
             .map(str::trim)
     };
     match (value("ActiveState"), value("Result")) {
-        (Some("active" | "activating" | "reloading"), _) => RunState::Running,
+        (Some("active" | "reloading"), _) | (Some("activating"), Some("success")) => {
+            RunState::Running
+        }
         (Some("failed"), _) => RunState::Failed,
         (_, Some(result)) if result != "success" && !result.is_empty() => RunState::Failed,
         _ => RunState::Stopped,

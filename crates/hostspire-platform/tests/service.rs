@@ -6,8 +6,8 @@
 //! The steps share one registration name and therefore run as one test, and the registration is
 //! removed when the test ends, whatever its outcome. Never run it on a machine that is in use.
 //!
-//! The service runs a copy of a harmless system program (a sleeper) placed in a temporary folder,
-//! as the daemon runs its own copy from the data folder. Processes are found through the
+//! The service runs a copy of this very executable, told to sleep, from a temporary folder, as the
+//! daemon runs its own copy from the data folder. Processes are found through the
 //! sampler of the crate, which opens no process for more than its image path, and killed by
 //! process id with the system's own tool.
 
@@ -22,8 +22,8 @@ use hostspire_platform::{
 };
 
 const NAME: &str = "hostspire-conformance-test";
-/// A number of seconds that only this suite's sleeping program uses.
-const SECONDS: &str = "86311";
+/// Tells the copy that the service runs to sleep. To the test harness it is one more filter.
+const SLEEP: &str = "sleep-as-the-service";
 /// The file name of the service's own copy, which is also the name of its process. Linux keeps only
 /// 15 characters of a process name.
 const PROGRAM: &str = if cfg!(windows) {
@@ -42,17 +42,13 @@ const PATIENCE: Duration = Duration::from_secs(60);
 /// The registration of the sleeper. The variant differs in its arguments, so that it counts as
 /// another registration but runs just the same.
 fn service_spec(program: &Path, variant: bool) -> ServiceSpec {
-    let mut arguments: Vec<String> = if cfg!(windows) {
-        ["/c", "ping", "-n", SECONDS, "127.0.0.1"]
-            .map(str::to_owned)
-            .to_vec()
-    } else if variant {
-        vec![format!("{SECONDS}.5")]
-    } else {
-        vec![SECONDS.to_owned()]
-    };
-    if cfg!(windows) && variant {
-        arguments.push("-4".to_owned());
+    let mut arguments = vec![
+        "--exact".to_owned(),
+        "the_program_of_the_service".to_owned(),
+        SLEEP.to_owned(),
+    ];
+    if variant {
+        arguments.push("variant".to_owned());
     }
     ServiceSpec {
         name: NAME.to_owned(),
@@ -62,16 +58,18 @@ fn service_spec(program: &Path, variant: bool) -> ServiceSpec {
     }
 }
 
-/// Copies the system's sleeper into `folder` under the name of the service's own copy.
+/// What the service runs: this executable, which sleeps when it is told to and passes otherwise.
+#[test]
+fn the_program_of_the_service() {
+    if std::env::args().any(|argument| argument == SLEEP) {
+        std::thread::sleep(Duration::from_secs(24 * 60 * 60));
+    }
+}
+
+/// Copies this executable into `folder` under the name of the service's own copy.
 fn place_program(folder: &Path) -> io::Result<PathBuf> {
-    let source = if cfg!(windows) {
-        let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned());
-        PathBuf::from(root).join("System32").join("cmd.exe")
-    } else {
-        PathBuf::from("/bin/sleep")
-    };
     let program = folder.join(PROGRAM);
-    std::fs::copy(source, &program)?;
+    std::fs::copy(std::env::current_exe()?, &program)?;
     Ok(program)
 }
 
@@ -96,12 +94,46 @@ impl Drop for Cleanup {
     }
 }
 
+/// Waits for `condition`, and fails with what the system says about the service.
 fn wait_until(what: &str, timeout: Duration, mut condition: impl FnMut() -> bool) {
     let started = Instant::now();
     while !condition() {
-        assert!(started.elapsed() < timeout, "timed out waiting for {what}");
+        assert!(
+            started.elapsed() < timeout,
+            "timed out waiting for {what}\n{}",
+            system_view()
+        );
         std::thread::sleep(Duration::from_millis(500));
     }
+}
+
+/// What the system's own tool says about the service, for the message of a failure.
+fn system_view() -> String {
+    let (program, arguments) = if cfg!(windows) {
+        ("schtasks.exe", format!("/Query /V /FO LIST /TN {NAME}"))
+    } else if cfg!(target_os = "macos") {
+        (
+            "/bin/sh",
+            format!(
+                "launchctl print gui/$(id -u)/{NAME}; ps -axo pid,ppid,state,comm | grep hostspire"
+            ),
+        )
+    } else {
+        (
+            "/bin/sh",
+            format!("systemctl --user status {NAME}; ps -eo pid,ppid,state,comm | grep hostspire"),
+        )
+    };
+    let mut command = Command::new(program);
+    if cfg!(windows) {
+        command.args(arguments.split(' '));
+    } else {
+        command.args(["-c", &arguments]);
+    }
+    command.output().map_or_else(
+        |error| error.to_string(),
+        |output| String::from_utf8_lossy(&output.stdout).into_owned(),
+    )
 }
 
 /// Process ids of the suite's program.

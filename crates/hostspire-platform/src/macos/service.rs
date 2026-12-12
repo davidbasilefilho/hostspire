@@ -5,7 +5,7 @@
 //! delay is 30 seconds and launchd keeps trying.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::command;
 use crate::service::{
@@ -132,6 +132,23 @@ fn checked(step: &'static str, arguments: &[&str]) -> Result<(), ServiceError> {
     }
 }
 
+/// Unloads the agent, which stops it, and waits until launchd has let go of it: `bootout` may
+/// answer before that, and loading the agent again would then fail.
+fn unload(step: &'static str, name: &str) -> Result<(), ServiceError> {
+    let outcome = checked(step, &["bootout", &format!("{}/{name}", domain()?)]);
+    let started = Instant::now();
+    while loaded(name)?.is_some() {
+        if started.elapsed() >= TIMEOUT {
+            return outcome.and(Err(ServiceError::Tool {
+                step,
+                detail: "the agent is still loaded".to_owned(),
+            }));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    Ok(())
+}
+
 /// The output of `launchctl print` when the agent is loaded.
 fn loaded(name: &str) -> Result<Option<String>, ServiceError> {
     let target = format!("{}/{name}", domain()?);
@@ -148,7 +165,6 @@ impl Mechanism for System {
         let plist = Self::registration(spec)?;
         let path = plist_path(&spec.name)?;
         let outcome = write_if_changed(&path, &plist)?;
-        let target = format!("{}/{}", domain()?, spec.name);
         // Install only registers: the file is what the next login loads, and `start` loads it
         // now. Loading an agent starts it (`RunAtLoad`), so a registration that is not loaded is
         // left alone, and one that is loaded is replaced only to put the new definition in
@@ -157,7 +173,7 @@ impl Mechanism for System {
             && let Some(previous) = loaded(&spec.name)?
         {
             let was_running = parse_state(&previous) == RunState::Running;
-            checked("unloading the old definition", &["bootout", &target])?;
+            unload("unloading the old definition", &spec.name)?;
             if was_running {
                 // Loading starts it again, as it ran before.
                 checked(
@@ -172,10 +188,7 @@ impl Mechanism for System {
     fn uninstall(name: &str) -> Result<(), ServiceError> {
         let path = plist_path(name)?;
         if loaded(name)?.is_some() {
-            checked(
-                "unloading the agent",
-                &["bootout", &format!("{}/{name}", domain()?)],
-            )?;
+            unload("unloading the agent", name)?;
         }
         if path.is_file() {
             std::fs::remove_file(&path).map_err(|source| ServiceError::File {
@@ -208,11 +221,9 @@ impl Mechanism for System {
             return Err(ServiceError::NotInstalled);
         }
         if loaded(name)?.is_some() {
-            // The daemon leaves with a success code on SIGTERM, so KeepAlive does not restart it.
-            checked(
-                "stopping the agent",
-                &["kill", "SIGTERM", &format!("{}/{name}", domain()?)],
-            )?;
+            // An agent that is only killed is started again when it does not leave with success.
+            // Unloaded, it stays stopped until `start` or the next login loads it.
+            unload("stopping the agent", name)?;
         }
         Ok(())
     }

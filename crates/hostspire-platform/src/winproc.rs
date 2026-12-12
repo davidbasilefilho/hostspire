@@ -152,6 +152,7 @@ pub(crate) fn file_time_to_date(file_time: u64) -> Option<OffsetDateTime> {
 }
 
 /// The present moment as a file time.
+#[cfg(windows)]
 pub(crate) fn now_as_file_time() -> u64 {
     let since_unix = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

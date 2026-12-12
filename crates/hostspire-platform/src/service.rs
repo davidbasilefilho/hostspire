@@ -568,6 +568,11 @@ mod tests {
             RunState::Running
         );
         assert_eq!(
+            linux::service::parse_state("ActiveState=activating\nResult=exit-code\n"),
+            RunState::Failed,
+            "a program that keeps failing does not run between its attempts"
+        );
+        assert_eq!(
             linux::service::parse_state("ActiveState=failed\nResult=exit-code\n"),
             RunState::Failed
         );
