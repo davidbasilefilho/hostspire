@@ -1,0 +1,51 @@
+{
+  "id": "assignment-0mxky1itn-gcqt",
+  "intentId": "intent-0mxkpvqig-iwz7",
+  "intentRevision": 2,
+  "roleTask": "Worker.implementation",
+  "slug": "repair-what-the-independent-review-found",
+  "objective": "Repair what the independent review found in hostspire's platform access and activity tracking",
+  "state": "Ready",
+  "scope": [
+    "The findings B1 to B4, M1 to M14 and the low ones of the review, with the decisions the root sends"
+  ],
+  "constraints": [
+    "Write code and run rustfmt on your own files only. Nothing is compiled, linted or tested on this machine, and nothing that starts mise, npx, ctx7 or node runs here: CI does it and the root sends back its errors",
+    "The root changed several of your files since your delivery: read the present tree, not your memory of it",
+    "No real product, path, user or machine detail in files or in the report"
+  ],
+  "criteria": [
+    {
+      "text": "No stability event is lost or skipped: every system returns the oldest entries after the position, each log has its own position, and after a crash the events of the boot that crashed are read",
+      "blocking": true,
+      "dimension": "behavior"
+    },
+    {
+      "text": "Each other finding is fixed, or answered with the reason it is not a defect and the line that shows it",
+      "blocking": true,
+      "dimension": "behavior"
+    },
+    {
+      "text": "Each repaired behavior has a test that fails without the repair, where a fixture or a fake can show it; tests named as proving nothing are removed or made to prove something",
+      "blocking": true,
+      "dimension": "tests"
+    },
+    {
+      "text": "docs/design.md and AGENTS.md hold; any sentence of the design that the repair contradicts is listed in the report",
+      "blocking": true,
+      "dimension": "repo-standards"
+    }
+  ],
+  "evidence": [
+    "One line per finding: fixed with file and test, or rejected with the reason"
+  ],
+  "ownershipPaths": [
+    "crates/hostspire-platform",
+    "apps/hostspire/src/collect",
+    "apps/hostspire/examples"
+  ],
+  "dependencies": [],
+  "independentFrom": [],
+  "followUpOf": "assignment-0mxkpvrax-6gld",
+  "createdAt": "2026-12-12T21:45:28.715Z"
+}
