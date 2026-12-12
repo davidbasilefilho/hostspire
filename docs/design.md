@@ -131,7 +131,7 @@ Exit codes are fixed and documented: success, failure, wrong usage, invalid conf
 
 ### Registration
 
-`hostspire service install | uninstall | start | stop | restart | status` behaves the same everywhere:
+`hostspire service install [--auto-update] | uninstall | start | stop | restart | status` behaves the same everywhere:
 
 | Guarantee | Windows | Linux | macOS |
 |---|---|---|---|
@@ -145,6 +145,16 @@ Exit codes are fixed and documented: success, failure, wrong usage, invalid conf
 Installing twice updates the registration and changes nothing else. Uninstalling removes it and keeps the data. `status` compares the registration with what this version expects and says how to repair a stale path after an upgrade. A per-user service can see the foreground application and the person's Git credentials, which a system service cannot, and needs no elevation.
 
 One conformance test suite runs against the real mechanism of each system in CI, with the same steps and the same expected results: install, start, status, kill and recover, stop cleanly, install again, uninstall.
+
+### Updates
+
+Updating needs one command at most, and the service takes care of itself.
+
+- **The service runs its own copy.** `service install` copies the executable to a fixed place in the data folder and registers that copy. The installed command is therefore never in use, so `cargo binstall hostspire` can replace it at any time, on Windows too.
+- **It notices a new version.** When the installed command changes, the daemon checks that it runs and reports a higher version, stops cleanly, puts the new copy in place by renaming, and starts again. A restart loses no data and is never taken for a crash.
+- **It can fetch new versions.** With `updates = "auto"` the daemon looks for a stable release once a day and installs it by running `cargo binstall`, the same official route a person uses, only if the command was installed that way. It waits until no game or build is running. With `"notify"`, the default, it only reports the new version in `hostspire status`; with `"off"` it never looks. hostspire downloads and replaces no executable on its own.
+- **It goes back when an update fails.** The previous copy is kept. If the new one does not reach `running` in its first two starts, the service returns to the previous copy, skips that version and records an event.
+- Every update is an event with both versions, so that a change in readings can be traced to it. A development version is never installed automatically over a stable one.
 
 ## CLI
 

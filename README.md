@@ -42,13 +42,7 @@ hostspire service install
 hostspire doctor
 ```
 
-To update, stop the service first, because Windows does not replace a program that is running:
-
-```sh
-hostspire service stop
-cargo binstall hostspire
-hostspire service start
-```
+To update, run the first command again. The service notices the new version and restarts on its own. With `hostspire service install --auto-update` it also looks for new versions every day and installs them while no game or build is running.
 
 <details>
 <summary>Other ways to install</summary>

@@ -13,3 +13,4 @@ Standing choices with their reasons, so they are not argued again without new fa
 | Service management | The system's own per-user mechanism, not Pitchfork | People should not need another program to keep one process running | |
 | Monitoring programs | None required or read | CPU temperature on Windows needs a kernel driver, so it is reported as unavailable | Windows offers it to ordinary programs |
 | Packages | Two: `hostspire` and `hostspire-platform` | The boundary that matters is what depends on the operating system. Cargo already compiles only the current system's code | The library outgrows the application |
+| Updates | Through `cargo binstall`, started by the service when the owner opts in | A self-written updater would be a second way to replace executables, with its own security to maintain | |
