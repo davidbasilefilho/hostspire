@@ -60,7 +60,11 @@ impl Source for FpsSource {
             );
         }
         let Ok(adlx) = shared.lock() else {
-            return SourceStatus::unavailable(NAME, PROVIDES, "the AMD ADLX library is unusable after an earlier failure");
+            return SourceStatus::unavailable(
+                NAME,
+                PROVIDES,
+                "the AMD ADLX library is unusable after an earlier failure",
+            );
         };
         match adlx.frames_per_second() {
             Ok(fps) => {

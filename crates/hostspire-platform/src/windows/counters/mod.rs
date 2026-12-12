@@ -5,6 +5,8 @@
 
 mod ffi;
 
+use std::collections::HashMap;
+
 use ffi::{Query, RawArray};
 
 use crate::source::{Context, Source};
@@ -17,7 +19,7 @@ const PROVIDES: &[Quantity] = &[Quantity::CpuClock, Quantity::CpuCoreClock];
 const ITEM_SIZE: usize = 24;
 const STATUS_OFFSET: usize = 8;
 const VALUE_OFFSET: usize = 16;
-const MAX_ITEMS: usize = 4096;
+const MAX_ITEMS: usize = 16_384;
 const MAX_NAME_UNITS: usize = 256;
 
 /// One instance of a counter.
@@ -41,15 +43,26 @@ fn parse_array(bytes: &[u8], base: usize, count: usize) -> Vec<Item> {
         let Some(start) = position.checked_mul(ITEM_SIZE) else {
             break;
         };
-        let Some(item) = start.checked_add(ITEM_SIZE).and_then(|end| bytes.get(start..end)) else {
+        let Some(item) = start
+            .checked_add(ITEM_SIZE)
+            .and_then(|end| bytes.get(start..end))
+        else {
             break;
         };
         let pointer = usize::from_ne_bytes(match item[..size_of::<usize>()].try_into() {
             Ok(pointer) => pointer,
             Err(_) => break,
         });
-        let status = u32::from_ne_bytes(item[STATUS_OFFSET..STATUS_OFFSET + 4].try_into().unwrap_or_default());
-        let value = f64::from_ne_bytes(item[VALUE_OFFSET..VALUE_OFFSET + 8].try_into().unwrap_or_default());
+        let status = u32::from_ne_bytes(
+            item[STATUS_OFFSET..STATUS_OFFSET + 4]
+                .try_into()
+                .unwrap_or_default(),
+        );
+        let value = f64::from_ne_bytes(
+            item[VALUE_OFFSET..VALUE_OFFSET + 8]
+                .try_into()
+                .unwrap_or_default(),
+        );
         let Some(name) = read_name(bytes, base, pointer) else {
             continue;
         };
@@ -138,7 +151,11 @@ impl Source for ClockSource {
         match result {
             Ok(clocks) => {
                 for (index, clock) in clocks.iter().enumerate() {
-                    out.extend(Observation::new(Quantity::CpuCoreClock, Some(index.to_string()), *clock));
+                    out.extend(Observation::new(
+                        Quantity::CpuCoreClock,
+                        Some(index.to_string()),
+                        *clock,
+                    ));
                 }
                 if !clocks.is_empty() {
                     let mean = clocks.iter().sum::<f64>() / clocks.len() as f64;
@@ -182,7 +199,9 @@ impl Source for PageFileSource {
     fn read(&mut self, context: &mut Context<'_>, out: &mut Vec<Observation>) -> SourceStatus {
         let query = match &self.state {
             Ok(query) => query,
-            Err(reason) => return SourceStatus::unavailable(PAGE_FILE_NAME, PAGE_FILE, reason.clone()),
+            Err(reason) => {
+                return SourceStatus::unavailable(PAGE_FILE_NAME, PAGE_FILE, reason.clone());
+            }
         };
         let percent = query
             .collect()
@@ -197,7 +216,9 @@ impl Source for PageFileSource {
                 ));
                 SourceStatus::working(PAGE_FILE_NAME, PAGE_FILE)
             }
-            Ok(_) => SourceStatus::unavailable(PAGE_FILE_NAME, PAGE_FILE, "no page file is configured"),
+            Ok(_) => {
+                SourceStatus::unavailable(PAGE_FILE_NAME, PAGE_FILE, "no page file is configured")
+            }
             Err(reason) => SourceStatus::unavailable(PAGE_FILE_NAME, PAGE_FILE, reason),
         }
     }
@@ -264,9 +285,41 @@ impl Source for GpuMemorySource {
                 }
                 SourceStatus::working(GPU_MEMORY_NAME, GPU_MEMORY)
             }
-            Ok(None) => SourceStatus::unavailable(GPU_MEMORY_NAME, GPU_MEMORY, "the counter has no adapters"),
+            Ok(None) => SourceStatus::unavailable(
+                GPU_MEMORY_NAME,
+                GPU_MEMORY,
+                "the counter has no adapters",
+            ),
             Err(reason) => SourceStatus::unavailable(GPU_MEMORY_NAME, GPU_MEMORY, reason),
         }
+    }
+}
+
+/// GPU use of each process from the GPU engine counters. The counters name the process in the
+/// instance, so no process is opened to read them.
+pub(crate) struct ProcessGpu {
+    state: Result<Query, String>,
+}
+
+impl ProcessGpu {
+    /// Opens the counter and takes the baseline that the percentages are measured from.
+    pub(crate) fn new() -> ProcessGpu {
+        ProcessGpu {
+            state: Query::open(&[r"\GPU Engine(*)\Utilization Percentage"])
+                .and_then(|query| query.collect().map(|()| query)),
+        }
+    }
+
+    /// Percent of the busiest engine kind, by process id. A process that uses no GPU has no
+    /// instance and so no entry.
+    pub(crate) fn read(&self) -> Result<HashMap<u32, f64>, String> {
+        let query = self.state.as_ref().map_err(Clone::clone)?;
+        query.collect()?;
+        let instances: Vec<(String, Option<f64>)> = parse_items(&query.read(0)?)
+            .into_iter()
+            .map(|item| (item.name, item.value))
+            .collect();
+        Ok(crate::winproc::gpu_by_process(&instances))
     }
 }
 
@@ -294,14 +347,34 @@ mod tests {
     }
 
     fn item(name: &str, value: f64) -> Item {
-        Item { name: name.to_owned(), value: Some(value) }
+        Item {
+            name: name.to_owned(),
+            value: Some(value),
+        }
     }
 
     #[test]
     fn items_keep_their_names_and_only_valid_values() {
-        let bytes = array(0x1000, &[("0,0", 0, 87.5), ("0,1", 0xC0000BB8, 50.0), ("_Total", 1, 12.0)]);
+        let bytes = array(
+            0x1000,
+            &[
+                ("0,0", 0, 87.5),
+                ("0,1", 0xC0000BB8, 50.0),
+                ("_Total", 1, 12.0),
+            ],
+        );
         let items = parse_array(&bytes, 0x1000, 3);
-        assert_eq!(items, vec![item("0,0", 87.5), Item { name: "0,1".to_owned(), value: None }, item("_Total", 12.0)]);
+        assert_eq!(
+            items,
+            vec![
+                item("0,0", 87.5),
+                Item {
+                    name: "0,1".to_owned(),
+                    value: None
+                },
+                item("_Total", 12.0)
+            ]
+        );
     }
 
     #[test]
@@ -314,13 +387,24 @@ mod tests {
 
     #[test]
     fn clocks_scale_the_base_frequency_per_core_in_core_order_and_drop_glitches() {
-        let performance = [item("0,1", 100.0), item("0,0", 120.0), item("_Total", 99.0), item("0,2", 5000.0)];
-        let frequency = [item("0,0", 3400.0), item("0,1", 3400.0), item("_Total", 3400.0), item("0,2", 3400.0)];
+        let performance = [
+            item("0,1", 100.0),
+            item("0,0", 120.0),
+            item("_Total", 99.0),
+            item("0,2", 5000.0),
+        ];
+        let frequency = [
+            item("0,0", 3400.0),
+            item("0,1", 3400.0),
+            item("_Total", 3400.0),
+            item("0,2", 3400.0),
+        ];
         assert_eq!(clocks(&performance, &frequency), vec![4080.0, 3400.0]);
     }
 
     proptest! {
         #[test]
+        #[cfg_attr(miri, ignore)]
         fn a_damaged_array_never_panics(bytes in proptest::collection::vec(any::<u8>(), 0..600), base in any::<usize>(), count in any::<usize>()) {
             let items = parse_array(&bytes, base, count);
             prop_assert!(items.len() <= MAX_ITEMS);

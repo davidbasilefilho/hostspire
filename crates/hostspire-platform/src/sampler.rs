@@ -6,27 +6,31 @@ use std::time::{Duration, Instant};
 
 use sysinfo::{
     CpuRefreshKind, DiskRefreshKind, Disks, Gpus, MINIMUM_CPU_UPDATE_INTERVAL, MemoryRefreshKind,
-    Networks, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind,
+    Networks, System,
 };
 
 use crate::os;
 use crate::source::{Context, ForegroundSource, GpuLabels, Source};
-use crate::types::{
-    Foreground, Observation, ProcessInfo, Quantity, SourceStatus, Tick,
-};
+use crate::types::{Foreground, Observation, ProcessInfo, Quantity, SourceStatus, Tick};
 
 /// How a [`Sampler`] behaves.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SamplerConfig {
     /// How often the free space of volumes is read; it changes slowly and costs more to read
     /// than the other readings. The default is one minute.
     pub slow_interval: Duration,
+    /// Programs whose working directory is read, as lowercase file names without the extension,
+    /// such as `cargo`. The working directory is read once per process and only for these, never
+    /// for every process; the list is empty by default. Windows never reads it, because it can
+    /// only be read from the memory of the process, so the field has no effect there.
+    pub working_directory_of: Vec<String>,
 }
 
 impl Default for SamplerConfig {
     fn default() -> Self {
         SamplerConfig {
             slow_interval: Duration::from_secs(60),
+            working_directory_of: Vec::new(),
         }
     }
 }
@@ -52,6 +56,25 @@ pub struct Sampler {
     previous_network: Option<(u64, u64)>,
     logical_cores: usize,
     swap_total_bytes: u64,
+    #[cfg(windows)]
+    processes: os::processes::Processes,
+}
+
+/// What `refresh_cpu_specifics` reads: the usage everywhere, and the frequency on Linux only.
+///
+/// Windows takes its clocks from the performance counters, and macOS is left out on purpose:
+/// sysinfo 0.40.5 reads the frequency there with `sysctlbyname("hw.cpufrequency".as_ptr(), ..)`
+/// (`src/unix/apple/cpu.rs`, `get_cpu_frequency`, line 206), a Rust string literal that has no
+/// terminating NUL, so the system reads past its end (AddressSanitizer: global-buffer-overflow).
+/// Both `init_cpus` and `CpusWrapper::refresh` reach it only when the frequency is requested,
+/// so never requesting it avoids every path to the defect.
+fn cpu_refresh() -> CpuRefreshKind {
+    let usage = CpuRefreshKind::nothing().with_usage();
+    if cfg!(target_os = "linux") {
+        usage.with_frequency()
+    } else {
+        usage
+    }
 }
 
 const MEMORY: &[Quantity] = &[Quantity::MemUsed, Quantity::MemAvailable];
@@ -68,28 +91,15 @@ const GPU: &[Quantity] = if cfg!(windows) {
     &[Quantity::GpuUtil, Quantity::GpuMemUsed]
 };
 
-fn process_kind(with_cpu: bool) -> ProcessRefreshKind {
-    // The command line, environment and user are never requested. The executable and working
-    // directory are read once per process and kept.
-    let kind = ProcessRefreshKind::nothing()
-        .with_memory()
-        .with_exe(UpdateKind::OnlyIfNotSet)
-        .with_cwd(UpdateKind::OnlyIfNotSet);
-    if with_cpu {
-        kind.with_cpu().with_gpu_usage()
-    } else {
-        kind
-    }
-}
-
 impl Sampler {
     /// Opens every source and takes the baseline that rates are measured against. This never
     /// fails: a source that cannot be opened is reported by the first tick.
     #[must_use]
     pub fn new(config: SamplerConfig) -> Sampler {
         let system = System::new().map(|mut system| {
-            system.refresh_cpu_specifics(CpuRefreshKind::nothing().with_usage().with_frequency());
-            system.refresh_processes_specifics(ProcessesToUpdate::All, true, process_kind(true));
+            system.refresh_cpu_specifics(cpu_refresh());
+            #[cfg(not(windows))]
+            crate::sysinfo_processes::refresh(&mut system, true);
             system
         });
         let disks = Disks::new_with_refreshed_list_specifics(
@@ -114,6 +124,8 @@ impl Sampler {
             previous_network: None,
             logical_cores,
             swap_total_bytes: 0,
+            #[cfg(windows)]
+            processes: os::processes::Processes::new(),
         }
     }
 
@@ -210,8 +222,16 @@ impl Sampler {
         let total = system.total_memory();
         let available = system.available_memory();
         if total > 0 && available <= total {
-            out.extend(Observation::new(Quantity::MemUsed, None, (total - available) as f64));
-            out.extend(Observation::new(Quantity::MemAvailable, None, available as f64));
+            out.extend(Observation::new(
+                Quantity::MemUsed,
+                None,
+                (total - available) as f64,
+            ));
+            out.extend(Observation::new(
+                Quantity::MemAvailable,
+                None,
+                available as f64,
+            ));
             sources.push(SourceStatus::working("memory", MEMORY));
         } else {
             sources.push(SourceStatus::unavailable(
@@ -225,7 +245,11 @@ impl Sampler {
         if cfg!(windows) {
             // The page file counter reports it; see `PageFileSource`.
         } else if swap_total > 0 && system.used_swap() <= swap_total {
-            out.extend(Observation::new(Quantity::SwapUsed, None, system.used_swap() as f64));
+            out.extend(Observation::new(
+                Quantity::SwapUsed,
+                None,
+                system.used_swap() as f64,
+            ));
             sources.push(SourceStatus::working("swap", SWAP));
         } else {
             sources.push(SourceStatus::unavailable(
@@ -236,9 +260,7 @@ impl Sampler {
         }
 
         if cpu_ready {
-            system.refresh_cpu_specifics(
-                CpuRefreshKind::nothing().with_usage().with_frequency(),
-            );
+            system.refresh_cpu_specifics(cpu_refresh());
             self.last_cpu_refresh = now;
             out.extend(Observation::new(
                 Quantity::CpuUtil,
@@ -262,12 +284,26 @@ impl Sampler {
                 CPU_CLOCK,
                 "the power manager reports only the base frequency; the performance counters provide the clock",
             ));
+        } else if cfg!(target_os = "macos") {
+            sources.push(SourceStatus::unavailable(
+                "cpu.clock",
+                CPU_CLOCK,
+                "not read on macOS: the library that reads it passes the system an unterminated name in the pinned version",
+            ));
         } else {
-            let clocks: Vec<f64> = system.cpus().iter().map(|cpu| cpu.frequency() as f64).collect();
+            let clocks: Vec<f64> = system
+                .cpus()
+                .iter()
+                .map(|cpu| cpu.frequency() as f64)
+                .collect();
             // A frequency of zero is what the library returns when it cannot read one.
             if cpu_ready && !clocks.is_empty() && clocks.iter().all(|clock| *clock > 0.0) {
                 for (index, clock) in clocks.iter().enumerate() {
-                    out.extend(Observation::new(Quantity::CpuCoreClock, Some(index.to_string()), *clock));
+                    out.extend(Observation::new(
+                        Quantity::CpuCoreClock,
+                        Some(index.to_string()),
+                        *clock,
+                    ));
                 }
                 let mean = clocks.iter().sum::<f64>() / clocks.len() as f64;
                 out.extend(Observation::new(Quantity::CpuClock, None, mean));
@@ -295,34 +331,31 @@ impl Sampler {
                     out.extend(Observation::new(Quantity::LoadAverage, None, load.one));
                     sources.push(SourceStatus::working("cpu.load", LOAD));
                 }
-                Err(error) => sources.push(SourceStatus::unavailable("cpu.load", LOAD, error.to_string())),
+                Err(error) => sources.push(SourceStatus::unavailable(
+                    "cpu.load",
+                    LOAD,
+                    error.to_string(),
+                )),
             }
         }
 
-        system.refresh_processes_specifics(ProcessesToUpdate::All, true, process_kind(cpu_ready));
-        sources.push(SourceStatus::working("processes", &[]));
-        let cores = self.logical_cores.max(1) as f64;
-        system
-            .processes()
-            .iter()
-            .filter(|(pid, _)| pid.as_u32() != 0)
-            .map(|(pid, process)| ProcessInfo {
-                pid: pid.as_u32(),
-                parent: process.parent().map(|parent| parent.as_u32()),
-                name: executable_name(process.exe(), process.name()),
-                exe: process.exe().map(Path::to_path_buf),
-                cwd: process.cwd().map(Path::to_path_buf),
-                // Per-core normalised by the library; hostspire reports the whole machine.
-                cpu_percent: cpu_ready
-                    .then(|| (f64::from(process.cpu_usage()) / cores).clamp(0.0, 100.0)),
-                memory_bytes: process.memory(),
-                gpu_percent: if cpu_ready {
-                    process.gpu_usage().map(|usage| f64::from(usage).clamp(0.0, 100.0))
-                } else {
-                    None
-                },
-            })
-            .collect()
+        #[cfg(not(windows))]
+        {
+            sources.push(SourceStatus::working("processes", &[]));
+            crate::sysinfo_processes::list(
+                system,
+                cpu_ready,
+                self.logical_cores,
+                &self.config.working_directory_of,
+            )
+        }
+        #[cfg(windows)]
+        {
+            // Windows lists processes without opening them; see `windows::processes`.
+            let (processes, statuses) = self.processes.list(self.logical_cores);
+            sources.extend(statuses);
+            processes
+        }
     }
 
     fn read_disks(
@@ -335,8 +368,16 @@ impl Sampler {
         let disks = match &mut self.disks {
             Ok(disks) => disks,
             Err(reason) => {
-                sources.push(SourceStatus::unavailable("disk.io", DISK_IO, reason.clone()));
-                sources.push(SourceStatus::unavailable("disk.space", DISK_SPACE, reason.clone()));
+                sources.push(SourceStatus::unavailable(
+                    "disk.io",
+                    DISK_IO,
+                    reason.clone(),
+                ));
+                sources.push(SourceStatus::unavailable(
+                    "disk.space",
+                    DISK_SPACE,
+                    reason.clone(),
+                ));
                 return;
             }
         };
@@ -466,13 +507,15 @@ impl Sampler {
     }
 }
 
-/// The file name of an executable, falling back to the name the system gives the process (which
-/// some systems truncate).
-fn executable_name(exe: Option<&Path>, name: &OsStr) -> String {
-    exe.and_then(Path::file_name)
-        .unwrap_or(name)
-        .to_string_lossy()
-        .into_owned()
+/// Whether the file name of a program, with or without `.exe`, is one of `wanted`, which are
+/// lowercase names without extension. The comparison ignores case.
+#[cfg(any(not(windows), test))]
+pub(crate) fn is_named(wanted: &[String], name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    let stem = lower.strip_suffix(".exe").unwrap_or(&lower);
+    wanted
+        .iter()
+        .any(|candidate| candidate.eq_ignore_ascii_case(stem))
 }
 
 /// `C:` for `C:\`, the mount point elsewhere.
@@ -491,3 +534,20 @@ fn is_loopback(name: &OsStr) -> bool {
     name == "lo" || name.starts_with("lo0") || name.contains("loopback")
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Mistake caught: matching by prefix or substring would ask the system for the working
+    // directory of unrelated programs, which the privacy rule limits to the named ones.
+    #[test]
+    fn only_the_named_programs_match_whatever_their_case_or_extension() {
+        let wanted = vec!["cargo".to_owned(), "msbuild".to_owned()];
+        assert!(is_named(&wanted, "cargo"));
+        assert!(is_named(&wanted, "Cargo.EXE"));
+        assert!(is_named(&wanted, "MSBuild.exe"));
+        assert!(!is_named(&wanted, "cargo-watch"));
+        assert!(!is_named(&wanted, "mycargo.exe"));
+        assert!(!is_named(&[], "cargo"));
+    }
+}

@@ -6,7 +6,7 @@
 //! low priority. Nothing here starts a thread, sleeps or retries: each call performs one step and
 //! the supervisor of the daemon owns time.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::os;
 
@@ -16,7 +16,10 @@ pub struct ServiceSpec {
     /// Name of the registration: ASCII letters, digits, `-` and `.`, starting with a letter or a
     /// digit.
     pub name: String,
-    /// Absolute path of the executable. On Windows it must be a windowless executable.
+    /// Absolute path of the service's own copy of the executable, in the data folder. It is not
+    /// the installed command: that one is never run by the service, so a package manager can
+    /// replace it at any time, on Windows too. The file must exist when the service starts, and
+    /// [`status`] reports when it does not. On Windows it must be a windowless executable.
     pub program: PathBuf,
     /// Arguments passed to the executable.
     pub arguments: Vec<String>,
@@ -68,6 +71,11 @@ pub struct ServiceStatus {
     pub registration: Registration,
     /// Whether the program is running.
     pub run: RunState,
+    /// Whether the file the registration points to exists. It is `false` when nothing is
+    /// registered, when the registered path cannot be read and when the file is gone, for
+    /// example after the data folder was cleaned or an update was cut short. Copy the
+    /// executable to [`ServiceSpec::program`] again to repair it.
+    pub program_exists: bool,
 }
 
 /// Why a service operation failed. Every message says what failed and what to do.
@@ -101,6 +109,16 @@ pub enum ServiceError {
         #[source]
         source: std::io::Error,
     },
+    /// An executable could not be replaced or restored. The message says which step failed and
+    /// in what state it left the files.
+    #[error("{action}: {source}")]
+    Executable {
+        /// What failed and what state it left, as a sentence without paths.
+        action: &'static str,
+        /// The cause.
+        #[source]
+        source: std::io::Error,
+    },
     /// The system has no per-user service mechanism, or this one is not reachable, for example
     /// without a login session.
     #[error("per-user services are not available here: {0}")]
@@ -113,7 +131,9 @@ pub(crate) trait Mechanism {
     /// The registration this version writes, as text, without touching the system.
     fn registration(spec: &ServiceSpec) -> Result<String, ServiceError>;
     /// Registers the service to start at login, or updates the registration, and changes
-    /// nothing else: a running service keeps running.
+    /// nothing else: a service that runs keeps running, and a new registration does not start
+    /// the program: `start` does. Linux and macOS also start it at the next login; on Windows the
+    /// registration stays disabled until `start`, so that a stopped service stays stopped.
     fn install(spec: &ServiceSpec) -> Result<InstallOutcome, ServiceError>;
     /// Stops and removes the registration. Data is kept.
     fn uninstall(name: &str) -> Result<(), ServiceError>;
@@ -121,8 +141,18 @@ pub(crate) trait Mechanism {
     fn start(name: &str) -> Result<(), ServiceError>;
     /// Stops the program and leaves the registration.
     fn stop(name: &str) -> Result<(), ServiceError>;
+    /// Asks the system to stop and start the program again, in a request that does not depend
+    /// on the caller surviving it, and without counting as a failure. Windows ends the program
+    /// and its trigger that fires every minute starts it again, so the new one runs within a
+    /// minute there.
+    fn restart_self(name: &str) -> Result<(), ServiceError>;
     /// Reads the registration and the run state.
     fn status(spec: &ServiceSpec) -> Result<ServiceStatus, ServiceError>;
+    /// Puts `new` at the path of `target`, which may be running, and keeps the previous file
+    /// under `keep_as`.
+    fn replace_executable(target: &Path, new: &Path, keep_as: &Path) -> Result<(), ServiceError>;
+    /// Puts the file kept under `kept` back at the path of `target`, which may be running.
+    fn restore_executable(target: &Path, kept: &Path) -> Result<(), ServiceError>;
 }
 
 /// The part of [`ServiceSpec`] that is written into registration files, checked once so the
@@ -172,7 +202,8 @@ pub(crate) fn validate_name(name: &str) -> Result<(), ServiceError> {
     }
 }
 
-/// Escapes text for an XML element or attribute.
+/// Escapes text for an XML element or attribute. Windows and macOS write XML registrations.
+#[cfg(any(windows, target_os = "macos", test))]
 pub(crate) fn xml_escape(text: &str) -> String {
     let mut escaped = String::with_capacity(text.len());
     for c in text.chars() {
@@ -189,6 +220,7 @@ pub(crate) fn xml_escape(text: &str) -> String {
 }
 
 /// Reverses [`xml_escape`].
+#[cfg(any(windows, target_os = "macos", test))]
 pub(crate) fn xml_unescape(text: &str) -> String {
     text.replace("&lt;", "<")
         .replace("&gt;", ">")
@@ -213,10 +245,28 @@ pub(crate) fn compare(
     }
 }
 
+/// Whether the executable that `registration` points to exists, for the status. A registration
+/// that is current points to the spec's program; a stale one to whatever it names.
+pub(crate) fn registered_program_exists(spec: &ServiceSpec, registration: &Registration) -> bool {
+    match registration {
+        Registration::NotInstalled
+        | Registration::Stale {
+            registered_program: None,
+        } => false,
+        Registration::Current => spec.program.is_file(),
+        Registration::Stale {
+            registered_program: Some(program),
+        } => Path::new(program).is_file(),
+    }
+}
+
 #[cfg(any(not(windows), test))]
 /// Writes `contents` to `path` when it differs from what is there, creating folders. Says what
 /// happened.
-pub(crate) fn write_if_changed(path: &std::path::Path, contents: &str) -> Result<InstallOutcome, ServiceError> {
+pub(crate) fn write_if_changed(
+    path: &std::path::Path,
+    contents: &str,
+) -> Result<InstallOutcome, ServiceError> {
     let io = |action| move |source| ServiceError::File { action, source };
     let previous = std::fs::read_to_string(path).ok();
     if previous.as_deref() == Some(contents) {
@@ -234,7 +284,9 @@ pub(crate) fn write_if_changed(path: &std::path::Path, contents: &str) -> Result
 }
 
 /// Registers the service to start at login, or updates the registration. A service that is
-/// running keeps running.
+/// running keeps running, and installing does not start one that is not: [`start`] does.
+/// Linux and macOS start it at the next login too; on Windows the Scheduled Task stays disabled
+/// until [`start`], and [`stop`] disables it again, so a stopped service stays stopped.
 ///
 /// # Errors
 /// [`ServiceError::Invalid`] when the spec cannot be registered safely; [`ServiceError::Tool`],
@@ -272,13 +324,31 @@ pub fn stop(name: &str) -> Result<(), ServiceError> {
     os::service::System::stop(name)
 }
 
-/// Stops the service if it runs, then starts it.
+/// Stops the service if it runs, then starts it. Not for the service itself: stopping it ends the
+/// caller before it can start anything, so use [`restart_self`] from inside.
 ///
 /// # Errors
 /// As [`start`] and [`stop`].
 pub fn restart(name: &str) -> Result<(), ServiceError> {
     stop(name)?;
     start(name)
+}
+
+/// Restarts the service from inside itself, so that a new copy of the executable, put in place
+/// by [`crate::replace_executable`], starts under the same registration.
+///
+/// The system performs the restart on its own: it ends this process and starts the program
+/// again (on Windows within a minute, when its trigger next fires), so the call may not
+/// return. It is a deliberate stop and start, not a
+/// failure, so it does not count toward the restarts after a failure. Finish and save what must
+/// be kept before calling, because the system may end the process at once, as Windows does.
+/// Called from another process it restarts the service in the same way.
+///
+/// # Errors
+/// [`ServiceError::NotInstalled`] when nothing is registered; otherwise as [`install`].
+pub fn restart_self(name: &str) -> Result<(), ServiceError> {
+    validate_name(name)?;
+    os::service::System::restart_self(name)
 }
 
 /// Compares the registration with what this version of hostspire would write and reports
@@ -295,14 +365,18 @@ pub fn status(spec: &ServiceSpec) -> Result<ServiceStatus, ServiceError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{linux, macos};
     #[cfg(windows)]
     use crate::windows;
+    use crate::{linux, macos};
 
     fn spec() -> ServiceSpec {
         ServiceSpec {
             name: "hostspire".to_owned(),
-            program: PathBuf::from(if cfg!(windows) { r"C:\Tools\hostspired.exe" } else { "/opt/hostspire/hostspired" }),
+            program: PathBuf::from(if cfg!(windows) {
+                r"C:\Tools\hostspired.exe"
+            } else {
+                "/opt/hostspire/hostspired"
+            }),
             arguments: vec!["run".to_owned(), "--config".to_owned(), "a b".to_owned()],
             description: "Hostspire telemetry".to_owned(),
         }
@@ -321,12 +395,24 @@ mod tests {
                 let _: fn() -> Option<usize> = $os::open_handle_count;
                 let _: fn(&std::path::Path) -> crate::ExecutableInfo = $os::executable_info;
                 let _: fn() -> crate::GameRoots = $os::game_roots;
-                let _: fn(&ServiceSpec) -> Result<String, ServiceError> = <$os::service::System as Mechanism>::registration;
-                let _: fn(&ServiceSpec) -> Result<InstallOutcome, ServiceError> = <$os::service::System as Mechanism>::install;
-                let _: fn(&str) -> Result<(), ServiceError> = <$os::service::System as Mechanism>::uninstall;
-                let _: fn(&str) -> Result<(), ServiceError> = <$os::service::System as Mechanism>::start;
-                let _: fn(&str) -> Result<(), ServiceError> = <$os::service::System as Mechanism>::stop;
-                let _: fn(&ServiceSpec) -> Result<ServiceStatus, ServiceError> = <$os::service::System as Mechanism>::status;
+                let _: fn(&ServiceSpec) -> Result<String, ServiceError> =
+                    <$os::service::System as Mechanism>::registration;
+                let _: fn(&ServiceSpec) -> Result<InstallOutcome, ServiceError> =
+                    <$os::service::System as Mechanism>::install;
+                let _: fn(&str) -> Result<(), ServiceError> =
+                    <$os::service::System as Mechanism>::uninstall;
+                let _: fn(&str) -> Result<(), ServiceError> =
+                    <$os::service::System as Mechanism>::start;
+                let _: fn(&str) -> Result<(), ServiceError> =
+                    <$os::service::System as Mechanism>::stop;
+                let _: fn(&ServiceSpec) -> Result<ServiceStatus, ServiceError> =
+                    <$os::service::System as Mechanism>::status;
+                let _: fn(&str) -> Result<(), ServiceError> =
+                    <$os::service::System as Mechanism>::restart_self;
+                let _: fn(&Path, &Path, &Path) -> Result<(), ServiceError> =
+                    <$os::service::System as Mechanism>::replace_executable;
+                let _: fn(&Path, &Path) -> Result<(), ServiceError> =
+                    <$os::service::System as Mechanism>::restore_executable;
             }};
         }
         interface!(linux);
@@ -338,15 +424,35 @@ mod tests {
     #[test]
     fn each_system_registers_the_agreed_guarantees() {
         let unit = linux::service::render_unit(&spec());
-        for line in ["Restart=on-failure", "RestartSec=30", "StartLimitBurst=3", "StartLimitIntervalSec=600", "Nice=10", "WantedBy=default.target"] {
+        for line in [
+            "Restart=on-failure",
+            "RestartSec=30",
+            "StartLimitBurst=3",
+            "StartLimitIntervalSec=600",
+            "Nice=10",
+            "WantedBy=default.target",
+        ] {
             assert!(unit.lines().any(|l| l == line), "unit lacks {line}");
         }
         let plist = macos::service::render_plist(&spec());
-        for needle in ["<key>RunAtLoad</key>\n  <true/>", "<key>SuccessfulExit</key>\n    <false/>", "<integer>30</integer>", "<string>Background</string>"] {
+        for needle in [
+            "<key>RunAtLoad</key>\n  <true/>",
+            "<key>SuccessfulExit</key>\n    <false/>",
+            "<integer>30</integer>",
+            "<string>Background</string>",
+        ] {
             assert!(plist.contains(needle), "plist lacks {needle}");
         }
-        let task = crate::wintask::render_task(&spec(), r"PC\person");
-        for needle in ["<LogonTrigger>", "<UserId>PC\\person</UserId>", "<RunLevel>LeastPrivilege</RunLevel>", "<Priority>7</Priority>", "<Count>3</Count>", "<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>"] {
+        let task = crate::wintask::render_task(&spec(), r"PC\person", true);
+        for needle in [
+            "<LogonTrigger>",
+            "<UserId>PC\\person</UserId>",
+            "<RunLevel>LeastPrivilege</RunLevel>",
+            "<Priority>7</Priority>",
+            "<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>",
+            "<Interval>PT1M</Interval>",
+            "<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>",
+        ] {
             assert!(task.contains(needle), "task lacks {needle}");
         }
     }
@@ -359,20 +465,38 @@ mod tests {
         hostile.description = "line one & <two>".to_owned();
         // Quoting keeps one ExecStart line and the executable intact.
         let unit = linux::service::render_unit(&hostile);
-        assert_eq!(unit.lines().filter(|l| l.starts_with("ExecStart=")).count(), 1);
-        assert_eq!(linux::service::parse_program(&unit).as_deref(), hostile.program.to_str());
-        assert!(unit.contains("$$HOME") && unit.contains("%%h"), "variables and specifiers are escaped");
+        assert_eq!(
+            unit.lines().filter(|l| l.starts_with("ExecStart=")).count(),
+            1
+        );
+        assert_eq!(
+            linux::service::parse_program(&unit).as_deref(),
+            hostile.program.to_str()
+        );
+        assert!(
+            unit.contains("$$HOME") && unit.contains("%%h"),
+            "variables and specifiers are escaped"
+        );
         // Escaping keeps the XML documents well formed: the markup in the value is inert.
         let plist = macos::service::render_plist(&hostile);
         assert!(!plist.contains("</string><string>y"));
-        assert_eq!(macos::service::parse_program(&plist).as_deref(), hostile.program.to_str());
-        let task = crate::wintask::render_task(&hostile, "u");
+        assert_eq!(
+            macos::service::parse_program(&plist).as_deref(),
+            hostile.program.to_str()
+        );
+        let task = crate::wintask::render_task(&hostile, "u", true);
         assert!(!task.contains("<Exec> &") && !task.contains("<two>"));
         // Names and fields that could break out are refused before anything is written.
         for bad in ["a/b", "..", "a b", "a;b", "", "-x", "a\nb"] {
             let mut invalid = spec();
             invalid.name = bad.to_owned();
-            assert!(matches!(validate(&invalid), Err(ServiceError::Invalid { field: "name", .. })), "{bad:?}");
+            assert!(
+                matches!(
+                    validate(&invalid),
+                    Err(ServiceError::Invalid { field: "name", .. })
+                ),
+                "{bad:?}"
+            );
         }
         let mut relative = spec();
         relative.program = PathBuf::from("hostspired");
@@ -386,21 +510,80 @@ mod tests {
     fn a_registration_for_another_executable_is_stale_and_names_it() {
         let current = linux::service::render_unit(&spec());
         let mut moved = spec();
-        moved.program = PathBuf::from(if cfg!(windows) { r"D:\old\hostspired.exe" } else { "/old/hostspired" });
+        moved.program = PathBuf::from(if cfg!(windows) {
+            r"D:\old\hostspired.exe"
+        } else {
+            "/old/hostspired"
+        });
         let stale = linux::service::render_unit(&moved);
         let expected = |text: Option<&str>| compare(&current, text, linux::service::parse_program);
         assert_eq!(expected(Some(&current)), Registration::Current);
         assert_eq!(expected(None), Registration::NotInstalled);
-        assert_eq!(expected(Some(&stale)), Registration::Stale { registered_program: moved.program.to_str().map(str::to_owned) });
+        assert_eq!(
+            expected(Some(&stale)),
+            Registration::Stale {
+                registered_program: moved.program.to_str().map(str::to_owned)
+            }
+        );
+    }
+
+    // Mistake caught: the status calls a service healthy when its own copy of the executable is
+    // gone, for example after the data folder was cleaned or an update was cut short.
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn the_status_says_when_the_registered_program_is_missing() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let mut present = spec();
+        present.program = folder.path().join("program");
+        std::fs::write(&present.program, "x").expect("a program");
+        let elsewhere = folder.path().join("old-program");
+        let stale = |program: Option<&Path>| Registration::Stale {
+            registered_program: program.map(|path| path.to_string_lossy().into_owned()),
+        };
+        assert!(registered_program_exists(&present, &Registration::Current));
+        assert!(!registered_program_exists(
+            &present,
+            &Registration::NotInstalled
+        ));
+        // A stale registration is judged by the file it names, not by the spec.
+        assert!(!registered_program_exists(
+            &present,
+            &stale(Some(&elsewhere))
+        ));
+        assert!(registered_program_exists(
+            &present,
+            &stale(Some(&present.program))
+        ));
+        assert!(!registered_program_exists(&present, &stale(None)));
+        std::fs::remove_file(&present.program).expect("removed");
+        assert!(!registered_program_exists(&present, &Registration::Current));
     }
 
     #[test]
     fn run_states_are_read_from_each_systems_own_report() {
-        assert_eq!(linux::service::parse_state("ActiveState=active\nResult=success\n"), RunState::Running);
-        assert_eq!(linux::service::parse_state("ActiveState=failed\nResult=exit-code\n"), RunState::Failed);
-        assert_eq!(linux::service::parse_state("ActiveState=inactive\nResult=success\n"), RunState::Stopped);
-        assert_eq!(macos::service::parse_state("\tstate = running\n\tlast exit code = (never exited)\n"), RunState::Running);
-        assert_eq!(macos::service::parse_state("\tstate = not running\n\tlast exit code = 1\n"), RunState::Failed);
-        assert_eq!(macos::service::parse_state("\tstate = not running\n\tlast exit code = 0\n"), RunState::Stopped);
+        assert_eq!(
+            linux::service::parse_state("ActiveState=active\nResult=success\n"),
+            RunState::Running
+        );
+        assert_eq!(
+            linux::service::parse_state("ActiveState=failed\nResult=exit-code\n"),
+            RunState::Failed
+        );
+        assert_eq!(
+            linux::service::parse_state("ActiveState=inactive\nResult=success\n"),
+            RunState::Stopped
+        );
+        assert_eq!(
+            macos::service::parse_state("\tstate = running\n\tlast exit code = (never exited)\n"),
+            RunState::Running
+        );
+        assert_eq!(
+            macos::service::parse_state("\tstate = not running\n\tlast exit code = 1\n"),
+            RunState::Failed
+        );
+        assert_eq!(
+            macos::service::parse_state("\tstate = not running\n\tlast exit code = 0\n"),
+            RunState::Stopped
+        );
     }
 }

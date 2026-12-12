@@ -2,14 +2,15 @@
 
 pub(crate) mod adl;
 pub(crate) mod adlx;
+mod counters;
 mod displays;
 mod events;
 mod firmware;
-mod versioninfo;
 mod inventory;
-mod counters;
+pub(crate) mod processes;
 pub(crate) mod service;
 pub(crate) mod system;
+mod versioninfo;
 
 use crate::nvidia::NvidiaSource;
 use crate::source::{Context, ForegroundSource, Missing, Source};
@@ -73,7 +74,11 @@ pub(crate) fn sources() -> Vec<Box<dyn Source>> {
         )),
         Box::new(Missing::new(
             "windows.sensors",
-            &[Quantity::SensorTemp, Quantity::SensorFan, Quantity::BatteryPower],
+            &[
+                Quantity::SensorTemp,
+                Quantity::SensorFan,
+                Quantity::BatteryPower,
+            ],
             "Windows has no sensor interface that works without a kernel driver or elevation",
         )),
     ]
@@ -93,16 +98,17 @@ pub(crate) use versioninfo::executable_info;
 
 /// Steam from the registry, and the Epic manifests under `ProgramData`.
 pub(crate) fn game_roots() -> crate::games::GameRoots {
+    use std::path::PathBuf;
     use winreg::RegKey;
     use winreg::enums::{HKEY_CURRENT_USER, KEY_READ};
-    use std::path::PathBuf;
 
     let registered = RegKey::predef(HKEY_CURRENT_USER)
         .open_subkey_with_flags(r"Software\Valve\Steam", KEY_READ)
         .and_then(|key| key.get_value::<String, _>("SteamPath"))
         .ok()
         .map(PathBuf::from);
-    let default = std::env::var_os("ProgramFiles(x86)").map(|base| PathBuf::from(base).join("Steam"));
+    let default =
+        std::env::var_os("ProgramFiles(x86)").map(|base| PathBuf::from(base).join("Steam"));
     let epic = std::env::var_os("ProgramData")
         .map(|base| PathBuf::from(base).join(r"Epic\EpicGamesLauncher\Data\Manifests"))
         .filter(|path| path.is_dir());
@@ -111,5 +117,3 @@ pub(crate) fn game_roots() -> crate::games::GameRoots {
         epic_manifests: epic,
     }
 }
-
-

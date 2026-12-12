@@ -38,7 +38,12 @@ pub(crate) fn events(since: OffsetDateTime, limit: usize) -> EventRead {
                 source: "events",
                 reason: format!(
                     "the {log} log could not be read: {}",
-                    output.stderr.lines().next().unwrap_or("access denied or log missing").trim()
+                    output
+                        .stderr
+                        .lines()
+                        .next()
+                        .unwrap_or("access denied or log missing")
+                        .trim()
                 ),
             }),
             Err(reason) => read.diagnostics.push(Diagnostic {

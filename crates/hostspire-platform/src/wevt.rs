@@ -88,7 +88,9 @@ fn data(xml: &str) -> Vec<(Option<String>, String)> {
             rest = tail;
             continue;
         }
-        let Some(head_end) = tail.find('>') else { break };
+        let Some(head_end) = tail.find('>') else {
+            break;
+        };
         let head = &tail[..head_end];
         if head.ends_with('/') {
             values.push((attribute(&rest[start..], "Data", "Name"), String::new()));
@@ -96,7 +98,9 @@ fn data(xml: &str) -> Vec<(Option<String>, String)> {
             continue;
         }
         let body = &tail[head_end + 1..];
-        let Some(close) = body.find("</Data>") else { break };
+        let Some(close) = body.find("</Data>") else {
+            break;
+        };
         values.push((
             attribute(&rest[start..], "Data", "Name"),
             decode(body[..close].trim()),
@@ -125,7 +129,9 @@ pub(crate) fn parse(log: &str, xml: &str) -> Vec<RawEvent> {
     let mut rest = xml;
     while let Some(start) = rest.find("<Event") {
         let after = &rest[start..];
-        let Some(end) = after.find("</Event>") else { break };
+        let Some(end) = after.find("</Event>") else {
+            break;
+        };
         let record = &after[..end + 8];
         rest = &after[end + 8..];
         if let Some(event) = classify(log, record) {
@@ -185,12 +191,15 @@ fn classify(log: &str, record: &str) -> Option<RawEvent> {
             )
         }
         ("Display", 4101) => {
-            let driver = positional(0).map(|text| token(text.trim_start_matches("Display driver ")));
+            let driver =
+                positional(0).map(|text| token(text.trim_start_matches("Display driver ")));
             (
                 EventClass::GpuReset,
                 Level::Warning,
                 match driver.filter(|driver| !driver.is_empty()) {
-                    Some(driver) => format!("Display driver {driver} stopped responding and recovered"),
+                    Some(driver) => {
+                        format!("Display driver {driver} stopped responding and recovered")
+                    }
                     None => "Display driver stopped responding and recovered".to_owned(),
                 },
                 None,
@@ -204,7 +213,11 @@ fn classify(log: &str, record: &str) -> Option<RawEvent> {
         ),
         ("disk" | "Ntfs", _) => (
             EventClass::DiskError,
-            if provider == "Ntfs" { Level::Error } else { Level::Warning },
+            if provider == "Ntfs" {
+                Level::Error
+            } else {
+                Level::Warning
+            },
             format!("{provider} reported a disk problem, event {id}"),
             None,
         ),
@@ -212,7 +225,10 @@ fn classify(log: &str, record: &str) -> Option<RawEvent> {
             let application = positional(0).map(|name| token(base_name(name)));
             let module = positional(3).map(|name| token(base_name(name)));
             let exception = positional(6).map(token);
-            let mut detail = format!("{} crashed", application.as_deref().unwrap_or("An application"));
+            let mut detail = format!(
+                "{} crashed",
+                application.as_deref().unwrap_or("An application")
+            );
             if let Some(module) = module.filter(|module| !module.is_empty()) {
                 detail.push_str(&format!(" in {module}"));
             }
@@ -231,7 +247,10 @@ fn classify(log: &str, record: &str) -> Option<RawEvent> {
             (
                 EventClass::AppHang,
                 Level::Warning,
-                format!("{} stopped responding", application.as_deref().unwrap_or("An application")),
+                format!(
+                    "{} stopped responding",
+                    application.as_deref().unwrap_or("An application")
+                ),
                 application.filter(|name| !name.is_empty()),
             )
         }
@@ -253,7 +272,13 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
 
-    fn record(provider: &str, id: u32, record_id: u32, time: &str, data: &[(&str, &str)]) -> String {
+    fn record(
+        provider: &str,
+        id: u32,
+        record_id: u32,
+        time: &str,
+        data: &[(&str, &str)],
+    ) -> String {
         let data: String = data
             .iter()
             .map(|(name, value)| {
@@ -272,6 +297,27 @@ mod tests {
         )
     }
 
+    // Mistake caught: a time written in the local offset (the log compares the text, so events
+    // would be missed or repeated), or the providers of one log asked of the other.
+    #[test]
+    fn the_query_asks_for_utc_time_and_the_providers_of_its_log() {
+        let since = OffsetDateTime::parse("2025-03-01T10:00:00+02:00", &Rfc3339).expect("a time");
+        let system = query("System", since);
+        assert!(
+            system.contains("@SystemTime>='2025-03-01T08:00:00Z'"),
+            "{system}"
+        );
+        assert!(system.contains("Kernel-Power"));
+        assert!(!system.contains("Application Error"));
+        let application = query("Application", since);
+        assert!(application.contains("Application Error"));
+        assert!(!application.contains("Kernel-Power"));
+        assert!(
+            LOGS.iter()
+                .all(|log| query(log, since).contains("Provider[@Name="))
+        );
+    }
+
     #[test]
     fn known_events_are_classified_oldest_first_with_stable_ids_and_no_paths_or_names() {
         let xml = [
@@ -280,12 +326,47 @@ mod tests {
                 1000,
                 10,
                 "2026-12-11T19:05:04.7496784Z",
-                &[("", r"C:\Users\alice\Games\ExampleGame.exe"), ("", "1.0"), ("", "x"), ("", r"C:\Windows\System32\ntdll.dll"), ("", "1"), ("", "2"), ("", "c0000374")],
+                &[
+                    ("", r"C:\Users\alice\Games\ExampleGame.exe"),
+                    ("", "1.0"),
+                    ("", "x"),
+                    ("", r"C:\Windows\System32\ntdll.dll"),
+                    ("", "1"),
+                    ("", "2"),
+                    ("", "c0000374"),
+                ],
             ),
-            record("Microsoft-Windows-Kernel-Power", 41, 7, "2026-12-10T03:26:12Z", &[("BugcheckCode", "0")]),
-            record("Microsoft-Windows-WER-SystemErrorReporting", 1001, 8, "2026-12-10T03:30:00Z", &[("", "0x00000133 (0x1, 0x2). A dump was saved in: C:\\Users\\alice\\x.dmp")]),
-            record("Display", 4101, 9, "2026-12-10T04:00:00Z", &[("", "amdkmdag")]),
-            record("Application Hang", 1002, 11, "2026-12-11T20:00:00Z", &[("", r"C:\Users\alice\app\Editor.exe")]),
+            record(
+                "Microsoft-Windows-Kernel-Power",
+                41,
+                7,
+                "2026-12-10T03:26:12Z",
+                &[("BugcheckCode", "0")],
+            ),
+            record(
+                "Microsoft-Windows-WER-SystemErrorReporting",
+                1001,
+                8,
+                "2026-12-10T03:30:00Z",
+                &[(
+                    "",
+                    "0x00000133 (0x1, 0x2). A dump was saved in: C:\\Users\\alice\\x.dmp",
+                )],
+            ),
+            record(
+                "Display",
+                4101,
+                9,
+                "2026-12-10T04:00:00Z",
+                &[("", "amdkmdag")],
+            ),
+            record(
+                "Application Hang",
+                1002,
+                11,
+                "2026-12-11T20:00:00Z",
+                &[("", r"C:\Users\alice\app\Editor.exe")],
+            ),
             record("Some-Other-Provider", 1, 12, "2026-12-11T20:00:00Z", &[]),
         ]
         .concat();
@@ -293,11 +374,20 @@ mod tests {
         let classes: Vec<_> = events.iter().map(|event| event.class).collect();
         assert_eq!(
             classes,
-            [EventClass::UncleanShutdown, EventClass::SystemCrash, EventClass::GpuReset, EventClass::AppCrash, EventClass::AppHang]
+            [
+                EventClass::UncleanShutdown,
+                EventClass::SystemCrash,
+                EventClass::GpuReset,
+                EventClass::AppCrash,
+                EventClass::AppHang
+            ]
         );
         assert_eq!(events[0].id, "System/7");
         assert_eq!(events[3].executable.as_deref(), Some("ExampleGame.exe"));
-        assert_eq!(events[3].detail, "ExampleGame.exe crashed in ntdll.dll (c0000374)");
+        assert_eq!(
+            events[3].detail,
+            "ExampleGame.exe crashed in ntdll.dll (c0000374)"
+        );
         assert_eq!(events[1].detail, "Bug check 0x00000133");
         let all = format!("{events:?}");
         for private in ["alice", "HOST-PC", "Users", ".dmp"] {
@@ -307,6 +397,7 @@ mod tests {
 
     proptest! {
         #[test]
+        #[cfg_attr(miri, ignore)]
         fn damaged_xml_never_panics(text in "\\PC{0,400}") {
             let _ = parse("System", &text);
             let _ = parse("Application", &format!("<Event>{text}</Event>"));

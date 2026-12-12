@@ -9,7 +9,9 @@ pub(crate) struct GpuLabels {
 }
 
 impl GpuLabels {
-    /// The label of the GPU when the machine has exactly one.
+    /// The label of the GPU when the machine has exactly one, for sources that cannot tell GPUs
+    /// apart. Only the Windows sources do that.
+    #[cfg(any(windows, test))]
     pub(crate) fn only(&self) -> Option<String> {
         (self.buses.len() == 1).then(|| "gpu0".to_owned())
     }
@@ -86,5 +88,28 @@ pub(crate) struct NoForeground(pub &'static str);
 impl ForegroundSource for NoForeground {
     fn pid(&mut self) -> Result<Option<u32>, String> {
         Err(self.0.to_owned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Mistake caught: two sources naming one GPU differently (their readings would be split in
+    // two series), or a source that cannot tell GPUs apart labelling a reading on a machine that
+    // has more than one.
+    #[test]
+    fn a_gpu_keeps_its_label_across_sources_and_unlabelled_sources_wait_for_one_gpu() {
+        let mut labels = GpuLabels::default();
+        assert_eq!(labels.only(), None, "no GPU has been seen yet");
+        assert_eq!(labels.label(7), "gpu0");
+        assert_eq!(labels.only().as_deref(), Some("gpu0"));
+        assert_eq!(labels.label(7), "gpu0", "the same bus is the same GPU");
+        assert_eq!(labels.label(9), "gpu1");
+        assert_eq!(
+            labels.only(),
+            None,
+            "two GPUs: a source that cannot tell them apart says nothing"
+        );
     }
 }

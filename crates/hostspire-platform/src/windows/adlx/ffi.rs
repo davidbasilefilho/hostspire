@@ -117,7 +117,9 @@ impl Adlx {
         // location for the interface pointer it returns.
         let status = unsafe { initialize(VERSION, &raw mut system) };
         if !SUCCEEDED.contains(&status) || system.is_null() {
-            return Err(format!("the AMD ADLX library did not start (status {status})"));
+            return Err(format!(
+                "the AMD ADLX library did not start (status {status})"
+            ));
         }
         // From here on dropping `adlx` terminates the library, including on an early return.
         let mut adlx = Adlx {
@@ -176,7 +178,9 @@ impl Adlx {
             self.tracking = on;
             Ok(())
         } else {
-            Err(format!("the AMD performance monitoring did not change state (status {status})"))
+            Err(format!(
+                "the AMD performance monitoring did not change state (status {status})"
+            ))
         }
     }
 

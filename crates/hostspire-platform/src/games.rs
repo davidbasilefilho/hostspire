@@ -22,7 +22,9 @@ pub fn game_roots() -> GameRoots {
 
 /// The first of `candidates` that holds `steamapps`.
 pub(crate) fn first_steam(candidates: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
-    candidates.into_iter().find(|path| path.join("steamapps").is_dir())
+    candidates
+        .into_iter()
+        .find(|path| path.join("steamapps").is_dir())
 }
 
 #[cfg(any(not(windows), test))]

@@ -12,7 +12,10 @@ use super::RawDisplay;
 const MAX_DEVICES: u32 = 64;
 
 fn text(units: &[u16]) -> String {
-    let end = units.iter().position(|unit| *unit == 0).unwrap_or(units.len());
+    let end = units
+        .iter()
+        .position(|unit| *unit == 0)
+        .unwrap_or(units.len());
     String::from_utf16_lossy(&units[..end])
 }
 
@@ -40,7 +43,11 @@ pub(super) fn attached() -> Vec<RawDisplay> {
         // SAFETY: `DeviceName` is NUL-terminated by the call above and `mode` is initialised
         // with its size.
         let ok = unsafe {
-            EnumDisplaySettingsW(adapter.DeviceName.as_ptr(), ENUM_CURRENT_SETTINGS, &raw mut mode)
+            EnumDisplaySettingsW(
+                adapter.DeviceName.as_ptr(),
+                ENUM_CURRENT_SETTINGS,
+                &raw mut mode,
+            )
         };
         if ok == 0 {
             continue;

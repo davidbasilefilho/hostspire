@@ -31,7 +31,9 @@ fn read_number(path: &Path) -> Option<f64> {
 /// The PCI bus of a device directory, from the `PCI_SLOT_NAME=0000:0a:00.0` line of `uevent`.
 pub(crate) fn pci_bus(device: &Path) -> Option<u32> {
     let uevent = fs::read_to_string(device.join("uevent")).ok()?;
-    let slot = uevent.lines().find_map(|line| line.strip_prefix("PCI_SLOT_NAME="))?;
+    let slot = uevent
+        .lines()
+        .find_map(|line| line.strip_prefix("PCI_SLOT_NAME="))?;
     u32::from_str_radix(slot.split(':').nth(1)?, 16).ok()
 }
 
@@ -57,7 +59,9 @@ pub(crate) fn read_hwmon(root: &Path) -> Vec<HwmonReading> {
         let Some(name) = read_trimmed(&directory.join("name")) else {
             continue;
         };
-        let gpu_bus = (name == "amdgpu").then(|| pci_bus(&directory.join("device"))).flatten();
+        let gpu_bus = (name == "amdgpu")
+            .then(|| pci_bus(&directory.join("device")))
+            .flatten();
         for index in 1..=16 {
             let label = read_trimmed(&directory.join(format!("temp{index}_label")));
             let Some(celsius) = read_number(&directory.join(format!("temp{index}_input")))
@@ -74,10 +78,18 @@ pub(crate) fn read_hwmon(root: &Path) -> Vec<HwmonReading> {
                 | ("coretemp", Some("Package id 0")) => (Quantity::CpuTemp, None),
                 _ => (
                     Quantity::SensorTemp,
-                    Some(format!("{name}/{}", label.unwrap_or_else(|| format!("temp{index}")))),
+                    Some(format!(
+                        "{name}/{}",
+                        label.unwrap_or_else(|| format!("temp{index}"))
+                    )),
                 ),
             };
-            readings.push(HwmonReading { quantity, label, gpu_bus, value: celsius });
+            readings.push(HwmonReading {
+                quantity,
+                label,
+                gpu_bus,
+                value: celsius,
+            });
         }
         for index in 1..=8 {
             if let Some(rpm) = read_number(&directory.join(format!("fan{index}_input")))
@@ -88,7 +100,12 @@ pub(crate) fn read_hwmon(root: &Path) -> Vec<HwmonReading> {
                 } else {
                     (Quantity::SensorFan, Some(format!("{name}/fan{index}")))
                 };
-                readings.push(HwmonReading { quantity, label, gpu_bus, value: rpm });
+                readings.push(HwmonReading {
+                    quantity,
+                    label,
+                    gpu_bus,
+                    value: rpm,
+                });
             }
         }
         let power = ["power1_average", "power1_input"]
@@ -103,7 +120,12 @@ pub(crate) fn read_hwmon(root: &Path) -> Vec<HwmonReading> {
                 _ => None,
             };
             if let Some(quantity) = quantity {
-                readings.push(HwmonReading { quantity, label: None, gpu_bus, value: watts });
+                readings.push(HwmonReading {
+                    quantity,
+                    label: None,
+                    gpu_bus,
+                    value: watts,
+                });
             }
         }
         if name == "amdgpu" {
@@ -112,7 +134,12 @@ pub(crate) fn read_hwmon(root: &Path) -> Vec<HwmonReading> {
                     .map(|hz| hz / 1_000_000.0)
                     .filter(|mhz| (0.0..=10_000.0).contains(mhz))
                 {
-                    readings.push(HwmonReading { quantity, label: None, gpu_bus, value: mhz });
+                    readings.push(HwmonReading {
+                        quantity,
+                        label: None,
+                        gpu_bus,
+                        value: mhz,
+                    });
                 }
             }
         }
@@ -202,11 +229,13 @@ pub(crate) fn read_battery(root: &Path) -> Option<(f64, Option<f64>)> {
         .into_iter()
         .find(|path| read_trimmed(&path.join("type")).as_deref() == Some("Battery"))?;
     let charge = read_number(&battery.join("capacity")).filter(|c| (0.0..=100.0).contains(c))?;
-    let watts = read_number(&battery.join("power_now")).map(|micro| micro / 1_000_000.0).or_else(|| {
-        let amps = read_number(&battery.join("current_now"))? / 1_000_000.0;
-        let volts = read_number(&battery.join("voltage_now"))? / 1_000_000.0;
-        Some(amps * volts)
-    });
+    let watts = read_number(&battery.join("power_now"))
+        .map(|micro| micro / 1_000_000.0)
+        .or_else(|| {
+            let amps = read_number(&battery.join("current_now"))? / 1_000_000.0;
+            let volts = read_number(&battery.join("voltage_now"))? / 1_000_000.0;
+            Some(amps * volts)
+        });
     let watts = watts.filter(|watts| watts.abs() <= 500.0).map(|watts| {
         match read_trimmed(&battery.join("status")).as_deref() {
             Some("Discharging") => -watts.abs(),
@@ -222,10 +251,14 @@ impl Source for Battery {
         match read_battery(&self.root) {
             Some((charge, watts)) => {
                 out.extend(Observation::new(Quantity::BatteryCharge, None, charge));
-                out.extend(watts.and_then(|watts| Observation::new(Quantity::BatteryPower, None, watts)));
+                out.extend(
+                    watts.and_then(|watts| Observation::new(Quantity::BatteryPower, None, watts)),
+                );
                 SourceStatus::working("linux.battery", BATTERY)
             }
-            None => SourceStatus::unavailable("linux.battery", BATTERY, "this machine has no battery"),
+            None => {
+                SourceStatus::unavailable("linux.battery", BATTERY, "this machine has no battery")
+            }
         }
     }
 }
@@ -277,11 +310,17 @@ pub(crate) fn inventory_from(report: &mut InventoryReport, root: &Path) {
     }
     report.inventory.displays = displays(root);
     if report.inventory.displays.is_empty() {
-        report.note("displays", "no connected display is listed under /sys/class/drm");
+        report.note(
+            "displays",
+            "no connected display is listed under /sys/class/drm",
+        );
     }
     report.inventory.security.secure_boot = secure_boot(root);
     if report.inventory.security.secure_boot.is_none() {
-        report.note("security", "Secure Boot state is not exposed (legacy boot or restricted)");
+        report.note(
+            "security",
+            "Secure Boot state is not exposed (legacy boot or restricted)",
+        );
     }
     report.note("security", "memory integrity is a Windows feature");
     for gpu in &mut report.inventory.gpus {
@@ -292,10 +331,12 @@ pub(crate) fn inventory_from(report: &mut InventoryReport, root: &Path) {
 /// `SecureBoot-<guid>` holds four attribute bytes and then the value.
 pub(crate) fn secure_boot(root: &Path) -> Option<bool> {
     let directory = root.join("sys/firmware/efi/efivars");
-    let entry = fs::read_dir(directory)
-        .ok()?
-        .flatten()
-        .find(|entry| entry.file_name().to_string_lossy().starts_with("SecureBoot-"))?;
+    let entry = fs::read_dir(directory).ok()?.flatten().find(|entry| {
+        entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with("SecureBoot-")
+    })?;
     let bytes = fs::read(entry.path()).ok()?;
     bytes.get(4).map(|value| *value == 1)
 }
@@ -321,7 +362,11 @@ pub(crate) fn disks(root: &Path) -> Vec<DiskInfo> {
     let mut names: Vec<String> = entries
         .flatten()
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .filter(|name| !["loop", "ram", "zram", "dm-", "md", "sr", "fd"].iter().any(|skip| name.starts_with(skip)))
+        .filter(|name| {
+            !["loop", "ram", "zram", "dm-", "md", "sr", "fd"]
+                .iter()
+                .any(|skip| name.starts_with(skip))
+        })
         .collect();
     names.sort();
     names
@@ -359,12 +404,16 @@ pub(crate) fn displays(root: &Path) -> Vec<DisplayInfo> {
         .into_iter()
         .filter(|path| read_trimmed(&path.join("status")).as_deref() == Some("connected"))
         .filter_map(|path| {
-            let mode = read_trimmed(&path.join("modes")).and_then(|modes| modes.lines().next().map(str::to_owned))?;
+            let mode = read_trimmed(&path.join("modes"))
+                .and_then(|modes| modes.lines().next().map(str::to_owned))?;
             let (width, height) = mode.split_once('x')?;
             Some(DisplayInfo {
                 name: None,
                 width: width.parse().ok()?,
-                height: height.trim_end_matches(|c: char| !c.is_ascii_digit()).parse().ok()?,
+                height: height
+                    .trim_end_matches(|c: char| !c.is_ascii_digit())
+                    .parse()
+                    .ok()?,
                 refresh_hz: None,
             })
         })
@@ -374,12 +423,24 @@ pub(crate) fn displays(root: &Path) -> Vec<DisplayInfo> {
 const PACKAGE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// A package manager: its program, its arguments and the parser of what it prints.
-type PackageManager = (&'static str, &'static [&'static str], fn(&str) -> Vec<SoftwareInfo>);
+type PackageManager = (
+    &'static str,
+    &'static [&'static str],
+    fn(&str) -> Vec<SoftwareInfo>,
+);
 
 fn software(report: &mut InventoryReport) {
     let managers: [PackageManager; 3] = [
-        ("/usr/bin/dpkg-query", &["-W", "-f=${Package}\t${Version}\n"], parse_tab_separated),
-        ("/usr/bin/rpm", &["-qa", "--qf", "%{NAME}\t%{VERSION}-%{RELEASE}\n"], parse_tab_separated),
+        (
+            "/usr/bin/dpkg-query",
+            &["-W", "-f=${Package}\t${Version}\n"],
+            parse_tab_separated,
+        ),
+        (
+            "/usr/bin/rpm",
+            &["-qa", "--qf", "%{NAME}\t%{VERSION}-%{RELEASE}\n"],
+            parse_tab_separated,
+        ),
         ("/usr/bin/pacman", &["-Q"], parse_space_separated),
     ];
     for (program, arguments, parse) in managers {
@@ -395,7 +456,10 @@ fn software(report: &mut InventoryReport) {
             Ok(_) | Err(_) => report.note("software", "the package manager did not answer"),
         }
     }
-    report.note("software", "no supported package manager (dpkg, rpm, pacman) was found");
+    report.note(
+        "software",
+        "no supported package manager (dpkg, rpm, pacman) was found",
+    );
 }
 
 pub(crate) fn parse_tab_separated(text: &str) -> Vec<SoftwareInfo> {
@@ -439,8 +503,24 @@ pub(crate) fn events(since: OffsetDateTime, limit: usize) -> EventRead {
     let since_argument = format!("--since=@{}", since.unix_timestamp());
     let lines = format!("--lines={limit}");
     let invocations: [Vec<&str>; 2] = [
-        vec!["-k", "-o", "json", "--no-pager", "-q", &since_argument, &lines],
-        vec!["-o", "json", "--no-pager", "-q", &since_argument, &lines, "MESSAGE_ID=fc2e22bc6ee647b6b90729ab34a250b1"],
+        vec![
+            "-k",
+            "-o",
+            "json",
+            "--no-pager",
+            "-q",
+            &since_argument,
+            &lines,
+        ],
+        vec![
+            "-o",
+            "json",
+            "--no-pager",
+            "-q",
+            &since_argument,
+            &lines,
+            "MESSAGE_ID=fc2e22bc6ee647b6b90729ab34a250b1",
+        ],
     ];
     for arguments in &invocations {
         match command::run(program, arguments, JOURNAL_TIMEOUT) {
@@ -451,10 +531,18 @@ pub(crate) fn events(since: OffsetDateTime, limit: usize) -> EventRead {
                 source: "events",
                 reason: format!(
                     "the journal could not be read: {}",
-                    output.stderr.lines().next().unwrap_or("permission denied").trim()
+                    output
+                        .stderr
+                        .lines()
+                        .next()
+                        .unwrap_or("permission denied")
+                        .trim()
                 ),
             }),
-            Err(reason) => read.diagnostics.push(Diagnostic { source: "events", reason }),
+            Err(reason) => read.diagnostics.push(Diagnostic {
+                source: "events",
+                reason,
+            }),
         }
     }
     read.events.sort_by_key(|event| event.at);
@@ -494,7 +582,10 @@ fn classify_journal(entry: &serde_json::Value) -> Option<RawEvent> {
             class: EventClass::AppCrash,
             level: Level::Error,
             source: "journal/systemd-coredump".to_owned(),
-            detail: format!("{} dumped core on {signal}", executable.as_deref().unwrap_or("A process")),
+            detail: format!(
+                "{} dumped core on {signal}",
+                executable.as_deref().unwrap_or("A process")
+            ),
             executable,
         });
     }
@@ -502,13 +593,29 @@ fn classify_journal(entry: &serde_json::Value) -> Option<RawEvent> {
     let lower = message.to_ascii_lowercase();
     let (class, level) = if lower.contains("out of memory: kill") || lower.contains("oom-kill:") {
         (EventClass::OutOfMemory, Level::Error)
-    } else if lower.contains("machine check") || lower.contains("mce:") || lower.contains("edac ") && lower.contains("error") || lower.contains("hardware error") {
+    } else if lower.contains("machine check")
+        || lower.contains("mce:")
+        || lower.contains("edac ") && lower.contains("error")
+        || lower.contains("hardware error")
+    {
         (EventClass::HardwareError, Level::Error)
-    } else if lower.contains("gpu reset") || lower.contains("gpu hang") || lower.contains("nvrm: xid") || lower.contains("ring gfx") && lower.contains("timeout") {
+    } else if lower.contains("gpu reset")
+        || lower.contains("gpu hang")
+        || lower.contains("nvrm: xid")
+        || lower.contains("ring gfx") && lower.contains("timeout")
+    {
         (EventClass::GpuReset, Level::Warning)
-    } else if lower.contains("i/o error") || lower.contains("buffer i/o") || lower.contains("failed command") && lower.contains("ata") || lower.contains("critical medium error") {
+    } else if lower.contains("i/o error")
+        || lower.contains("buffer i/o")
+        || lower.contains("failed command") && lower.contains("ata")
+        || lower.contains("critical medium error")
+    {
         (EventClass::DiskError, Level::Error)
-    } else if lower.starts_with("oops") || lower.contains("kernel bug at") || lower.contains("unable to handle kernel") || lower.contains("kernel panic") {
+    } else if lower.starts_with("oops")
+        || lower.contains("kernel bug at")
+        || lower.contains("unable to handle kernel")
+        || lower.contains("kernel panic")
+    {
         (EventClass::SystemCrash, Level::Critical)
     } else {
         return None;
@@ -537,7 +644,9 @@ pub(crate) fn oom_victim(message: &str) -> Option<String> {
 
 /// Number of file descriptors this process holds open.
 pub(crate) fn open_handle_count() -> Option<usize> {
-    fs::read_dir("/proc/self/fd").ok().map(|entries| entries.count())
+    fs::read_dir("/proc/self/fd")
+        .ok()
+        .map(|entries| entries.count())
 }
 
 /// Linux executables carry no product name.
@@ -547,9 +656,13 @@ pub(crate) fn executable_info(_path: &Path) -> crate::executable::ExecutableInfo
 
 /// Steam under the home folder; Epic has no launcher here.
 pub(crate) fn game_roots() -> crate::games::GameRoots {
-    let home = std::env::var_os("HOME").map(PathBuf::from).filter(|home| home.is_absolute());
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|home| home.is_absolute());
     crate::games::GameRoots {
-        steam: home.and_then(|home| crate::games::first_steam(crate::games::steam_candidates_under(&home))),
+        steam: home.and_then(|home| {
+            crate::games::first_steam(crate::games::steam_candidates_under(&home))
+        }),
         epic_manifests: None,
     }
 }
@@ -567,22 +680,32 @@ mod tests {
 
     fn read_all(source: &mut dyn Source) -> (Vec<Observation>, SourceStatus) {
         let mut labels = GpuLabels::default();
-        let mut context = Context { swap_total_bytes: 0, gpus: &mut labels };
+        let mut context = Context {
+            swap_total_bytes: 0,
+            gpus: &mut labels,
+        };
         let mut out = Vec::new();
         let status = source.read(&mut context, &mut out);
         (out, status)
     }
 
     fn find(out: &[Observation], quantity: Quantity, label: Option<&str>) -> Option<f64> {
-        out.iter().find(|o| o.quantity == quantity && o.label.as_deref() == label).map(|o| o.value)
+        out.iter()
+            .find(|o| o.quantity == quantity && o.label.as_deref() == label)
+            .map(|o| o.value)
     }
 
     #[test]
+    #[cfg_attr(miri, ignore)]
     fn hwmon_maps_cpu_and_gpu_sensors_to_their_quantities_and_labels_the_gpu_by_bus() {
         let dir = tempfile::tempdir().expect("temp dir");
         let root = dir.path();
         write(root, "sys/class/hwmon/hwmon0/name", "amdgpu\n");
-        write(root, "sys/class/hwmon/hwmon0/device/uevent", "DRIVER=amdgpu\nPCI_SLOT_NAME=0000:0a:00.0\n");
+        write(
+            root,
+            "sys/class/hwmon/hwmon0/device/uevent",
+            "DRIVER=amdgpu\nPCI_SLOT_NAME=0000:0a:00.0\n",
+        );
         write(root, "sys/class/hwmon/hwmon0/temp1_input", "39000\n");
         write(root, "sys/class/hwmon/hwmon0/temp1_label", "edge\n");
         write(root, "sys/class/hwmon/hwmon0/temp2_input", "42000\n");
@@ -599,25 +722,42 @@ mod tests {
         let (out, status) = read_all(&mut Hwmon::new(root.to_owned()));
         assert_eq!(status.state, crate::types::SourceState::Working);
         assert_eq!(find(&out, Quantity::GpuTemp, Some("gpu0")), Some(39.0));
-        assert_eq!(find(&out, Quantity::GpuHotspotTemp, Some("gpu0")), Some(42.0));
+        assert_eq!(
+            find(&out, Quantity::GpuHotspotTemp, Some("gpu0")),
+            Some(42.0)
+        );
         assert_eq!(find(&out, Quantity::GpuPower, Some("gpu0")), Some(25.0));
         assert_eq!(find(&out, Quantity::GpuClock, Some("gpu0")), Some(178.0));
         assert_eq!(find(&out, Quantity::GpuFan, Some("gpu0")), Some(0.0));
         assert_eq!(find(&out, Quantity::CpuTemp, None), Some(61.25));
-        assert_eq!(find(&out, Quantity::SensorTemp, Some("nvme/temp2")), Some(35.0));
-        assert_eq!(out.iter().filter(|o| o.quantity == Quantity::SensorTemp).count(), 1);
+        assert_eq!(
+            find(&out, Quantity::SensorTemp, Some("nvme/temp2")),
+            Some(35.0)
+        );
+        assert_eq!(
+            out.iter()
+                .filter(|o| o.quantity == Quantity::SensorTemp)
+                .count(),
+            1
+        );
     }
 
     #[test]
+    #[cfg_attr(miri, ignore)]
     fn a_machine_without_sensors_or_battery_says_so_instead_of_reporting_zero() {
         let dir = tempfile::tempdir().expect("temp dir");
         let (out, status) = read_all(&mut Hwmon::new(dir.path().to_owned()));
-        assert!(out.is_empty() && matches!(status.state, crate::types::SourceState::Unavailable { .. }));
+        assert!(
+            out.is_empty() && matches!(status.state, crate::types::SourceState::Unavailable { .. })
+        );
         let (out, status) = read_all(&mut Battery::new(dir.path().to_owned()));
-        assert!(out.is_empty() && matches!(status.state, crate::types::SourceState::Unavailable { .. }));
+        assert!(
+            out.is_empty() && matches!(status.state, crate::types::SourceState::Unavailable { .. })
+        );
     }
 
     #[test]
+    #[cfg_attr(miri, ignore)]
     fn battery_power_is_negative_while_discharging() {
         let dir = tempfile::tempdir().expect("temp dir");
         let root = dir.path();
@@ -626,14 +766,20 @@ mod tests {
         write(root, "sys/class/power_supply/BAT0/capacity", "87\n");
         write(root, "sys/class/power_supply/BAT0/status", "Discharging\n");
         write(root, "sys/class/power_supply/BAT0/current_now", "1500000\n");
-        write(root, "sys/class/power_supply/BAT0/voltage_now", "12000000\n");
+        write(
+            root,
+            "sys/class/power_supply/BAT0/voltage_now",
+            "12000000\n",
+        );
         let (out, _) = read_all(&mut Battery::new(root.to_owned()));
         assert_eq!(find(&out, Quantity::BatteryCharge, None), Some(87.0));
         assert_eq!(find(&out, Quantity::BatteryPower, None), Some(-18.0));
     }
 
     fn journal_line(cursor: &str, micros: u64, message: &str, extra: &str) -> String {
-        format!("{{\"__CURSOR\":\"{cursor}\",\"__REALTIME_TIMESTAMP\":\"{micros}\",\"MESSAGE\":\"{message}\"{extra}}}\n")
+        format!(
+            "{{\"__CURSOR\":\"{cursor}\",\"__REALTIME_TIMESTAMP\":\"{micros}\",\"MESSAGE\":\"{message}\"{extra}}}\n"
+        )
     }
 
     #[test]
@@ -652,7 +798,12 @@ mod tests {
         let classes: Vec<_> = events.iter().map(|e| (e.id.as_str(), e.class)).collect();
         assert_eq!(
             classes,
-            [("c1", EventClass::OutOfMemory), ("c2", EventClass::GpuReset), ("c3", EventClass::DiskError), ("c4", EventClass::AppCrash)]
+            [
+                ("c1", EventClass::OutOfMemory),
+                ("c2", EventClass::GpuReset),
+                ("c3", EventClass::DiskError),
+                ("c4", EventClass::AppCrash)
+            ]
         );
         assert_eq!(events[0].executable.as_deref(), Some("blender"));
         assert_eq!(events[3].executable.as_deref(), Some("game"));
@@ -661,13 +812,18 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore)]
     fn inventory_reads_firmware_disks_displays_and_secure_boot_but_not_serials() {
         let dir = tempfile::tempdir().expect("temp dir");
         let root = dir.path();
         write(root, "sys/class/dmi/id/bios_version", "F.20\n");
         write(root, "sys/class/dmi/id/board_name", "EX-100 Board\n");
         write(root, "sys/class/dmi/id/board_serial", "BOARD-SERIAL-9\n");
-        write(root, "sys/class/dmi/id/product_serial", "PRODUCT-SERIAL-1\n");
+        write(
+            root,
+            "sys/class/dmi/id/product_serial",
+            "PRODUCT-SERIAL-1\n",
+        );
         write(root, "sys/block/sda/queue/rotational", "1\n");
         write(root, "sys/block/sda/device/model", "Example Disk 1000\n");
         write(root, "sys/block/sda/device/serial", "WD-SERIAL-5\n");
@@ -675,11 +831,23 @@ mod tests {
         write(root, "sys/block/nvme0n1/queue/rotational", "0\n");
         write(root, "sys/block/loop0/size", "8\n");
         write(root, "sys/class/drm/card0-DP-1/status", "connected\n");
-        write(root, "sys/class/drm/card0-DP-1/modes", "1920x1080\n1280x720\n");
-        write(root, "sys/class/drm/card0-HDMI-A-1/status", "disconnected\n");
+        write(
+            root,
+            "sys/class/drm/card0-DP-1/modes",
+            "1920x1080\n1280x720\n",
+        );
+        write(
+            root,
+            "sys/class/drm/card0-HDMI-A-1/status",
+            "disconnected\n",
+        );
         let efi = vec![7u8, 0, 0, 0, 1];
         fs::create_dir_all(root.join("sys/firmware/efi/efivars")).expect("create folders");
-        fs::write(root.join("sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c"), efi).expect("write");
+        fs::write(
+            root.join("sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c"),
+            efi,
+        )
+        .expect("write");
         let mut report = InventoryReport::default();
         inventory_from(&mut report, root);
         let inventory = &report.inventory;
@@ -690,7 +858,10 @@ mod tests {
         assert_eq!(inventory.disks[0].kind.as_deref(), Some("NVMe"));
         assert_eq!(inventory.disks[1].kind.as_deref(), Some("HDD"));
         assert_eq!(inventory.disks[1].size_bytes, Some(512_000_000));
-        assert_eq!((inventory.displays[0].width, inventory.displays[0].height), (1920, 1080));
+        assert_eq!(
+            (inventory.displays[0].width, inventory.displays[0].height),
+            (1920, 1080)
+        );
         assert_eq!(inventory.displays.len(), 1);
         let all = format!("{report:?}");
         for serial in ["BOARD-SERIAL-9", "PRODUCT-SERIAL-1", "WD-SERIAL-5"] {
@@ -705,6 +876,12 @@ mod tests {
         assert_eq!(dpkg[0].version.as_deref(), Some("5.2.21-2"));
         let pacman = parse_space_separated("linux 6.12.1.arch1-1\nsteam 1.0.0.81-1\n");
         assert_eq!(pacman[1].name, "steam");
-        assert_eq!(parse_nvidia_version("NVRM version: NVIDIA UNIX x86_64 Kernel Module  550.54.14  Sun Mar 3 2024").as_deref(), Some("550.54.14"));
+        assert_eq!(
+            parse_nvidia_version(
+                "NVRM version: NVIDIA UNIX x86_64 Kernel Module  550.54.14  Sun Mar 3 2024"
+            )
+            .as_deref(),
+            Some("550.54.14")
+        );
     }
 }

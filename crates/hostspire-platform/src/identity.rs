@@ -23,7 +23,10 @@ fn push_unique<T: PartialEq>(list: &mut Vec<T>, value: T) {
 }
 
 fn from_env(name: &str) -> Option<String> {
-    std::env::var(name).ok().map(|value| value.trim().to_owned()).filter(|value| !value.is_empty())
+    std::env::var(name)
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
 }
 
 /// Reads the identity of the current session from the environment and the system. Short
@@ -36,14 +39,32 @@ pub fn identity() -> Identity {
             push_unique(&mut identity.user_names, user);
         }
     }
-    let homes = [std::env::home_dir(), from_env("USERPROFILE").map(PathBuf::from), from_env("HOME").map(PathBuf::from)];
-    for home in homes.into_iter().flatten().filter(|home| home.is_absolute()) {
-        if let Some(folder) = home.file_name().map(|name| name.to_string_lossy().into_owned()) {
+    let homes = [
+        std::env::home_dir(),
+        from_env("USERPROFILE").map(PathBuf::from),
+        from_env("HOME").map(PathBuf::from),
+    ];
+    for home in homes
+        .into_iter()
+        .flatten()
+        .filter(|home| home.is_absolute())
+    {
+        if let Some(folder) = home
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+        {
             push_unique(&mut identity.user_names, folder);
         }
         push_unique(&mut identity.home_dirs, home);
     }
-    for host in [System::host_name().ok(), from_env("COMPUTERNAME"), from_env("HOSTNAME")].into_iter().flatten() {
+    for host in [
+        System::host_name().ok(),
+        from_env("COMPUTERNAME"),
+        from_env("HOSTNAME"),
+    ]
+    .into_iter()
+    .flatten()
+    {
         push_unique(&mut identity.host_names, host.trim().to_owned());
     }
     identity.user_names.retain(|name| name.chars().count() >= 3);

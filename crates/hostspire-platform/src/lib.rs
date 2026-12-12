@@ -10,6 +10,7 @@
 //! Everything here is passive. A function does one step when called; it starts no thread, timer,
 //! sleep or retry, because the caller's supervisor owns all of that.
 
+mod boot;
 mod command;
 mod events;
 mod executable;
@@ -21,19 +22,32 @@ mod inventory;
 mod linux;
 #[cfg(any(target_os = "macos", test))]
 mod macos;
+// NVML exists on Windows and Linux; other builds compile it only because the test build of
+// `linux` uses it.
+#[cfg(any(windows, target_os = "linux", test))]
 mod nvidia;
 mod sampler;
 mod service;
+// Only the Windows firmware table is read as SMBIOS, so only Windows and the tests compile it.
+#[cfg(any(windows, test))]
 mod smbios;
 mod source;
+// Never compiled for Windows: see the module documentation.
+#[cfg(not(windows))]
+mod sysinfo_processes;
 mod types;
+mod update;
+// Read only for Windows executables.
+#[cfg(any(windows, test))]
 mod versioninfo;
 #[cfg(any(windows, test))]
 mod wevt;
-#[cfg(any(windows, test))]
-mod wintask;
 #[cfg(windows)]
 mod windows;
+#[cfg(any(windows, test))]
+mod winproc;
+#[cfg(any(windows, test))]
+mod wintask;
 
 #[cfg(target_os = "linux")]
 use linux as os;
@@ -45,6 +59,7 @@ use windows as os;
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 compile_error!("hostspire-platform supports Windows, Linux and macOS");
 
+pub use boot::boot_time;
 pub use events::{EventClass, EventRead, Level, RawEvent, read_events};
 pub use executable::{ExecutableInfo, executable_info};
 pub use games::{GameRoots, game_roots};
@@ -57,8 +72,9 @@ pub use inventory::{
 pub use sampler::{Sampler, SamplerConfig};
 pub use service::{
     InstallOutcome, Registration, RunState, ServiceError, ServiceSpec, ServiceStatus, install,
-    restart, start, status, stop, uninstall,
+    restart, restart_self, start, status, stop, uninstall,
 };
 pub use types::{
     Diagnostic, Foreground, Observation, ProcessInfo, Quantity, SourceState, SourceStatus, Tick,
 };
+pub use update::{replace_executable, restore_executable};

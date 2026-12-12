@@ -7,21 +7,38 @@ use crate::executable::ExecutableInfo;
 const MAX_VALUE: usize = 128;
 
 fn units(block: &[u8]) -> impl Iterator<Item = u16> + '_ {
-    block.as_chunks::<2>().0.iter().map(|pair| u16::from_le_bytes(*pair))
+    block
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| u16::from_le_bytes(*pair))
 }
 
 /// The value of a `StringFileInfo` entry: the key as UTF-16, a terminator, padding to a four byte
 /// boundary, then the value.
 fn value(block: &[u8], key: &str) -> Option<String> {
-    let needle: Vec<u8> = key.encode_utf16().chain(std::iter::once(0)).flat_map(u16::to_le_bytes).collect();
+    let needle: Vec<u8> = key
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .flat_map(u16::to_le_bytes)
+        .collect();
     let mut offset = 0;
     while offset + needle.len() <= block.len() {
-        let at = block[offset..].windows(needle.len()).position(|window| window == needle.as_slice())? + offset;
+        let at = block[offset..]
+            .windows(needle.len())
+            .position(|window| window == needle.as_slice())?
+            + offset;
         // A key is stored at an even offset, right after the six-byte header of its entry.
         if at % 2 == 0 {
             let after = (at + needle.len()).next_multiple_of(4);
-            let text: Vec<u16> = units(block.get(after..)?).take_while(|unit| *unit != 0).take(MAX_VALUE).collect();
-            let text: String = String::from_utf16_lossy(&text).chars().filter(|c| !c.is_control()).collect();
+            let text: Vec<u16> = units(block.get(after..)?)
+                .take_while(|unit| *unit != 0)
+                .take(MAX_VALUE)
+                .collect();
+            let text: String = String::from_utf16_lossy(&text)
+                .chars()
+                .filter(|c| !c.is_control())
+                .collect();
             let text = text.trim().to_owned();
             if !text.is_empty() {
                 return Some(text);
@@ -75,6 +92,7 @@ mod tests {
 
     proptest! {
         #[test]
+        #[cfg_attr(miri, ignore)]
         fn a_damaged_block_never_panics(bytes in proptest::collection::vec(any::<u8>(), 0..1500)) {
             let info = parse(&bytes);
             prop_assert!(info.product_name.is_none_or(|name| name.chars().count() <= MAX_VALUE));

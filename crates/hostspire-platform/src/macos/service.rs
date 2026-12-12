@@ -4,14 +4,15 @@
 //! limit on the number of restarts, so "at most 3 in 10 minutes" is not expressible: the restart
 //! delay is 30 seconds and launchd keeps trying.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::command;
 use crate::service::{
-    InstallOutcome, Mechanism, RunState, ServiceError, ServiceSpec, ServiceStatus,
-    compare, write_if_changed, xml_escape, xml_unescape,
+    InstallOutcome, Mechanism, RunState, ServiceError, ServiceSpec, ServiceStatus, compare,
+    registered_program_exists, write_if_changed, xml_escape, xml_unescape,
 };
+use crate::update::by_link;
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -76,7 +77,10 @@ fn plist_path(name: &str) -> Result<PathBuf, ServiceError> {
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
         .ok_or_else(|| ServiceError::Unavailable("the home folder is unknown".to_owned()))?;
-    Ok(home.join("Library").join("LaunchAgents").join(format!("{name}.plist")))
+    Ok(home
+        .join("Library")
+        .join("LaunchAgents")
+        .join(format!("{name}.plist")))
 }
 
 fn launchctl(step: &'static str, arguments: &[&str]) -> Result<command::Captured, ServiceError> {
@@ -86,13 +90,20 @@ fn launchctl(step: &'static str, arguments: &[&str]) -> Result<command::Captured
 
 /// `gui/<uid>`, the domain of the logged-in user's agents.
 fn domain() -> Result<String, ServiceError> {
-    let output = command::run(std::path::Path::new("/usr/bin/id"), &["-u"], TIMEOUT)
-        .map_err(|detail| ServiceError::Tool { step: "finding the user", detail })?;
+    let output =
+        command::run(std::path::Path::new("/usr/bin/id"), &["-u"], TIMEOUT).map_err(|detail| {
+            ServiceError::Tool {
+                step: "finding the user",
+                detail,
+            }
+        })?;
     let uid = output.stdout.trim();
     if output.success && !uid.is_empty() && uid.chars().all(|c| c.is_ascii_digit()) {
         Ok(format!("gui/{uid}"))
     } else {
-        Err(ServiceError::Unavailable("the user id could not be read".to_owned()))
+        Err(ServiceError::Unavailable(
+            "the user id could not be read".to_owned(),
+        ))
     }
 }
 
@@ -104,7 +115,10 @@ fn checked(step: &'static str, arguments: &[&str]) -> Result<(), ServiceError> {
         let detail = output.stderr.lines().find(|line| !line.trim().is_empty());
         Err(ServiceError::Tool {
             step,
-            detail: detail.unwrap_or("launchctl failed; is the user logged in?").trim().to_owned(),
+            detail: detail
+                .unwrap_or("launchctl failed; is the user logged in?")
+                .trim()
+                .to_owned(),
         })
     }
 }
@@ -126,20 +140,22 @@ impl Mechanism for System {
         let path = plist_path(&spec.name)?;
         let outcome = write_if_changed(&path, &plist)?;
         let target = format!("{}/{}", domain()?, spec.name);
-        match (outcome, loaded(&spec.name)?) {
-            // Already registered with the same content: nothing to do, a running job keeps running.
-            (InstallOutcome::Unchanged, Some(_)) => {}
-            // launchd keeps the old definition until the agent is unloaded, which stops it. It is
-            // loaded again below and started again when it ran before.
-            (_, Some(previous)) => {
-                let was_running = parse_state(&previous) == RunState::Running;
-                checked("unloading the old definition", &["bootout", &target])?;
-                checked("loading the agent", &["bootstrap", &domain()?, &path.to_string_lossy()])?;
-                if was_running {
-                    checked("starting the agent", &["kickstart", &target])?;
-                }
+        // Install only registers: the file is what the next login loads, and `start` loads it
+        // now. Loading an agent starts it (`RunAtLoad`), so a registration that is not loaded is
+        // left alone, and one that is loaded is replaced only to put the new definition in
+        // effect, which launchd applies only after the agent is unloaded.
+        if outcome != InstallOutcome::Unchanged
+            && let Some(previous) = loaded(&spec.name)?
+        {
+            let was_running = parse_state(&previous) == RunState::Running;
+            checked("unloading the old definition", &["bootout", &target])?;
+            if was_running {
+                // Loading starts it again, as it ran before.
+                checked(
+                    "loading the agent",
+                    &["bootstrap", &domain()?, &path.to_string_lossy()],
+                )?;
             }
-            (_, None) => checked("loading the agent", &["bootstrap", &domain()?, &path.to_string_lossy()])?,
         }
         Ok(outcome)
     }
@@ -147,10 +163,16 @@ impl Mechanism for System {
     fn uninstall(name: &str) -> Result<(), ServiceError> {
         let path = plist_path(name)?;
         if loaded(name)?.is_some() {
-            checked("unloading the agent", &["bootout", &format!("{}/{name}", domain()?)])?;
+            checked(
+                "unloading the agent",
+                &["bootout", &format!("{}/{name}", domain()?)],
+            )?;
         }
         if path.is_file() {
-            std::fs::remove_file(&path).map_err(|source| ServiceError::File { action: "removed", source })?;
+            std::fs::remove_file(&path).map_err(|source| ServiceError::File {
+                action: "removed",
+                source,
+            })?;
         }
         Ok(())
     }
@@ -161,9 +183,15 @@ impl Mechanism for System {
             return Err(ServiceError::NotInstalled);
         }
         if loaded(name)?.is_none() {
-            checked("loading the agent", &["bootstrap", &domain()?, &path.to_string_lossy()])?;
+            checked(
+                "loading the agent",
+                &["bootstrap", &domain()?, &path.to_string_lossy()],
+            )?;
         }
-        checked("starting the agent", &["kickstart", &format!("{}/{name}", domain()?)])
+        checked(
+            "starting the agent",
+            &["kickstart", &format!("{}/{name}", domain()?)],
+        )
     }
 
     fn stop(name: &str) -> Result<(), ServiceError> {
@@ -172,7 +200,10 @@ impl Mechanism for System {
         }
         if loaded(name)?.is_some() {
             // The daemon leaves with a success code on SIGTERM, so KeepAlive does not restart it.
-            checked("stopping the agent", &["kill", "SIGTERM", &format!("{}/{name}", domain()?)])?;
+            checked(
+                "stopping the agent",
+                &["kill", "SIGTERM", &format!("{}/{name}", domain()?)],
+            )?;
         }
         Ok(())
     }
@@ -185,6 +216,38 @@ impl Mechanism for System {
             Some(print) => parse_state(&print),
             None => RunState::Stopped,
         };
-        Ok(ServiceStatus { registration, run })
+        let program_exists = registered_program_exists(spec, &registration);
+        Ok(ServiceStatus {
+            registration,
+            run,
+            program_exists,
+        })
+    }
+
+    fn restart_self(name: &str) -> Result<(), ServiceError> {
+        let path = plist_path(name)?;
+        if !path.is_file() {
+            return Err(ServiceError::NotInstalled);
+        }
+        if loaded(name)?.is_none() {
+            checked(
+                "loading the agent",
+                &["bootstrap", &domain()?, &path.to_string_lossy()],
+            )?;
+        }
+        // launchd itself stops the job and starts it again, so the request does not depend on
+        // this process surviving it, and it is not an exit that `KeepAlive` takes for a failure.
+        checked(
+            "restarting the agent",
+            &["kickstart", "-k", &format!("{}/{name}", domain()?)],
+        )
+    }
+
+    fn replace_executable(target: &Path, new: &Path, keep_as: &Path) -> Result<(), ServiceError> {
+        by_link::replace(target, new, keep_as)
+    }
+
+    fn restore_executable(target: &Path, kept: &Path) -> Result<(), ServiceError> {
+        by_link::restore(target, kept)
     }
 }

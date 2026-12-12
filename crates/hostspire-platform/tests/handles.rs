@@ -17,6 +17,7 @@ fn one_round() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore)]
 fn sources_release_what_they_open() {
     let Some(_) = open_handle_count() else {
         return;
@@ -32,6 +33,12 @@ fn sources_release_what_they_open() {
         let _ = collect_inventory();
     }
     let after = open_handle_count().unwrap_or(0);
-    assert!(sources <= before + ALLOWED_GROWTH, "sampling grew from {before} to {sources} handles");
-    assert!(after <= sources + ALLOWED_GROWTH, "inventory grew from {sources} to {after} handles");
+    assert!(
+        sources <= before + ALLOWED_GROWTH,
+        "sampling grew from {before} to {sources} handles"
+    );
+    assert!(
+        after <= sources + ALLOWED_GROWTH,
+        "inventory grew from {sources} to {after} handles"
+    );
 }

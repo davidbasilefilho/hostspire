@@ -221,7 +221,9 @@ fn common(report: &mut InventoryReport) {
                 physical_cores: System::physical_core_count()
                     .ok()
                     .and_then(|count| u32::try_from(count).ok()),
-                logical_cores: u32::try_from(system.cpus().len()).ok().filter(|count| *count > 0),
+                logical_cores: u32::try_from(system.cpus().len())
+                    .ok()
+                    .filter(|count| *count > 0),
             };
             inventory.memory_total_bytes = Some(system.total_memory()).filter(|bytes| *bytes > 0);
         }
@@ -232,7 +234,10 @@ fn common(report: &mut InventoryReport) {
             report.inventory.board.vendor = board.vendor_name().and_then(nonempty);
             report.inventory.board.model = board.name().and_then(nonempty);
         }
-        Err(error) => report.note("board", format!("the motherboard could not be queried: {error}")),
+        Err(error) => report.note(
+            "board",
+            format!("the motherboard could not be queried: {error}"),
+        ),
     }
     match Gpus::new_with_refreshed_list() {
         Ok(gpus) => {
@@ -333,7 +338,11 @@ fn find_executable(directories: &[PathBuf], name: &str) -> Option<PathBuf> {
 
 fn run_for_version(executable: &Path, arguments: &[&str]) -> Option<String> {
     let output = command::run(executable, arguments, TOOL_TIMEOUT).ok()?;
-    let first_line = |text: &str| text.lines().find(|line| !line.trim().is_empty()).map(str::to_owned);
+    let first_line = |text: &str| {
+        text.lines()
+            .find(|line| !line.trim().is_empty())
+            .map(str::to_owned)
+    };
     let line = first_line(&output.stdout).or_else(|| first_line(&output.stderr))?;
     parse_version(&line)
 }
@@ -367,7 +376,11 @@ pub(crate) fn is_noise(name: &str) -> bool {
     lower.starts_with("update for")
         || lower.starts_with("security update")
         || lower.starts_with("hotfix")
-        || (lower.starts_with("kb") && lower[2..].chars().next().is_some_and(|c| c.is_ascii_digit()))
+        || (lower.starts_with("kb")
+            && lower[2..]
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_digit()))
 }
 
 /// Sorts and removes duplicates, so that an unchanged machine produces an equal list.
@@ -398,8 +411,18 @@ mod tests {
 
     #[test]
     fn software_lists_are_sorted_deduplicated_and_without_updates() {
-        let entry = |name: &str| SoftwareInfo { name: name.to_owned(), version: None };
-        let tidy = tidy_software(vec![entry("Steam"), entry("Security Update for Windows"), entry("KB5001234"), entry("Steam"), entry("Blender"), entry("")]);
+        let entry = |name: &str| SoftwareInfo {
+            name: name.to_owned(),
+            version: None,
+        };
+        let tidy = tidy_software(vec![
+            entry("Steam"),
+            entry("Security Update for Windows"),
+            entry("KB5001234"),
+            entry("Steam"),
+            entry("Blender"),
+            entry(""),
+        ]);
         assert_eq!(tidy, vec![entry("Blender"), entry("Steam")]);
     }
 }

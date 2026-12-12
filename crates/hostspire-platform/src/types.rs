@@ -3,6 +3,8 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use time::OffsetDateTime;
+
 /// What an [`Observation`] measures.
 ///
 /// Percentages range from 0 to 100 of the machine or device. Clocks are in megahertz,
@@ -146,7 +148,9 @@ impl SourceStatus {
 ///
 /// Paths are for classification inside the process that reads them and must not be stored or
 /// sent: they can contain a user name. The command line, environment and window titles are
-/// never read.
+/// never read, and no process is opened for more than its image path: on Windows the list comes
+/// from one system-wide query and the path from the limited query right, so a program that
+/// guards its memory is never touched.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProcessInfo {
     /// Identifier of the process.
@@ -157,14 +161,22 @@ pub struct ProcessInfo {
     pub name: String,
     /// Full path of the executable, when readable.
     pub exe: Option<PathBuf>,
-    /// Working directory, when readable.
+    /// Working directory. Always `None` on Windows, which cannot give it without reading the
+    /// memory of the process, and on Linux and macOS read only for the programs that
+    /// [`SamplerConfig::working_directory_of`](crate::SamplerConfig::working_directory_of) names.
     pub cwd: Option<PathBuf>,
+    /// When the process started, when the system says.
+    pub started_at: Option<OffsetDateTime>,
     /// Percent of the whole machine over the last tick; `None` until it was measured.
     pub cpu_percent: Option<f64>,
     /// Memory held by the process in bytes (working set or resident size).
     pub memory_bytes: u64,
     /// GPU utilisation of the process, when the system reports it.
     pub gpu_percent: Option<f64>,
+    /// Bytes the process has read from disks since it started, when the system reports it.
+    pub disk_read_bytes: Option<u64>,
+    /// Bytes the process has written to disks since it started, when the system reports it.
+    pub disk_written_bytes: Option<u64>,
 }
 
 /// The application the person is using right now. The window title is never read.

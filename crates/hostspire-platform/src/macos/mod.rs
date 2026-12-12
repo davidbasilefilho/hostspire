@@ -13,7 +13,9 @@ use time::OffsetDateTime;
 
 use crate::command;
 use crate::events::{EventClass, EventRead, Level, RawEvent};
-use crate::inventory::{DiskInfo, DisplayInfo, GpuInfo, InventoryReport, SoftwareInfo, tidy_software};
+use crate::inventory::{
+    DiskInfo, DisplayInfo, GpuInfo, InventoryReport, SoftwareInfo, tidy_software,
+};
 use crate::source::{Context, ForegroundSource, Missing, Source};
 use crate::types::{Diagnostic, Observation, Quantity, SourceStatus};
 
@@ -43,7 +45,9 @@ const SENSORS: &[Quantity] = &[Quantity::CpuTemp, Quantity::GpuTemp, Quantity::S
 
 impl Sensors {
     pub(crate) fn new() -> Sensors {
-        Sensors { components: Components::new_with_refreshed_list().ok() }
+        Sensors {
+            components: Components::new_with_refreshed_list().ok(),
+        }
     }
 }
 
@@ -60,18 +64,27 @@ pub(crate) fn hottest(readings: impl IntoIterator<Item = (String, f32)>) -> Vec<
             Quantity::GpuTemp => Some("gpu0".to_owned()),
             _ => sensor,
         };
-        match best.iter_mut().find(|(q, l, _)| *q == quantity && *l == label) {
+        match best
+            .iter_mut()
+            .find(|(q, l, _)| *q == quantity && *l == label)
+        {
             Some(entry) => entry.2 = entry.2.max(celsius),
             None => best.push((quantity, label, celsius)),
         }
     }
-    best.into_iter().filter_map(|(q, l, v)| Observation::new(q, l, v)).collect()
+    best.into_iter()
+        .filter_map(|(q, l, v)| Observation::new(q, l, v))
+        .collect()
 }
 
 impl Source for Sensors {
     fn read(&mut self, _context: &mut Context<'_>, out: &mut Vec<Observation>) -> SourceStatus {
         let Some(components) = self.components.as_mut() else {
-            return SourceStatus::unavailable("macos.sensors", SENSORS, "the system lists no thermal sensor");
+            return SourceStatus::unavailable(
+                "macos.sensors",
+                SENSORS,
+                "the system lists no thermal sensor",
+            );
         };
         components.refresh(false);
         let readings: Vec<(String, f32)> = components
@@ -80,7 +93,11 @@ impl Source for Sensors {
             .collect();
         let observations = hottest(readings);
         if observations.is_empty() {
-            return SourceStatus::unavailable("macos.sensors", SENSORS, "no thermal sensor returned a reading");
+            return SourceStatus::unavailable(
+                "macos.sensors",
+                SENSORS,
+                "no thermal sensor returned a reading",
+            );
         }
         out.extend(observations);
         SourceStatus::working("macos.sensors", SENSORS)
@@ -99,7 +116,10 @@ pub(crate) fn parse_pmset(text: &str) -> Option<f64> {
         .into_iter()
         .rev()
         .collect();
-    digits.parse::<f64>().ok().filter(|charge| (0.0..=100.0).contains(charge))
+    digits
+        .parse::<f64>()
+        .ok()
+        .filter(|charge| (0.0..=100.0).contains(charge))
 }
 
 /// Battery charge.
@@ -115,7 +135,11 @@ impl Source for Battery {
                     out.extend(Observation::new(Quantity::BatteryCharge, None, charge));
                     SourceStatus::working("macos.battery", BATTERY)
                 }
-                None => SourceStatus::unavailable("macos.battery", BATTERY, "this machine has no battery"),
+                None => SourceStatus::unavailable(
+                    "macos.battery",
+                    BATTERY,
+                    "this machine has no battery",
+                ),
             },
             Ok(_) => SourceStatus::unavailable("macos.battery", BATTERY, "pmset did not answer"),
             Err(reason) => SourceStatus::unavailable("macos.battery", BATTERY, reason),
@@ -125,14 +149,22 @@ impl Source for Battery {
 
 /// The process id in `"pid"=1234` as printed by `lsappinfo info -only pid`.
 pub(crate) fn parse_lsappinfo_pid(text: &str) -> Option<u32> {
-    text.split('=').nth(1)?.trim().trim_matches('"').parse().ok()
+    text.split('=')
+        .nth(1)?
+        .trim()
+        .trim_matches('"')
+        .parse()
+        .ok()
 }
 
 /// The application serial number (`ASN:...`) printed by `lsappinfo front`.
 pub(crate) fn parse_lsappinfo_front(text: &str) -> Option<String> {
     let asn = text.trim();
-    (asn.starts_with("ASN:") && asn.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '-' | 'x')))
-        .then(|| asn.to_owned())
+    (asn.starts_with("ASN:")
+        && asn
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '-' | 'x')))
+    .then(|| asn.to_owned())
 }
 
 struct Foreground;
@@ -155,7 +187,14 @@ pub(crate) fn sources() -> Vec<Box<dyn Source>> {
         Box::new(Battery),
         Box::new(Missing::new(
             "macos.gpu",
-            &[Quantity::GpuPower, Quantity::GpuClock, Quantity::GpuMemTemp, Quantity::GpuFan, Quantity::CpuPower, Quantity::CpuVoltage],
+            &[
+                Quantity::GpuPower,
+                Quantity::GpuClock,
+                Quantity::GpuMemTemp,
+                Quantity::GpuFan,
+                Quantity::CpuPower,
+                Quantity::CpuVoltage,
+            ],
             "macOS exposes GPU and CPU power, clocks and fans only to powermetrics, which needs elevation",
         )),
     ]
@@ -174,7 +213,11 @@ pub(crate) fn parse_sw_vers(text: &str, key: &str) -> Option<String> {
 }
 
 fn text(value: &serde_json::Value, key: &str) -> Option<String> {
-    value.get(key)?.as_str().map(|text| text.trim().to_owned()).filter(|text| !text.is_empty())
+    value
+        .get(key)?
+        .as_str()
+        .map(|text| text.trim().to_owned())
+        .filter(|text| !text.is_empty())
 }
 
 /// What `system_profiler SPHardwareDataType -json` says about the machine. The serial number and
@@ -194,12 +237,27 @@ pub(crate) fn parse_displays(json: &str) -> (Vec<GpuInfo>, Vec<DisplayInfo>) {
     let adapters = value.get("SPDisplaysDataType").and_then(|v| v.as_array());
     for adapter in adapters.into_iter().flatten() {
         if let Some(name) = text(adapter, "sppci_model").or_else(|| text(adapter, "_name")) {
-            gpus.push(GpuInfo { name, vram_bytes: None, driver_version: None });
+            gpus.push(GpuInfo {
+                name,
+                vram_bytes: None,
+                driver_version: None,
+            });
         }
-        for display in adapter.get("spdisplays_ndrvs").and_then(|v| v.as_array()).into_iter().flatten() {
-            let resolution = text(display, "_spdisplays_resolution").or_else(|| text(display, "spdisplays_resolution"));
+        for display in adapter
+            .get("spdisplays_ndrvs")
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flatten()
+        {
+            let resolution = text(display, "_spdisplays_resolution")
+                .or_else(|| text(display, "spdisplays_resolution"));
             if let Some((width, height, hz)) = resolution.as_deref().and_then(parse_resolution) {
-                displays.push(DisplayInfo { name: text(display, "_name"), width, height, refresh_hz: hz });
+                displays.push(DisplayInfo {
+                    name: text(display, "_name"),
+                    width,
+                    height,
+                    refresh_hz: hz,
+                });
             }
         }
     }
@@ -210,11 +268,19 @@ pub(crate) fn parse_displays(json: &str) -> (Vec<GpuInfo>, Vec<DisplayInfo>) {
 pub(crate) fn parse_resolution(text: &str) -> Option<(u32, u32, Option<f64>)> {
     let (width, rest) = text.split_once('x')?;
     let width = width.trim().parse().ok()?;
-    let height_text: String = rest.trim().chars().take_while(char::is_ascii_digit).collect();
+    let height_text: String = rest
+        .trim()
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
     let height = height_text.parse().ok()?;
-    let hz = rest
-        .split_once('@')
-        .and_then(|(_, tail)| tail.trim().trim_end_matches("Hz").trim().parse::<f64>().ok());
+    let hz = rest.split_once('@').and_then(|(_, tail)| {
+        tail.trim()
+            .trim_end_matches("Hz")
+            .trim()
+            .parse::<f64>()
+            .ok()
+    });
     Some((width, height, hz))
 }
 
@@ -225,11 +291,25 @@ pub(crate) fn parse_storage(json: &str) -> Vec<DiskInfo> {
     };
     let mut disks = Vec::new();
     for (key, kind) in [("SPNVMeDataType", "NVMe"), ("SPSerialATADataType", "SSD")] {
-        for controller in value.get(key).and_then(|v| v.as_array()).into_iter().flatten() {
-            for item in controller.get("_items").and_then(|v| v.as_array()).into_iter().flatten() {
+        for controller in value
+            .get(key)
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flatten()
+        {
+            for item in controller
+                .get("_items")
+                .and_then(|v| v.as_array())
+                .into_iter()
+                .flatten()
+            {
                 let size = item.get("size_in_bytes").and_then(|v| v.as_u64());
                 if let Some(model) = text(item, "device_model").or_else(|| text(item, "_name")) {
-                    disks.push(DiskInfo { model: Some(model), kind: Some(kind.to_owned()), size_bytes: size });
+                    disks.push(DiskInfo {
+                        model: Some(model),
+                        kind: Some(kind.to_owned()),
+                        size_bytes: size,
+                    });
                 }
             }
         }
@@ -246,7 +326,10 @@ fn profiler(report: &mut InventoryReport, data_type: &str) -> Option<String> {
     match result {
         Ok(output) if output.success => Some(output.stdout),
         Ok(_) => {
-            report.note("inventory", format!("system_profiler could not report {data_type}"));
+            report.note(
+                "inventory",
+                format!("system_profiler could not report {data_type}"),
+            );
             None
         }
         Err(reason) => {
@@ -269,7 +352,9 @@ pub(crate) fn inventory(report: &mut InventoryReport) {
         _ => report.note("os", "sw_vers did not answer"),
     }
     report.inventory.board.vendor = Some("Apple".to_owned());
-    if let Some((model, rom)) = profiler(report, "SPHardwareDataType").and_then(|json| parse_hardware(&json)) {
+    if let Some((model, rom)) =
+        profiler(report, "SPHardwareDataType").and_then(|json| parse_hardware(&json))
+    {
         report.inventory.board.model = Some(model);
         report.inventory.board.bios_version = rom;
     }
@@ -281,8 +366,14 @@ pub(crate) fn inventory(report: &mut InventoryReport) {
     if let Some(json) = profiler(report, "SPNVMeDataType") {
         report.inventory.disks = parse_storage(&json);
     }
-    report.note("memory", "macOS does not list memory modules; the total comes from the system");
-    report.note("security", "Secure Boot and memory integrity are not read on macOS");
+    report.note(
+        "memory",
+        "macOS does not list memory modules; the total comes from the system",
+    );
+    report.note(
+        "security",
+        "Secure Boot and memory integrity are not read on macOS",
+    );
     report.inventory.software = software();
 }
 
@@ -296,7 +387,10 @@ fn software() -> Vec<SoftwareInfo> {
         .flatten()
         .filter_map(|entry| {
             let name = entry.file_name().to_string_lossy().into_owned();
-            name.strip_suffix(".app").map(|name| SoftwareInfo { name: name.to_owned(), version: None })
+            name.strip_suffix(".app").map(|name| SoftwareInfo {
+                name: name.to_owned(),
+                version: None,
+            })
         })
         .collect();
     tidy_software(found)
@@ -322,7 +416,13 @@ pub(crate) fn parse_report_name(file: &str) -> Option<ReportName> {
     let program = parts.next()?;
     let stamp = parts.next()?;
     let valid_stamp = stamp.len() == 17
-        && stamp.chars().enumerate().all(|(i, c)| if matches!(i, 4 | 7 | 10) { c == '-' } else { c.is_ascii_digit() });
+        && stamp.chars().enumerate().all(|(i, c)| {
+            if matches!(i, 4 | 7 | 10) {
+                c == '-'
+            } else {
+                c.is_ascii_digit()
+            }
+        });
     (valid_stamp && !program.is_empty()).then(|| ReportName {
         program: program.to_owned(),
         stamp: stamp.to_owned(),
@@ -332,7 +432,10 @@ pub(crate) fn parse_report_name(file: &str) -> Option<ReportName> {
 
 fn report_dirs() -> Vec<PathBuf> {
     let mut dirs = vec![PathBuf::from("/Library/Logs/DiagnosticReports")];
-    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from).filter(|home| home.is_absolute()) {
+    if let Some(home) = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|home| home.is_absolute())
+    {
         dirs.push(home.join("Library/Logs/DiagnosticReports"));
     }
     dirs
@@ -343,12 +446,21 @@ pub(crate) fn events_from(dirs: &[PathBuf], since: OffsetDateTime, limit: usize)
     let mut read = EventRead::default();
     let mut readable = false;
     for dir in dirs {
-        let Ok(entries) = fs::read_dir(dir) else { continue };
+        let Ok(entries) = fs::read_dir(dir) else {
+            continue;
+        };
         readable = true;
         for entry in entries.flatten() {
             let file = entry.file_name().to_string_lossy().into_owned();
-            let Some(name) = parse_report_name(&file) else { continue };
-            let Some(at) = entry.metadata().ok().and_then(|m| m.modified().ok()).map(OffsetDateTime::from) else {
+            let Some(name) = parse_report_name(&file) else {
+                continue;
+            };
+            let Some(at) = entry
+                .metadata()
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .map(OffsetDateTime::from)
+            else {
                 continue;
             };
             if at < since {
@@ -356,7 +468,10 @@ pub(crate) fn events_from(dirs: &[PathBuf], since: OffsetDateTime, limit: usize)
             }
             let (level, detail) = match name.class {
                 EventClass::SystemCrash => (Level::Critical, "The system panicked".to_owned()),
-                EventClass::AppHang => (Level::Warning, format!("{} stopped responding", name.program)),
+                EventClass::AppHang => (
+                    Level::Warning,
+                    format!("{} stopped responding", name.program),
+                ),
                 _ => (Level::Error, format!("{} crashed", name.program)),
             };
             read.events.push(RawEvent {
@@ -399,9 +514,13 @@ pub(crate) fn executable_info(_path: &Path) -> crate::executable::ExecutableInfo
 
 /// Steam under the home folder; Epic has no launcher here.
 pub(crate) fn game_roots() -> crate::games::GameRoots {
-    let home = std::env::var_os("HOME").map(PathBuf::from).filter(|home| home.is_absolute());
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|home| home.is_absolute());
     crate::games::GameRoots {
-        steam: home.and_then(|home| crate::games::first_steam(crate::games::steam_candidates_under(&home))),
+        steam: home.and_then(|home| {
+            crate::games::first_steam(crate::games::steam_candidates_under(&home))
+        }),
         epic_manifests: None,
     }
 }
@@ -420,10 +539,17 @@ mod tests {
             ("PMU tdie3".to_owned(), 900.0), // garbled
         ];
         let out = hottest(readings);
-        let find = |quantity, label: Option<&str>| out.iter().find(|o| o.quantity == quantity && o.label.as_deref() == label).map(|o| o.value);
+        let find = |quantity, label: Option<&str>| {
+            out.iter()
+                .find(|o| o.quantity == quantity && o.label.as_deref() == label)
+                .map(|o| o.value)
+        };
         assert_eq!(find(Quantity::CpuTemp, None), Some(61.5));
         assert_eq!(find(Quantity::GpuTemp, Some("gpu0")), Some(48.0));
-        assert_eq!(find(Quantity::SensorTemp, Some("NAND CH0 temp")), Some(33.0));
+        assert_eq!(
+            find(Quantity::SensorTemp, Some("NAND CH0 temp")),
+            Some(33.0)
+        );
         assert_eq!(out.len(), 3);
     }
 
@@ -432,22 +558,34 @@ mod tests {
         let pmset = "Now drawing from 'Battery Power'\n -InternalBattery-0 (id=4653155)\t97%; discharging; 5:12 remaining present: true\n";
         assert_eq!(parse_pmset(pmset), Some(97.0));
         assert_eq!(parse_pmset("Now drawing from 'AC Power'\n"), None);
-        assert_eq!(parse_lsappinfo_front("ASN:0x0-0x1c01c:\n").as_deref(), Some("ASN:0x0-0x1c01c:"));
+        assert_eq!(
+            parse_lsappinfo_front("ASN:0x0-0x1c01c:\n").as_deref(),
+            Some("ASN:0x0-0x1c01c:")
+        );
         assert_eq!(parse_lsappinfo_front("; rm -rf /"), None);
         assert_eq!(parse_lsappinfo_pid("\"pid\"=1234\n"), Some(1234));
         let hardware = r#"{"SPHardwareDataType":[{"machine_model":"Mac15,7","boot_rom_version":"11881.1.1","serial_number":"C02SERIAL99","provisioning_UDID":"UDID-SECRET"}]}"#;
         let (model, rom) = parse_hardware(hardware).expect("hardware");
-        assert_eq!((model.as_str(), rom.as_deref()), ("Mac15,7", Some("11881.1.1")));
+        assert_eq!(
+            (model.as_str(), rom.as_deref()),
+            ("Mac15,7", Some("11881.1.1"))
+        );
         let displays = r#"{"SPDisplaysDataType":[{"sppci_model":"Apple M3 Pro","spdisplays_ndrvs":[{"_name":"Built-in Retina Display","_spdisplays_resolution":"1512 x 982 @ 120.00Hz"}]}]}"#;
         let (gpus, screens) = parse_displays(displays);
         assert_eq!(gpus[0].name, "Apple M3 Pro");
-        assert_eq!((screens[0].width, screens[0].height, screens[0].refresh_hz), (1512, 982, Some(120.0)));
-        let disks = parse_storage(r#"{"SPNVMeDataType":[{"_items":[{"device_model":"APPLE SSD AP0512Z","size_in_bytes":500277790720,"device_serial":"SSD-SERIAL-3"}]}]}"#);
+        assert_eq!(
+            (screens[0].width, screens[0].height, screens[0].refresh_hz),
+            (1512, 982, Some(120.0))
+        );
+        let disks = parse_storage(
+            r#"{"SPNVMeDataType":[{"_items":[{"device_model":"APPLE SSD AP0512Z","size_in_bytes":500277790720,"device_serial":"SSD-SERIAL-3"}]}]}"#,
+        );
         assert_eq!(disks[0].size_bytes, Some(500_277_790_720));
         assert!(!format!("{disks:?}{gpus:?}{screens:?}{model}").contains("SERIAL"));
     }
 
     #[test]
+    #[cfg_attr(miri, ignore)]
     fn crash_reports_become_events_by_file_name_without_the_host_name() {
         let dir = tempfile::tempdir().expect("temp dir");
         for file in [
@@ -461,17 +599,34 @@ mod tests {
         }
         let since = OffsetDateTime::now_utc() - time::Duration::days(1);
         let read = events_from(&[dir.path().to_owned()], since, 10);
-        let mut classes: Vec<_> = read.events.iter().map(|e| (e.id.clone(), e.class)).collect();
+        let mut classes: Vec<_> = read
+            .events
+            .iter()
+            .map(|e| (e.id.clone(), e.class))
+            .collect();
         classes.sort_by(|a, b| a.0.cmp(&b.0));
         assert_eq!(
             classes,
             [
-                ("macos/Editor/2026-12-11-191000".to_owned(), EventClass::AppHang),
-                ("macos/Kernel/2026-12-10-030000".to_owned(), EventClass::SystemCrash),
-                ("macos/Safari/2026-12-11-190504".to_owned(), EventClass::AppCrash),
+                (
+                    "macos/Editor/2026-12-11-191000".to_owned(),
+                    EventClass::AppHang
+                ),
+                (
+                    "macos/Kernel/2026-12-10-030000".to_owned(),
+                    EventClass::SystemCrash
+                ),
+                (
+                    "macos/Safari/2026-12-11-190504".to_owned(),
+                    EventClass::AppCrash
+                ),
             ]
         );
         assert!(!format!("{read:?}").contains("alice"));
-        assert!(events_from(&[dir.path().join("missing")], since, 10).events.is_empty());
+        assert!(
+            events_from(&[dir.path().join("missing")], since, 10)
+                .events
+                .is_empty()
+        );
     }
 }

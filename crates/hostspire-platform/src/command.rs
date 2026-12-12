@@ -33,7 +33,11 @@ fn drain<R: Read + Send + 'static>(stream: Option<R>) -> thread::JoinHandle<Stri
 
 /// Runs `program` with `arguments` and waits at most `timeout`. The program is never run
 /// through a shell, so the arguments cannot be interpreted as commands.
-pub(crate) fn run(program: &Path, arguments: &[&str], timeout: Duration) -> Result<Captured, String> {
+pub(crate) fn run(
+    program: &Path,
+    arguments: &[&str],
+    timeout: Duration,
+) -> Result<Captured, String> {
     let mut child = Command::new(program)
         .args(arguments)
         .stdin(Stdio::null())
@@ -53,7 +57,12 @@ pub(crate) fn run(program: &Path, arguments: &[&str], timeout: Duration) -> Resu
                 let _ = child.wait();
                 return Err(format!("{} did not answer in time", file_name(program)));
             }
-            Err(error) => return Err(format!("{} could not be waited for: {error}", file_name(program))),
+            Err(error) => {
+                return Err(format!(
+                    "{} could not be waited for: {error}",
+                    file_name(program)
+                ));
+            }
         }
     };
     Ok(Captured {
@@ -64,7 +73,8 @@ pub(crate) fn run(program: &Path, arguments: &[&str], timeout: Duration) -> Resu
 }
 
 fn file_name(program: &Path) -> String {
-    program
-        .file_name()
-        .map_or_else(|| "the program".to_owned(), |name| name.to_string_lossy().into_owned())
+    program.file_name().map_or_else(
+        || "the program".to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    )
 }

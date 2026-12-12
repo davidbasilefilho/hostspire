@@ -157,8 +157,7 @@ fn speed(structure: &Structure<'_>, field: usize, extended: usize) -> Option<u32
     (1..=100_000).contains(&speed).then_some(speed)
 }
 
-/// Reads a structure table, the bytes after the 8-byte header on Windows or the file
-/// `/sys/firmware/dmi/tables/DMI` on Linux.
+/// Reads a structure table: the bytes after the 8-byte header of the Windows firmware table.
 pub(crate) fn parse_table(table: &[u8]) -> Smbios {
     let mut result = Smbios::default();
     for structure in structures(table) {
@@ -242,7 +241,12 @@ mod tests {
     }
 
     fn table() -> Vec<u8> {
-        let mut table = structure(TYPE_BIOS, 0x18, &[(0x04, &[1]), (0x05, &[2]), (0x08, &[3])], &["AMI", "1.20", "01/02/2025"]);
+        let mut table = structure(
+            TYPE_BIOS,
+            0x18,
+            &[(0x04, &[1]), (0x05, &[2]), (0x08, &[3])],
+            &["AMI", "1.20", "01/02/2025"],
+        );
         table.extend(structure(
             TYPE_BOARD,
             0x10,
@@ -250,11 +254,19 @@ mod tests {
             &["Example Corp", "EX-100 Board", "BOARD-SERIAL-9"],
         ));
         // 16 GB module with a serial number and a placeholder part number.
-        table.extend(memory(16384, 0, &["DIMM_A1", "MEMORY-SERIAL-7", "To Be Filled By O.E.M."]));
+        table.extend(memory(
+            16384,
+            0,
+            &["DIMM_A1", "MEMORY-SERIAL-7", "To Be Filled By O.E.M."],
+        ));
         // Empty slot.
         table.extend(memory(0, 0, &["DIMM_A2"]));
         // 64 GB module: the size field defers to the extended field.
-        table.extend(memory(0x7FFF, 65536, &["DIMM_B1", "SERIAL", "KF3200C16D4/64GX"]));
+        table.extend(memory(
+            0x7FFF,
+            65536,
+            &["DIMM_B1", "SERIAL", "KF3200C16D4/64GX"],
+        ));
         table.extend(structure(TYPE_END, 4, &[], &[]));
         table
     }
@@ -273,7 +285,10 @@ mod tests {
         assert_eq!(parsed.memory[0].rated_mts, Some(3200));
         assert_eq!(parsed.memory[0].configured_mts, Some(3000));
         assert_eq!(parsed.memory[1].size_bytes, Some(64 << 30));
-        assert_eq!(parsed.memory[1].part_number.as_deref(), Some("KF3200C16D4/64GX"));
+        assert_eq!(
+            parsed.memory[1].part_number.as_deref(),
+            Some("KF3200C16D4/64GX")
+        );
         let everything = format!("{parsed:?}");
         for serial in ["BOARD-SERIAL-9", "MEMORY-SERIAL-7", "SERIAL\""] {
             assert!(!everything.contains(serial), "{serial} leaked");
@@ -291,6 +306,7 @@ mod tests {
 
     proptest! {
         #[test]
+        #[cfg_attr(miri, ignore)]
         fn arbitrary_bytes_never_panic(bytes in proptest::collection::vec(any::<u8>(), 0..2048)) {
             let parsed = parse_table(&bytes);
             prop_assert!(parsed.memory.len() <= bytes.len() / 4);
@@ -298,6 +314,7 @@ mod tests {
         }
 
         #[test]
+        #[cfg_attr(miri, ignore)]
         fn a_damaged_valid_table_never_panics(position in 0usize..2000, value in any::<u8>()) {
             let mut table = table();
             let at = position % table.len();

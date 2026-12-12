@@ -3,52 +3,87 @@
 //!
 //! It registers a real per-user service under its own test name, so every test is ignored by
 //! default; CI runs them on a disposable machine of each system with `cargo test -- --ignored`.
-//! The tests share one registration name and therefore run as one test, and the registration is
-//! removed when the test ends, whatever its outcome.
+//! The steps share one registration name and therefore run as one test, and the registration is
+//! removed when the test ends, whatever its outcome. Never run it on a machine that is in use.
+//!
+//! The service runs a copy of a harmless system program (a sleeper) placed in a temporary folder,
+//! as the daemon runs its own copy from the data folder. Processes are found through the
+//! sampler of the crate, which opens no process for more than its image path, and killed by
+//! process id with the system's own tool.
 
-use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use hostspire_platform::{
-    InstallOutcome, Registration, RunState, ServiceError, ServiceSpec, install, start, status,
-    stop, uninstall,
+    InstallOutcome, Registration, RunState, Sampler, SamplerConfig, ServiceError, ServiceSpec,
+    install, replace_executable, restart_self, restore_executable, start, status, stop, uninstall,
 };
-use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 const NAME: &str = "hostspire-conformance-test";
-/// A number of seconds that only this suite's sleeping program uses, to find its process.
-const MARKER: &str = "86311";
+/// A number of seconds that only this suite's sleeping program uses.
+const SECONDS: &str = "86311";
+/// The file name of the service's own copy, which is also the name of its process.
+const PROGRAM: &str = if cfg!(windows) {
+    "hostspire-conformance-program.exe"
+} else {
+    "hostspire-conformance-program"
+};
+/// Modification times that tell the two versions of the program apart, because a rename keeps
+/// them: the old program and the update.
+const OLD_VERSION: u64 = 1_000_000_000;
+const NEW_VERSION: u64 = 1_100_000_000;
 /// A restart after a failure takes 30 s, or a minute where the system cannot be faster.
 const RECOVERY: Duration = Duration::from_secs(150);
 const PATIENCE: Duration = Duration::from_secs(60);
 
-fn spec(extra: &[&str]) -> ServiceSpec {
-    let (program, mut arguments): (PathBuf, Vec<String>) = if cfg!(windows) {
-        let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned());
-        (
-            PathBuf::from(root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),
-            [
-                "-NoProfile",
-                "-WindowStyle",
-                "Hidden",
-                "-Command",
-                "Start-Sleep",
-                "-Seconds",
-                MARKER,
-            ]
+/// The registration of the sleeper. The variant differs in its arguments, so that it counts as
+/// another registration but runs just the same.
+fn service_spec(program: &Path, variant: bool) -> ServiceSpec {
+    let mut arguments: Vec<String> = if cfg!(windows) {
+        ["/c", "ping", "-n", SECONDS, "127.0.0.1"]
             .map(str::to_owned)
-            .to_vec(),
-        )
+            .to_vec()
+    } else if variant {
+        vec![format!("{SECONDS}.5")]
     } else {
-        (PathBuf::from("/bin/sleep"), vec![MARKER.to_owned()])
+        vec![SECONDS.to_owned()]
     };
-    arguments.extend(extra.iter().map(|argument| (*argument).to_owned()));
+    if cfg!(windows) && variant {
+        arguments.push("-4".to_owned());
+    }
     ServiceSpec {
         name: NAME.to_owned(),
-        program,
+        program: program.to_path_buf(),
         arguments,
         description: "Hostspire conformance test".to_owned(),
     }
+}
+
+/// Copies the system's sleeper into `folder` under the name of the service's own copy.
+fn place_program(folder: &Path) -> io::Result<PathBuf> {
+    let source = if cfg!(windows) {
+        let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned());
+        PathBuf::from(root).join("System32").join("cmd.exe")
+    } else {
+        PathBuf::from("/bin/sleep")
+    };
+    let program = folder.join(PROGRAM);
+    std::fs::copy(source, &program)?;
+    Ok(program)
+}
+
+fn stamp(path: &Path, seconds: u64) -> io::Result<()> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(path)?
+        .set_modified(UNIX_EPOCH + Duration::from_secs(seconds))
+}
+
+fn stamped(path: &Path) -> Option<u64> {
+    let modified = std::fs::metadata(path).ok()?.modified().ok()?;
+    Some(modified.duration_since(UNIX_EPOCH).ok()?.as_secs())
 }
 
 /// Removes the registration when the suite ends, whatever the outcome.
@@ -68,46 +103,48 @@ fn wait_until(what: &str, timeout: Duration, mut condition: impl FnMut() -> bool
     }
 }
 
-fn processes() -> System {
-    let mut system = System::new().expect("the process list is readable");
-    system.refresh_processes_specifics(
-        ProcessesToUpdate::All,
-        true,
-        ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
-    );
-    system
-}
-
-/// Process ids of the suite's sleeping program.
-fn sleepers() -> Vec<u32> {
-    processes()
-        .processes()
-        .values()
-        .filter(|process| {
-            process
-                .cmd()
-                .iter()
-                .any(|part| part.to_string_lossy() == MARKER)
-        })
-        .map(|process| process.pid().as_u32())
+/// Process ids of the suite's program.
+fn sleepers(sampler: &mut Sampler) -> Vec<u32> {
+    sampler
+        .tick()
+        .processes
+        .iter()
+        .filter(|process| process.name.eq_ignore_ascii_case(PROGRAM))
+        .map(|process| process.pid)
         .collect()
 }
 
-fn run_state(spec: &ServiceSpec) -> RunState {
-    status(spec).expect("status").run
+/// Ends a process of this suite, and what it started, by id.
+fn kill(pid: u32) {
+    let id = pid.to_string();
+    let _ = if cfg!(windows) {
+        Command::new("taskkill")
+            .args(["/F", "/T", "/PID", &id])
+            .output()
+    } else {
+        Command::new("kill").args(["-9", &id]).output()
+    };
 }
 
-/// Install, start, status, kill and recover, stop cleanly, install again, uninstall.
+fn run_state(spec: &ServiceSpec) -> RunState {
+    status(spec).map_or(RunState::Stopped, |status| status.run)
+}
+
+/// Install, start, status, kill and recover, update and restore while running, stop cleanly,
+/// install again, uninstall.
 #[test]
 #[ignore = "registers a real per-user service; CI runs it on disposable machines"]
 fn the_real_mechanism_follows_the_registration_contract() {
-    let spec = spec(&[]);
+    let folder = tempfile::tempdir().expect("a temporary folder");
+    let program = place_program(folder.path()).expect("the service's own copy");
+    stamp(&program, OLD_VERSION).expect("a version stamp");
+    let spec = service_spec(&program, false);
     let _cleanup = Cleanup;
+    let mut sampler = Sampler::new(SamplerConfig::default());
     uninstall(NAME).expect("a clean start");
-    assert_eq!(
-        status(&spec).expect("status").registration,
-        Registration::NotInstalled
-    );
+    let absent = status(&spec).expect("status");
+    assert_eq!(absent.registration, Registration::NotInstalled);
+    assert!(!absent.program_exists);
 
     // Install registers without starting, and installing twice changes nothing.
     assert_eq!(install(&spec).expect("install"), InstallOutcome::Created);
@@ -117,10 +154,13 @@ fn the_real_mechanism_follows_the_registration_contract() {
     );
     let first = status(&spec).expect("status");
     assert_eq!(
-        (first.registration, first.run),
-        (Registration::Current, RunState::Stopped)
+        (first.registration, first.run, first.program_exists),
+        (Registration::Current, RunState::Stopped, true)
     );
-    assert!(sleepers().is_empty(), "install must not start the program");
+    assert!(
+        sleepers(&mut sampler).is_empty(),
+        "install must not start the program"
+    );
 
     // Start and observe.
     start(NAME).expect("start");
@@ -130,7 +170,7 @@ fn the_real_mechanism_follows_the_registration_contract() {
 
     // A changed registration is updated, is reported stale against the old one, and the
     // program keeps running.
-    let changed = self::spec(&["0"]);
+    let changed = service_spec(&program, true);
     assert_eq!(install(&changed).expect("update"), InstallOutcome::Updated);
     assert!(matches!(
         status(&spec).expect("status").registration,
@@ -142,20 +182,84 @@ fn the_real_mechanism_follows_the_registration_contract() {
     });
 
     // Kill it: the system restarts it after a failure.
-    let killed = sleepers();
+    let killed = sleepers(&mut sampler);
     assert!(
         !killed.is_empty(),
-        "the running program is not found by its marker"
+        "the running program is not found by its name"
     );
-    let system = processes();
     for pid in &killed {
-        if let Some(process) = system.process(Pid::from_u32(*pid)) {
-            process.kill();
-        }
+        kill(*pid);
     }
     wait_until("the program to be restarted", RECOVERY, || {
-        let now = sleepers();
+        let now = sleepers(&mut sampler);
         !now.is_empty() && now.iter().all(|pid| !killed.contains(pid))
+    });
+
+    // Update: put a new executable at the path of the one that runs, keep the previous one, and
+    // restart from the contract. Both files keep the stamp of their version through the renames.
+    let new = folder.path().join("update-new");
+    let kept = folder.path().join("update-kept");
+    std::fs::copy(&program, &new).expect("a new version");
+    stamp(&new, NEW_VERSION).expect("a version stamp");
+    replace_executable(&program, &new, &kept).expect("replace the running executable");
+    assert_eq!(
+        stamped(&program),
+        Some(NEW_VERSION),
+        "the update took the name"
+    );
+    assert_eq!(
+        stamped(&kept),
+        Some(OLD_VERSION),
+        "the previous one is kept"
+    );
+    assert!(!new.exists(), "the update file was renamed, not copied");
+    assert_eq!(
+        run_state(&spec),
+        RunState::Running,
+        "the old copy keeps running"
+    );
+
+    // The status reports a registered program that is missing, and only then.
+    let aside = folder.path().join("update-aside");
+    std::fs::rename(&program, &aside).expect("the program goes missing");
+    let missing = status(&spec).expect("status");
+    assert_eq!(missing.registration, Registration::Current);
+    assert!(
+        !missing.program_exists,
+        "a missing program must be reported"
+    );
+    std::fs::rename(&aside, &program).expect("the program comes back");
+    assert!(status(&spec).expect("status").program_exists);
+
+    // The restart is one request of the system: a new process runs the new copy under the same
+    // registration, and a deliberate restart is not a failure.
+    let before = sleepers(&mut sampler);
+    restart_self(NAME).expect("restart from inside the contract");
+    wait_until("a new process after the restart", RECOVERY, || {
+        let now = sleepers(&mut sampler);
+        !now.is_empty() && now.iter().all(|pid| !before.contains(pid))
+    });
+    let restarted = status(&spec).expect("status");
+    assert_eq!(restarted.registration, Registration::Current);
+    assert_ne!(restarted.run, RunState::Failed);
+
+    // Go back to the previous copy, which swaps the files, and restart on it.
+    restore_executable(&program, &kept).expect("restore the previous executable");
+    assert_eq!(
+        stamped(&program),
+        Some(OLD_VERSION),
+        "the previous one is back"
+    );
+    assert_eq!(
+        stamped(&kept),
+        Some(NEW_VERSION),
+        "the replaced one is kept"
+    );
+    let before = sleepers(&mut sampler);
+    restart_self(NAME).expect("restart on the restored copy");
+    wait_until("a new process after the restore", RECOVERY, || {
+        let now = sleepers(&mut sampler);
+        !now.is_empty() && now.iter().all(|pid| !before.contains(pid))
     });
 
     // Stop cleanly and stay stopped.
@@ -169,7 +273,7 @@ fn the_real_mechanism_follows_the_registration_contract() {
         RunState::Running,
         "a stopped service must stay stopped"
     );
-    assert!(sleepers().is_empty());
+    assert!(sleepers(&mut sampler).is_empty());
 
     // Uninstall removes the registration; operations on it then say it is missing.
     uninstall(NAME).expect("uninstall");
@@ -178,4 +282,8 @@ fn the_real_mechanism_follows_the_registration_contract() {
         Registration::NotInstalled
     );
     assert!(matches!(start(NAME), Err(ServiceError::NotInstalled)));
+    assert!(matches!(
+        restart_self(NAME),
+        Err(ServiceError::NotInstalled)
+    ));
 }

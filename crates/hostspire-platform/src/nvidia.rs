@@ -96,7 +96,10 @@ impl Source for NvidiaSource {
                 ),
                 (
                     Quantity::GpuPower,
-                    device.power_usage().ok().map(|milliwatts| f64::from(milliwatts) / 1000.0),
+                    device
+                        .power_usage()
+                        .ok()
+                        .map(|milliwatts| f64::from(milliwatts) / 1000.0),
                 ),
                 (
                     Quantity::GpuClock,
@@ -106,10 +109,15 @@ impl Source for NvidiaSource {
                     Quantity::GpuMemClock,
                     device.clock_info(Clock::Memory).ok().map(f64::from),
                 ),
-                (Quantity::GpuFan, device.fan_speed_rpm(0).ok().map(f64::from)),
+                (
+                    Quantity::GpuFan,
+                    device.fan_speed_rpm(0).ok().map(f64::from),
+                ),
             ];
             for (quantity, value) in readings {
-                out.extend(value.and_then(|value| Observation::new(quantity, label.clone(), value)));
+                out.extend(
+                    value.and_then(|value| Observation::new(quantity, label.clone(), value)),
+                );
             }
         }
         SourceStatus::working(NAME, PROVIDES)

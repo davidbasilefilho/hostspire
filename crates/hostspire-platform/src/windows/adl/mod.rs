@@ -115,7 +115,8 @@ fn within(value: Option<i32>, min: i32, max: i32) -> Option<f64> {
 /// Turns the raw sensor table into readings. Values outside what hardware can report are
 /// dropped rather than clamped, so a garbled answer produces no reading.
 pub(crate) fn interpret(sensors: &[[i32; 2]]) -> PmReadings {
-    let power = supported(sensors, SENSOR_ASIC_POWER).or_else(|| supported(sensors, SENSOR_BOARD_POWER));
+    let power =
+        supported(sensors, SENSOR_ASIC_POWER).or_else(|| supported(sensors, SENSOR_BOARD_POWER));
     PmReadings {
         temperature: within(supported(sensors, SENSOR_TEMPERATURE_EDGE), 0, 150),
         hotspot: within(supported(sensors, SENSOR_TEMPERATURE_HOTSPOT), 0, 150),
@@ -169,7 +170,8 @@ impl Source for AmdSource {
                         (Quantity::GpuFan, readings.fan),
                     ] {
                         out.extend(
-                            value.and_then(|value| Observation::new(quantity, label.clone(), value)),
+                            value
+                                .and_then(|value| Observation::new(quantity, label.clone(), value)),
                         );
                     }
                 }
@@ -225,12 +227,14 @@ mod tests {
 
     proptest! {
         #[test]
+        #[cfg_attr(miri, ignore)]
         fn a_damaged_table_never_panics(bytes in proptest::collection::vec(any::<u8>(), 0..6000)) {
             let adapters = parse_adapters(&bytes);
             prop_assert!(adapters.len() <= bytes.len() / ADAPTER_INFO_SIZE);
         }
 
         #[test]
+        #[cfg_attr(miri, ignore)]
         fn garbled_sensors_never_yield_an_impossible_reading(raw in proptest::collection::vec(any::<[i32; 2]>(), 0..300)) {
             let r = interpret(&raw);
             for (value, max) in [(r.temperature, 150.0), (r.hotspot, 150.0), (r.memory_temperature, 150.0), (r.power, 2000.0), (r.clock, 10_000.0), (r.memory_clock, 20_000.0), (r.fan, 30_000.0)] {

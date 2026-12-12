@@ -32,7 +32,6 @@ winreg = "0.56"
 wmi = { version = "0.18", default-features = false }
 
 [dev-dependencies]
-sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 serde_json.workspace = true
 proptest = "1"
 tempfile = "3"

@@ -33,7 +33,9 @@ impl Query {
         // SAFETY: a null data source means the local machine and `handle` is a valid location.
         let status = unsafe { PdhOpenQueryW(std::ptr::null(), 0, &raw mut handle) };
         if status != 0 || handle.is_null() {
-            return Err(format!("the performance counter query failed ({status:#x})"));
+            return Err(format!(
+                "the performance counter query failed ({status:#x})"
+            ));
         }
         // From here on dropping `query` closes the handle, including on an early return.
         let mut query = Query {
@@ -46,7 +48,12 @@ impl Query {
             // SAFETY: `wide` is NUL-terminated and outlives the call, the query is open and
             // `counter` is a valid location.
             let status = unsafe {
-                PdhAddEnglishCounterW(query.query as *mut c_void, wide.as_ptr(), 0, &raw mut counter)
+                PdhAddEnglishCounterW(
+                    query.query as *mut c_void,
+                    wide.as_ptr(),
+                    0,
+                    &raw mut counter,
+                )
             };
             if status != 0 || counter.is_null() {
                 return Err(format!(
@@ -65,7 +72,9 @@ impl Query {
         if status == 0 {
             Ok(())
         } else {
-            Err(format!("the performance counters could not be read ({status:#x})"))
+            Err(format!(
+                "the performance counters could not be read ({status:#x})"
+            ))
         }
     }
 
@@ -76,7 +85,13 @@ impl Query {
         let mut count = 0u32;
         // SAFETY: a null buffer with a zero size asks only for the size that is needed.
         let status = unsafe {
-            PdhGetFormattedCounterArrayW(handle, PDH_FMT_DOUBLE, &raw mut size, &raw mut count, std::ptr::null_mut())
+            PdhGetFormattedCounterArrayW(
+                handle,
+                PDH_FMT_DOUBLE,
+                &raw mut size,
+                &raw mut count,
+                std::ptr::null_mut(),
+            )
         };
         if status != PDH_MORE_DATA {
             return Err(format!("the counter has no instances ({status:#x})"));

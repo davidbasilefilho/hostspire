@@ -13,7 +13,8 @@ use crate::inventory::{
 };
 
 const CURRENT_VERSION: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
-const DISPLAY_CLASS: &str = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}";
+const DISPLAY_CLASS: &str =
+    r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}";
 const UNINSTALL: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
 
 fn machine() -> RegKey {
@@ -182,11 +183,17 @@ fn displays(report: &mut InventoryReport) {
 
 fn security(report: &mut InventoryReport) {
     let secure_boot = machine()
-        .open_subkey_with_flags(r"SYSTEM\CurrentControlSet\Control\SecureBoot\State", KEY_READ)
+        .open_subkey_with_flags(
+            r"SYSTEM\CurrentControlSet\Control\SecureBoot\State",
+            KEY_READ,
+        )
         .and_then(|key| key.get_value::<u32, _>("UEFISecureBootEnabled"));
     match secure_boot {
         Ok(value) => report.inventory.security.secure_boot = Some(value != 0),
-        Err(_) => report.note("security", "Secure Boot state is not exposed by this firmware"),
+        Err(_) => report.note(
+            "security",
+            "Secure Boot state is not exposed by this firmware",
+        ),
     }
     let integrity = machine()
         .open_subkey_with_flags(
@@ -196,7 +203,10 @@ fn security(report: &mut InventoryReport) {
         .and_then(|key| key.get_value::<u32, _>("Enabled"));
     match integrity {
         Ok(value) => report.inventory.security.memory_integrity = Some(value != 0),
-        Err(_) => report.note("security", "memory integrity is not configured, so its state is not recorded"),
+        Err(_) => report.note(
+            "security",
+            "memory integrity is not configured, so its state is not recorded",
+        ),
     }
 }
 
