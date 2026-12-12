@@ -290,7 +290,7 @@ mod tests {
             parent: None,
             name: "app.exe".to_owned(),
             exe: Some(PathBuf::from(r"C:\Apps\Example App\app.exe")),
-            cwd: Some(PathBuf::from("/home/alice/project")),
+            cwd: Some(PathBuf::from("/home/alice/canary-folder")),
             started_at: None,
             cpu_percent: Some(1.0),
             memory_bytes: 1000,
@@ -386,7 +386,7 @@ mod tests {
         // Nothing the collector returns names the person, the folders or the product folders of
         // the machine, whichever value it is in.
         let everything = format!("{last:?} {opened:?} {:?}", collector.open_sessions());
-        for canary in ["alice", "/home", "Apps", "Example App", "project"] {
+        for canary in ["alice", "/home", "Apps", "Example App", "canary-folder"] {
             assert!(!everything.contains(canary), "{canary} leaked");
         }
     }
