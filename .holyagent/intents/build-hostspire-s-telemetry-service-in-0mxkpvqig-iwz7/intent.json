@@ -40,7 +40,8 @@
       "Owner: the test on the owner's machine (reading the GPU and installing the service from a CI binary) may also run while a game is open; this replaces the earlier limit to when no game is running",
       "Blocker before any run on a real machine: on Windows no other process is opened with memory access, and its working directory stays unknown (docs/design.md, Principles)",
       "Owner: data must be easy to read and check. Synced files are plain JSON; hostspire export writes everything stored as JSON or CSV, and sync preview shows what would be published (docs/design.md, Synchronisation and CLI)",
-      "Owner: one branch per machine in the data repository, with no merges; other machines are fetched only on request and stay compressed as Git objects; JSON is produced at the cheapest moment (docs/design.md, Synchronisation). This replaces the shared branch with one directory per machine"
+      "Owner: one branch per machine in the data repository, with no merges; other machines are fetched only on request and stay compressed as Git objects; JSON is produced at the cheapest moment (docs/design.md, Synchronisation). This replaces the shared branch with one directory per machine",
+      "Done: every check of pull request 1 passed on the three systems at 7c1b12b (store, sync, collect and platform, service suite included), and the rulesets for main, dev and release tags are active. Not applied: the list of allowed actions and immutable releases. Next: the daemon (running), the command line (ready), independent reviews, documentation, then the test on the owner's machine"
     ]
   },
   "createdAt": "2026-12-12T17:57:01.816Z"
