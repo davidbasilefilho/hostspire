@@ -1,0 +1,50 @@
+{
+  "id": "assignment-0mxkx5dog-q4o7",
+  "intentId": "intent-0mxkpvqig-iwz7",
+  "intentRevision": 2,
+  "roleTask": "Reviewer.code",
+  "slug": "review-hostspire-s-platform-access-and",
+  "objective": "Review hostspire's platform access and activity tracking for correctness against docs/design.md",
+  "state": "Running",
+  "scope": [
+    "crates/hostspire-platform, apps/hostspire/src/collect and their tests"
+  ],
+  "constraints": [
+    "Range under review: origin/dev..b117045, all of it new code. Read files at that commit (git show b117045:<path>); ignore uncommitted files in apps/hostspire/src, which another writer is still writing",
+    "Nothing of the project is compiled, linted or tested on this machine, and nothing that starts mise, npx or node runs here. CI passed at 7c1b12b on Windows, Linux and macOS: clippy, tests, the service suite, Miri and AddressSanitizer",
+    "No absolute path, user name, email, or real hardware of the owner's machine in the report"
+  ],
+  "criteria": [
+    {
+      "text": "Each finding names file and line, the concrete input or state that triggers it, the wrong result and its severity, and is verified in the source; a suspicion that could not be verified is marked as such",
+      "blocking": true,
+      "dimension": "behavior"
+    },
+    {
+      "text": "Look for readings with a wrong unit, source or sign, an unavailable reading shown as zero, sessions that open, end or merge wrongly (grace periods, sleep, process id reuse, launchers, browsers, builds), stability events misread or lost, leaks over days of running, cost per tick, and service states reported wrongly on any system",
+      "blocking": true,
+      "dimension": "behavior"
+    },
+    {
+      "text": "Name tests that prove nothing or repeat another, and important behavior that no test would catch",
+      "blocking": false,
+      "dimension": "tests"
+    }
+  ],
+  "evidence": [
+    "Findings ordered by severity, the areas read completely, and the areas not covered"
+  ],
+  "ownershipPaths": [],
+  "dependencies": [],
+  "independentFrom": [
+    "assignment-0mxkpvrax-6gld",
+    "assignment-0mxkpvs55-xos9",
+    "assignment-0mxkpvszb-eerc"
+  ],
+  "specialist": {
+    "model": "sonnet",
+    "effort": "xhigh",
+    "startedAt": "2026-12-12T21:20:29.056Z"
+  },
+  "createdAt": "2026-12-12T21:20:29.056Z"
+}
