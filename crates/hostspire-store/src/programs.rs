@@ -59,11 +59,16 @@ impl SessionDetail {
 }
 
 /// A session with its detail.
-#[derive(Debug, Clone, PartialEq)]
+///
+/// In JSON the fields of both sit side by side in one object, as the hour file has them in its
+/// `sessions` and `session_details`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SessionRecord {
     /// The session as the model describes it.
+    #[serde(flatten)]
     pub session: Session,
     /// The rest of what is known about it.
+    #[serde(flatten)]
     pub detail: SessionDetail,
 }
 

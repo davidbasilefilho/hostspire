@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::ops::ControlFlow;
 
 use rusqlite::Connection;
+use serde::Serialize;
 
 use super::blocks::{Aggregate, decode_aggregates, decode_points, decode_tick};
 use super::instant::{DAY_MS, HOUR_MS, MINUTE_MS, floor, from_ms};
@@ -36,7 +37,12 @@ pub struct ReadFilter {
 }
 
 /// One thing the store holds, as [`Store::read`] hands it out.
-#[derive(Debug, Clone, PartialEq)]
+///
+/// In JSON an item has the names, real units and ISO 8601 times of the files of the data repository,
+/// with the kind of item in `item`: `reading`, `minute`, `session` (the session and its detail side by
+/// side, with its series), `event` or `inventory`. A label that is absent is left out.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "item", rename_all = "snake_case")]
 pub enum Stored {
     /// A raw reading, rounded to the resolution of its metric. Raw readings are kept for the raw
     /// retention only.
@@ -44,8 +50,10 @@ pub enum Stored {
         /// What is measured.
         metric: Metric,
         /// Which instance of the metric, such as a core or a sensor.
+        #[serde(skip_serializing_if = "Option::is_none")]
         label: Option<String>,
         /// When it was read.
+        #[serde(with = "time::serde::rfc3339")]
         at: OffsetDateTime,
         /// The reading, in the unit of the metric.
         value: f64,
@@ -55,8 +63,10 @@ pub enum Stored {
         /// What is measured.
         metric: Metric,
         /// Which instance of the metric, such as a core or a sensor.
+        #[serde(skip_serializing_if = "Option::is_none")]
         label: Option<String>,
         /// Start of the minute.
+        #[serde(with = "time::serde::rfc3339")]
         minute: OffsetDateTime,
         /// Count, sum, minimum and maximum of the readings of the minute, in the unit of the metric.
         stats: Stats,
@@ -68,6 +78,7 @@ pub enum Stored {
     /// An inventory recorded in the period.
     Inventory {
         /// When it was recorded.
+        #[serde(with = "time::serde::rfc3339")]
         at: OffsetDateTime,
         /// What the machine was.
         inventory: Box<Inventory>,

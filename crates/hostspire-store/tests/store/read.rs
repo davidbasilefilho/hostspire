@@ -327,3 +327,71 @@ fn the_walk_stops_when_the_caller_has_had_enough() {
         "the readings come first, and nothing after the fifth"
     );
 }
+
+/// Catches an item whose JSON differs from the synced files: a tag that overwrites a field (events
+/// have a `kind` of their own), steps instead of real units, a time that is not ISO 8601, a label
+/// written when there is none, or a session that comes without its detail or its series.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn the_items_are_written_in_the_names_and_units_of_the_synced_files() {
+    let dir = TempDir::new("read-json");
+    let mut store = open(&dir);
+    store
+        .record_samples(&[sample(
+            at(1, 0, 0),
+            vec![reading(Metric::CpuUtil, None, 10.0)],
+        )])
+        .unwrap();
+    store.record_session(&session(1, "game:1")).unwrap();
+    store
+        .record_events(&[event("tied", Some(Uuid::from_u128(1)))], None)
+        .unwrap();
+    store
+        .record_inventory(at(1, 0, 5), &Inventory::default())
+        .unwrap();
+
+    let items: Vec<serde_json::Value> = walk(&store, &ReadFilter::default())
+        .iter()
+        .map(|item| serde_json::to_value(item).unwrap())
+        .collect();
+    assert_eq!(items.len(), 5);
+
+    assert_eq!(
+        items[0],
+        serde_json::json!({
+            "item": "reading", "metric": "cpu.util", "at": "2026-03-02T01:00:00Z", "value": 10.0
+        })
+    );
+    assert_eq!(items[1]["item"], "minute");
+    assert_eq!(items[1]["minute"], "2026-03-02T01:00:00Z");
+    assert_eq!(
+        items[1]["stats"],
+        serde_json::to_value(Stats::of(10.0)).unwrap()
+    );
+
+    let session = &items[2];
+    assert_eq!(session["item"], "session");
+    assert_eq!(session["id"], "00000000-0000-0000-0000-000000000001");
+    assert_eq!(session["program"], "game:1");
+    assert_eq!(session["series"]["start"], "2026-03-02T01:00:00Z");
+    assert_eq!(
+        session["series"]["tracks"][1],
+        serde_json::json!({"metric": "gpu.util", "values": [3.0, null]})
+    );
+
+    let event = &items[3];
+    assert_eq!(event["item"], "event");
+    assert_eq!(
+        event["kind"],
+        serde_json::to_value(EventKind::AppCrash).unwrap()
+    );
+
+    assert_eq!(
+        items[4],
+        serde_json::json!({
+            "item": "inventory",
+            "at": "2026-03-02T01:00:05Z",
+            "inventory": serde_json::to_value(Inventory::default()).unwrap()
+        })
+    );
+}
