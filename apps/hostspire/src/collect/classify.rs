@@ -8,7 +8,7 @@
 //! activity of its own. A compiler, package manager or build driver roots a build, and
 //! everything under it, whatever the executable, belongs to the build.
 //!
-//! Hosts, build tools and system components are named in [`crate::collect::known`]; structure decides
+//! Hosts, build tools and system components are named in the `known` module; structure decides
 //! everything else.
 
 use std::collections::{BTreeMap, HashMap};

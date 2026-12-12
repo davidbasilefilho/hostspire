@@ -86,6 +86,16 @@ fn add(total: Option<f64>, value: Option<f64>) -> Option<f64> {
     }
 }
 
+/// Adds the `limit` biggest of `ranked` that use anything and are not chosen yet.
+fn choose<'a>(chosen: &mut Vec<&'a String>, limit: usize, mut ranked: Vec<(&'a String, f64)>) {
+    ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+    for (name, value) in ranked.into_iter().take(limit) {
+        if value > 0.0 && !chosen.contains(&name) {
+            chosen.push(name);
+        }
+    }
+}
+
 /// The executables that use the most CPU, memory or GPU, each with the sum over its processes.
 ///
 /// The `limit` biggest users of each of the three are kept, so at most three times `limit`
@@ -120,27 +130,25 @@ pub fn top_usage(
         .collect();
 
     let mut chosen: Vec<&String> = Vec::new();
-    let mut take = |mut ranked: Vec<(&String, f64)>| {
-        ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(b.0)));
-        for (name, value) in ranked.into_iter().take(limit) {
-            if value > 0.0 && !chosen.contains(&name) {
-                chosen.push(name);
-            }
-        }
-    };
-    take(
+    choose(
+        &mut chosen,
+        limit,
         measured
             .iter()
             .map(|(name, total)| (*name, total.cpu.unwrap_or(0.0)))
             .collect(),
     );
-    take(
+    choose(
+        &mut chosen,
+        limit,
         measured
             .iter()
             .map(|(name, total)| (*name, total.memory as f64))
             .collect(),
     );
-    take(
+    choose(
+        &mut chosen,
+        limit,
         measured
             .iter()
             .map(|(name, total)| (*name, total.gpu.unwrap_or(0.0)))
