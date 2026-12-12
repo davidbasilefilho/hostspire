@@ -32,7 +32,8 @@ pub(crate) fn quote(argument: &str) -> String {
     quoted
 }
 
-/// The unit file.
+/// The unit file. The exit codes that end the restarts are those of the service for a wrong command
+/// line, an invalid configuration, another running instance and unusable storage.
 pub(crate) fn render_unit(spec: &ServiceSpec) -> String {
     let command = std::iter::once(spec.program.to_string_lossy().into_owned())
         .chain(spec.arguments.iter().cloned())
@@ -50,6 +51,7 @@ Type=simple\n\
 ExecStart={command}\n\
 Restart=on-failure\n\
 RestartSec=30\n\
+RestartPreventExitStatus=2 3 4 5\n\
 Nice=10\n\
 \n\
 [Install]\n\
