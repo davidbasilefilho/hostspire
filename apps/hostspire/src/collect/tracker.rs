@@ -562,7 +562,9 @@ impl Tracker {
         let mut program = item.program.clone();
         if let Some(exe) = &item.exe {
             let info = self.environment.describe(exe);
-            program.version = info.version.filter(|version| !version.trim().is_empty());
+            program.version = info
+                .version
+                .and_then(|version| self.redactor.version(&version));
             if item.name_from_product
                 && let Some(product) = info.product_name.filter(|name| !name.trim().is_empty())
             {
