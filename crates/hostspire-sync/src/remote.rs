@@ -72,9 +72,7 @@ pub(super) fn strip_prefix_ci<'a>(text: &'a str, prefix: &str) -> Option<&'a str
 }
 
 fn https(rest: &str) -> Result<(), SyncError> {
-    let end = rest
-        .find(|c: char| matches!(c, '/' | '?' | '#'))
-        .unwrap_or(rest.len());
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let (authority, tail) = rest.split_at(end);
     if authority.contains('@') {
         return refuse("credentials in the address");
@@ -93,9 +91,7 @@ fn https(rest: &str) -> Result<(), SyncError> {
 }
 
 fn ssh(rest: &str) -> Result<(), SyncError> {
-    let end = rest
-        .find(|c: char| matches!(c, '/' | '?' | '#'))
-        .unwrap_or(rest.len());
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let (authority, tail) = rest.split_at(end);
     if tail.contains('?') {
         return refuse("a query in the address");
@@ -152,8 +148,8 @@ fn user_name(user: &str) -> Result<(), SyncError> {
 }
 
 fn host_and_port(authority: &str) -> Result<(), SyncError> {
-    if authority.starts_with('[') {
-        let Some((inner, after)) = authority[1..].split_once(']') else {
+    if let Some(bracketed) = authority.strip_prefix('[') {
+        let Some((inner, after)) = bracketed.split_once(']') else {
             return refuse("the host of the address is not valid");
         };
         let plain = !inner.is_empty() && inner.chars().all(|c| c.is_ascii_hexdigit() || c == ':');

@@ -174,8 +174,20 @@ struct Plan {
 }
 
 /// Holds the lock of the folder while a command runs.
+///
+/// The lock belongs to the open file, and a child process that is forked on another thread at this
+/// moment holds a copy of the descriptor until it executes its program, which would keep the folder
+/// locked after its owner is gone. So the lock is released explicitly when it is dropped: unlocking
+/// frees it for every copy of the descriptor.
 pub(super) struct Lock {
-    _file: File,
+    file: File,
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        // Closing the file frees the lock as well; a failure here leaves nothing more to do.
+        let _ = self.file.unlock();
+    }
 }
 
 impl Lock {
@@ -187,7 +199,7 @@ impl Lock {
             .open(dir.join("lock"))
             .map_err(io("the synchronisation lock could not be opened"))?;
         match file.try_lock() {
-            Ok(()) => Ok(Lock { _file: file }),
+            Ok(()) => Ok(Lock { file }),
             Err(TryLockError::WouldBlock) => Err(SyncError::Busy),
             Err(TryLockError::Error(error)) => {
                 Err(io("the synchronisation lock could not be taken")(error))
@@ -585,5 +597,42 @@ impl Synchroniser {
             plan.published.inventories.push(file.at);
         }
         Ok(plan)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::{Command, Stdio};
+
+    use super::*;
+
+    /// Catches a lock that outlives its owner when a child process, forked meanwhile by another
+    /// thread of the daemon, still holds a copy of the descriptor: the next step of the folder would
+    /// find it busy.
+    #[cfg(unix)]
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn the_lock_is_free_again_even_when_a_child_holds_a_copy_of_its_descriptor() {
+        let dir = std::env::temp_dir().join(format!("hostspire-lock-{}", Uuid::new_v4().simple()));
+        fs::create_dir_all(&dir).unwrap();
+        let lock = Lock::acquire(&dir).unwrap();
+        assert!(matches!(Lock::acquire(&dir), Err(SyncError::Busy)));
+
+        // A child that keeps the descriptor open as its standard input, the way a fork does.
+        let copy = lock.file.try_clone().unwrap();
+        let mut child = Command::new("sh")
+            .args(["-c", "sleep 30"])
+            .stdin(Stdio::from(copy))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        drop(lock);
+        let again = Lock::acquire(&dir);
+
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        assert!(again.is_ok());
     }
 }

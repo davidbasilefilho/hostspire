@@ -133,6 +133,14 @@ impl World {
         World { dir, env }
     }
 
+    /// Adds to the global git configuration of the world, for what git runs from now on.
+    pub fn append_config(&self, text: &str) {
+        let path = self.dir.path().join("gitconfig");
+        let mut config = fs::read_to_string(&path).unwrap();
+        config.push_str(text);
+        fs::write(&path, config).unwrap();
+    }
+
     fn command(&self, repo: Option<&Path>) -> Command {
         let mut command = Command::new("git");
         if let Some(repo) = repo {

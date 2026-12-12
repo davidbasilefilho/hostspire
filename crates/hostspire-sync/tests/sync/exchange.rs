@@ -218,6 +218,7 @@ fn a_published_file_that_would_change_stops_the_publication_without_overwriting(
     let (mut first, known) = restored_backup(&world, &remote);
     let branch = format!("refs/heads/{}", first.branch());
 
+    let confirmed = first.source.acknowledged.len();
     let mut changed = hour_file(first.id, 1, 0);
     changed.document.minutes[0].series[0].stats.sum = 1.0;
     first.source.hours = vec![changed];
@@ -228,7 +229,11 @@ fn a_published_file_that_would_change_stops_the_publication_without_overwriting(
     }
     assert_eq!(world.git(&remote, &["rev-parse", branch.as_str()]), known);
     assert_eq!(first.source.hours.len(), 1, "nothing was confirmed");
-    assert!(first.source.acknowledged.is_empty());
+    assert_eq!(
+        first.source.acknowledged.len(),
+        confirmed,
+        "nothing more was confirmed"
+    );
 }
 
 #[test]

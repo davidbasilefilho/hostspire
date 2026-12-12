@@ -56,7 +56,8 @@ fn credentials_never_reach_errors_logs_or_stored_state() {
     }
 }
 
-/// A hook that leaves a trace when git runs it, in every folder git could look for hooks.
+/// Hooks that leave a trace of their name and repository when git runs them, and the configuration
+/// that makes git look for hooks there.
 fn tracing_hooks(dir: &Path, trace: &Path) -> String {
     fs::create_dir_all(dir).unwrap();
     for name in [
@@ -68,7 +69,10 @@ fn tracing_hooks(dir: &Path, trace: &Path) -> String {
         let hook = dir.join(name);
         fs::write(
             &hook,
-            format!("#!/bin/sh\necho ran >> \"{}\"\n", slash(trace)),
+            format!(
+                "#!/bin/sh\necho \"{name} in $GIT_DIR\" >> \"{}\"\n",
+                slash(trace)
+            ),
         )
         .unwrap();
         #[cfg(unix)]
@@ -87,10 +91,27 @@ fn hooks_stay_off_the_commits_are_neutral_and_addresses_stay_out_of_logs() {
     // data repository, and the address of the repository written to a log.
     let scratch = TempDir::new("hooks");
     let trace = scratch.path().join("hook-ran");
-    let hooks = tracing_hooks(&scratch.path().join("hooks"), &trace);
-    let world = World::new("hooks", &hooks);
+    let world = World::new("hooks", "");
     let remote = world.bare_remote("data");
+    let control = world.bare_remote("control");
     let url = world.url(&remote);
+
+    // From here on the person's git configuration makes every git look for hooks. The remote stands
+    // for a host, which does what it likes; only the calls of hostspire are on trial, so the remote
+    // gets a folder without hooks of its own. A control shows that the hooks would run.
+    world.append_config(&tracing_hooks(&scratch.path().join("hooks"), &trace));
+    let no_hooks = scratch.path().join("no-hooks");
+    fs::create_dir_all(&no_hooks).unwrap();
+    world.git(
+        &remote,
+        &["config", "core.hooksPath", slash(&no_hooks).as_str()],
+    );
+    world.git(&control, &["hook", "run", "pre-push"]);
+    assert!(
+        trace.exists(),
+        "the hooks of the fixture do not run, so the test would prove nothing"
+    );
+    fs::remove_file(&trace).unwrap();
     let capture = Capture::default();
 
     let mut machine = Machine::new(&world, &url, "hooks", &[(0, 0)]);
@@ -105,7 +126,8 @@ fn hooks_stay_off_the_commits_are_neutral_and_addresses_stay_out_of_logs() {
             .unwrap();
     });
 
-    assert!(!trace.exists(), "a hook of the person ran");
+    let ran = fs::read_to_string(&trace).unwrap_or_default();
+    assert!(ran.is_empty(), "a hook of the person ran: {ran}");
     for revision in [
         "refs/heads/main".to_owned(),
         format!("refs/heads/{}", machine.branch()),
