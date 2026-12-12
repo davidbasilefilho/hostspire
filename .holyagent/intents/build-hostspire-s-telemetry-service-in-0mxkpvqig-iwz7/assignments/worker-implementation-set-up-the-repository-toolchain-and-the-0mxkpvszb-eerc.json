@@ -1,0 +1,73 @@
+{
+  "id": "assignment-0mxkpvszb-eerc",
+  "intentId": "intent-0mxkpvqig-iwz7",
+  "intentRevision": 1,
+  "roleTask": "Worker.implementation",
+  "slug": "set-up-the-repository-toolchain-and-the",
+  "objective": "Set up the repository toolchain and the CI and release pipeline, and document every public item of crates/hostspire-model",
+  "state": "Running",
+  "scope": [
+    "Build output goes to a short folder outside the repository. Model the pipeline on holyagent's dev branch (read .github, AGENTS.md, hk.pkl, mise.toml), adapting its practices to Rust rather than copying Bun scripts. Only the rustdoc of crates/hostspire-model may change, never its types."
+  ],
+  "constraints": [
+    "Read docs/design.md first: it is the contract. The data types in crates/hostspire-model are shared with two other writers working in this tree at the same time; do not change their shape. If the contract blocks you, implement the rest and report the exact change you need.",
+    "Safe Rust only (the workspace forbids unsafe_code) and rustdoc on every public item, with # Errors and # Panics sections where they apply. Never add allow attributes for these lints.",
+    "Check current crate documentation with Context7 before using a crate, prefer few well-maintained dependencies, and declare them in your own crate's Cargo.toml, not in the root workspace table, so the parallel writers do not collide. Cargo.lock may change by itself; leave it.",
+    "Windows paths here exceed 260 characters, so builds fail in ./target: always set CARGO_TARGET_DIR to the short folder named in the scope. Other crates may be temporarily broken by their writers, so build and test with -p for your packages.",
+    "Do not commit, push, switch branches, publish, install services, change system settings or elevate. Do not read or print the Git identity."
+  ],
+  "criteria": [
+    {
+      "text": "cargo fmt --check, cargo clippy -p <package> --all-targets -- -D warnings and cargo doc -p <package> --no-deps pass for the owned packages",
+      "blocking": true,
+      "dimension": "style"
+    },
+    {
+      "text": "mise.toml pins rust to the 1.100 series (newest patch, exact version in mise.lock) with rustfmt and clippy, plus hk, and defines tasks for fmt, lint, test, doc, build and verify; hk runs only formatting and linting on commit and checks Conventional Commits messages; hk validate passes",
+      "blocking": true,
+      "dimension": "behavior"
+    },
+    {
+      "text": "CI on pull requests runs format and lint once and build, tests and docs on Windows, Linux and macOS, uploads test builds as artifacts, checks the branch model, the Conventional title, ZeroVer and a version higher than main, and checks dependency advisories and licenses. External actions are pinned to full commit SHAs with version comments, tokens have least privilege, and untrusted text reaches scripts only through the environment",
+      "blocking": true,
+      "dimension": "behavior"
+    },
+    {
+      "text": "Release workflows run only from protected main (0.Y.Z) and dev (0.Y.Z-dev.N, a valid increasing semver pre-release), build archives for Windows x64 and arm64, Linux x64 and arm64 and macOS x64 and arm64 with checksums and build provenance, create the tag and GitHub release idempotently, and publish the crates in dependency order through crates.io trusted publishing only when the repository variable CRATES_PUBLISH_ENABLED is true. cargo binstall metadata for apps/hostspire is supplied as an exact snippet in the report, since another writer owns that file",
+      "blocking": true,
+      "dimension": "behavior"
+    },
+    {
+      "text": "A reconcile workflow merges main back into dev after a release exactly as described in docs/design.md and opens an issue on a real conflict, never force-pushing; the needed repository rulesets and settings are written as JSON files under .github/rulesets with the exact gh commands in docs/development.md, not applied",
+      "blocking": true,
+      "dimension": "behavior"
+    },
+    {
+      "text": "xtask has tests for the version, pre-release and branch-model rules and a test that every workflow pins its actions by SHA; workflows pass actionlint",
+      "blocking": true,
+      "dimension": "tests"
+    }
+  ],
+  "evidence": [],
+  "ownershipPaths": [
+    "mise.toml",
+    "mise.lock",
+    "hk.pkl",
+    ".github",
+    "tools/xtask",
+    "crates/hostspire-model",
+    "AGENTS.md",
+    "docs/development.md",
+    "rust-toolchain.toml",
+    "deny.toml"
+  ],
+  "dependencies": [],
+  "independentFrom": [],
+  "specialist": {
+    "agentId": "a049659fc477a2fda",
+    "model": "sonnet",
+    "effort": "xhigh",
+    "startedAt": "2026-12-12T17:57:05.015Z"
+  },
+  "createdAt": "2026-12-12T17:57:05.015Z"
+}

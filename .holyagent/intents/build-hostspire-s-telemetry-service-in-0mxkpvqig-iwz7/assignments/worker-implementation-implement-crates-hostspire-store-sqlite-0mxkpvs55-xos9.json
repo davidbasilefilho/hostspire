@@ -1,0 +1,65 @@
+{
+  "id": "assignment-0mxkpvs55-xos9",
+  "intentId": "intent-0mxkpvqig-iwz7",
+  "intentRevision": 1,
+  "roleTask": "Worker.implementation",
+  "slug": "implement-crates-hostspire-store-sqlite",
+  "objective": "Implement crates/hostspire-store (SQLite storage, rollups, retention, queries) and crates/hostspire-sync (conflict-free Git synchronisation)",
+  "state": "Running",
+  "scope": [
+    "Build output goes to a short folder outside the repository. hostspire-sync exchanges hostspire-model documents with the store through its own small trait, so the two crates do not depend on each other."
+  ],
+  "constraints": [
+    "Read docs/design.md first: it is the contract. The data types in crates/hostspire-model are shared with two other writers working in this tree at the same time; do not change their shape. If the contract blocks you, implement the rest and report the exact change you need.",
+    "Safe Rust only (the workspace forbids unsafe_code) and rustdoc on every public item, with # Errors and # Panics sections where they apply. Never add allow attributes for these lints.",
+    "Check current crate documentation with Context7 before using a crate, prefer few well-maintained dependencies, and declare them in your own crate's Cargo.toml, not in the root workspace table, so the parallel writers do not collide. Cargo.lock may change by itself; leave it.",
+    "Windows paths here exceed 260 characters, so builds fail in ./target: always set CARGO_TARGET_DIR to the short folder named in the scope. Other crates may be temporarily broken by their writers, so build and test with -p for your packages.",
+    "Do not commit, push, switch branches, publish, install services, change system settings or elevate. Do not read or print the Git identity."
+  ],
+  "criteria": [
+    {
+      "text": "cargo fmt --check, cargo clippy -p <package> --all-targets -- -D warnings and cargo doc -p <package> --no-deps pass for the owned packages",
+      "blocking": true,
+      "dimension": "style"
+    },
+    {
+      "text": "Store: WAL database readable by another process while written, forward migrations, refusal of a newer schema, raw samples, minute rollups that merge exactly, sessions, events deduplicated by key, inventory history, collector cursors, heartbeat and clean shutdown flag, configurable retention, export of closed UTC hours with late data as numbered files, and queries for a period's summary and the comparison of two periods",
+      "blocking": true,
+      "dimension": "behavior"
+    },
+    {
+      "text": "Sync follows the Synchronisation section of the design exactly, including the merge strategy, the protected-branch fallback, the remote URL rules after insteadOf rewrites, the neutral commit identity, no prompts, hooks off, timeouts and taking only machines/ from the remote",
+      "blocking": true,
+      "dimension": "behavior"
+    },
+    {
+      "text": "Integration tests with real git and local bare repositories, enabled only through a test-only transport switch that production callers cannot reach by accident, cover: three machines pushing concurrently with no conflict and no lost file, a squashed machine branch, a push refused by main, a foreign non-empty remote, a hostile remote with links and extra top-level files, an offline remote, an interrupted sync that resumes, and a cloned machine id",
+      "blocking": true,
+      "dimension": "tests"
+    },
+    {
+      "text": "Property or table tests prove that rollups merged in any grouping equal a direct summary, and that a crash between write and commit loses no committed data and duplicates none",
+      "blocking": true,
+      "dimension": "tests"
+    },
+    {
+      "text": "Credentials never appear in errors, logs or stored state, with a test",
+      "blocking": true,
+      "dimension": "behavior"
+    }
+  ],
+  "evidence": [],
+  "ownershipPaths": [
+    "crates/hostspire-store",
+    "crates/hostspire-sync"
+  ],
+  "dependencies": [],
+  "independentFrom": [],
+  "specialist": {
+    "agentId": "a9f9eac2f8b349eb5",
+    "model": "sonnet",
+    "effort": "xhigh",
+    "startedAt": "2026-12-12T17:57:03.930Z"
+  },
+  "createdAt": "2026-12-12T17:57:03.930Z"
+}

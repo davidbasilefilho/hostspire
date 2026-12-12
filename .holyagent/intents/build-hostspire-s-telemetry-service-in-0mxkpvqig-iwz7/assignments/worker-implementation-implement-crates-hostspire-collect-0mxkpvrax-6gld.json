@@ -1,0 +1,64 @@
+{
+  "id": "assignment-0mxkpvrax-6gld",
+  "intentId": "intent-0mxkpvqig-iwz7",
+  "intentRevision": 1,
+  "roleTask": "Worker.implementation",
+  "slug": "implement-crates-hostspire-collect",
+  "objective": "Implement crates/hostspire-collect: inventory, samples, processes, activity classification and stability events for Windows, Linux and macOS",
+  "state": "Running",
+  "scope": [
+    "Build output goes to a short folder outside the repository. The development machine runs Windows. Linux and macOS are compiled and tested in CI later, so keep platform code small and the parsing portable."
+  ],
+  "constraints": [
+    "Read docs/design.md first: it is the contract. The data types in crates/hostspire-model are shared with two other writers working in this tree at the same time; do not change their shape. If the contract blocks you, implement the rest and report the exact change you need.",
+    "Safe Rust only (the workspace forbids unsafe_code) and rustdoc on every public item, with # Errors and # Panics sections where they apply. Never add allow attributes for these lints.",
+    "Check current crate documentation with Context7 before using a crate, prefer few well-maintained dependencies, and declare them in your own crate's Cargo.toml, not in the root workspace table, so the parallel writers do not collide. Cargo.lock may change by itself; leave it.",
+    "Windows paths here exceed 260 characters, so builds fail in ./target: always set CARGO_TARGET_DIR to the short folder named in the scope. Other crates may be temporarily broken by their writers, so build and test with -p for your packages.",
+    "Do not commit, push, switch branches, publish, install services, change system settings or elevate. Do not read or print the Git identity."
+  ],
+  "criteria": [
+    {
+      "text": "cargo fmt --check, cargo clippy -p <package> --all-targets -- -D warnings and cargo doc -p <package> --no-deps pass for the owned packages",
+      "blocking": true,
+      "dimension": "style"
+    },
+    {
+      "text": "Public API: an inventory collector, a stateful sampler that returns a Sample plus process usage for each tick, an activity classifier and session tracker that turn process snapshots into opened, continuing and closed activities, a stability event reader that resumes from a cursor, and a source report that says which sources work and why others do not. A failing source yields absent readings and a diagnostic, and never an error that stops the others",
+      "blocking": true,
+      "dimension": "behavior"
+    },
+    {
+      "text": "Everything in the Collection, Activities and sessions and Stability sections of the design is implemented or reported as unavailable with its reason; no reading is ever invented or defaulted to zero",
+      "blocking": true,
+      "dimension": "behavior"
+    },
+    {
+      "text": "Privacy: no command line, window title, user name, home path, network address or serial number can leave the crate in any returned value, including event summaries taken from logs; tests prove the redaction",
+      "blocking": true,
+      "dimension": "behavior"
+    },
+    {
+      "text": "Parsers, classification (launchers against games, build trees, interpreters, user rules), grace periods, event deduplication and cursors are covered by fixture tests that run on any OS, and each would fail without the behavior",
+      "blocking": true,
+      "dimension": "tests"
+    },
+    {
+      "text": "An example program run on the development machine prints a real inventory, several real samples, the detected Steam games and recent stability events; report its output summarised, and the measured CPU time and memory of 60 seconds at a 2 second interval",
+      "blocking": true,
+      "dimension": "behavior"
+    }
+  ],
+  "evidence": [],
+  "ownershipPaths": [
+    "crates/hostspire-collect"
+  ],
+  "dependencies": [],
+  "independentFrom": [],
+  "specialist": {
+    "agentId": "a1f6816e089bb19ac",
+    "model": "sonnet",
+    "effort": "xhigh",
+    "startedAt": "2026-12-12T17:57:02.842Z"
+  },
+  "createdAt": "2026-12-12T17:57:02.842Z"
+}

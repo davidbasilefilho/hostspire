@@ -1,0 +1,37 @@
+{
+  "id": "intent-0mxkpvqig-iwz7",
+  "slug": "build-hostspire-s-telemetry-service-in",
+  "objective": "Build hostspire's telemetry service in Rust: collect hardware, performance, activity and stability data, keep history, synchronise machines through Git without conflicts, and run as a per-user service on Windows, Linux and macOS",
+  "requirements": [
+    "docs/design.md is the agreed design",
+    "Two packages: apps/hostspire (library, service, CLI; everything portable) and crates/hostspire-platform (everything that depends on the operating system, one safe interface for Windows, Linux and macOS). No package per system and no further package until a real need appears",
+    "hostspire forbids unsafe; hostspire-platform denies it except in files named ffi.rs, guarded by lints, tests and CI checks; dependencies are not restricted",
+    "HWiNFO or any other monitoring program is neither required nor read; CPU temperature, voltage and power are reported as unavailable on Windows, without PawnIO",
+    "Rustdoc on every public item, enforced by lints",
+    "mise pins the Rust 1.100 series; hk runs lint and format on commit; validation, test builds and releases run in CI",
+    "Pipeline follows holyagent's dev branch: protected main and dev, squash with a Conventional title, automatic reconcile of main into dev, releases only from protected branches",
+    "Publishable to crates.io and installable with cargo binstall; the dev channel uses pre-release versions",
+    "Public repository davidbasilefilho/hostspire, Apache-2.0, monorepo, English names and text",
+    "Never record command lines, window titles, user names, home paths, network addresses or serial numbers",
+    "Installing the service and publishing to crates.io each need the owner's approval first",
+    "Out of scope, deferred by the owner: hostspire-desktop, the Rust app with live and historical charts built with Rune on the hostspire library"
+  ],
+  "revision": 2,
+  "state": "Open",
+  "goal": {
+    "criteria": [],
+    "issued": 0,
+    "assumptions": [
+      "Settled: commits use the GitHub noreply address",
+      "Commits use the GitHub noreply address in every work tree",
+      "README.md keeps the same sections and order as holyagent's, checked by a test",
+      "Project documentation lives in docs/ with an index (README.md), usage.md, data.md, sync.md, design.md and development.md, written against the finished code before the pull request; library documentation is rustdoc on docs.rs, built for Windows, Linux and macOS",
+      "Owner's test criterion: only tests that add value, with no unnecessary tests and no meaningless variations; reviews reject tests that do not earn their place",
+      "Owner: record any substantial software the person really runs, not only games and builds, so the whole history of one program (every hour played of one game) can be analysed",
+      "Owner: CI steps and workflow runs are never redundant; nothing already validated or built is repeated",
+      "Owner: everything in the project is standardised, the daemon above all: one job trait and supervisor, one life cycle, one registration contract with one conformance suite on the three systems (docs/design.md, Service and Conventions)",
+      "Decided: SQLite through rusqlite with compact blocks; Turso rejected for now. The evaluated tools and reasons are in docs/decisions.md"
+    ]
+  },
+  "createdAt": "2026-12-12T17:57:01.816Z"
+}

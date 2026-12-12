@@ -1,0 +1,84 @@
+{
+  "id": "intent-0mxkraqcn-b282",
+  "slug": "hillclimb-hostspire-once-it-works-cost",
+  "objective": "Hillclimb hostspire once it works: cost of the service, accuracy of program detection, storage and sync size, and CI time",
+  "requirements": [],
+  "revision": 1,
+  "state": "Open",
+  "goal": {
+    "criteria": [
+      {
+        "id": "c1",
+        "text": "criar um hillclimb para o que precisar",
+        "source": "user",
+        "kind": "check"
+      },
+      {
+        "id": "c2",
+        "text": "etapas de CI e workflows rodados não devem ser redundantes. não deve repetir etapas nem workflows",
+        "source": "user",
+        "kind": "check"
+      },
+      {
+        "id": "c3",
+        "text": "Mean CPU and peak private memory of the daemon over 30 min idle and over 30 min of a real build load, release build, default settings, 3 runs each",
+        "source": "addition",
+        "why": "checkable",
+        "kind": "metric",
+        "threshold": "CPU under 1% of the machine and memory under 80 MB"
+      },
+      {
+        "id": "c4",
+        "text": "Frame rate of one fixed scene of a demanding game with the service on and off, alternating, at least 5 runs each",
+        "source": "addition",
+        "why": "checkable",
+        "kind": "metric",
+        "threshold": "no measurable loss, at most 1%"
+      },
+      {
+        "id": "c5",
+        "text": "Precision and recall of detected programs against a trace labelled by hand, covering games, builds, browsers, editors, terminals, launchers and background work",
+        "source": "addition",
+        "why": "checkable",
+        "kind": "metric",
+        "threshold": "at least 95% each, weighted by time"
+      },
+      {
+        "id": "c6",
+        "text": "Size of the synchronised hour files and growth of the local database per day, projected to 400 days",
+        "source": "addition",
+        "why": "checkable",
+        "kind": "metric",
+        "threshold": "under 1 MB synchronised per day of heavy use"
+      },
+      {
+        "id": "c7",
+        "text": "Wall time and total runner minutes of a pull request that changes code, with cold and warm cache, and of one that changes only documentation",
+        "source": "addition",
+        "why": "checkable",
+        "kind": "metric",
+        "threshold": "lowest reachable"
+      },
+      {
+        "id": "c8",
+        "text": "Every reading, test, privacy rule and platform guarantee that held before still holds",
+        "source": "addition",
+        "why": "guardrail",
+        "kind": "check"
+      },
+      {
+        "id": "c9",
+        "text": "Labelled traces and measurements from a real machine stay local; only synthetic fixtures enter the repository",
+        "source": "addition",
+        "why": "guardrail",
+        "kind": "check"
+      }
+    ],
+    "issued": 9,
+    "assumptions": [
+      "Thresholds for cost come from docs/design.md; the others are proposals until the first baseline shows what is realistic",
+      "Starts after the service runs end to end, because there is nothing to measure before; the baseline is taken then"
+    ]
+  },
+  "createdAt": "2026-12-12T18:36:41.064Z"
+}
