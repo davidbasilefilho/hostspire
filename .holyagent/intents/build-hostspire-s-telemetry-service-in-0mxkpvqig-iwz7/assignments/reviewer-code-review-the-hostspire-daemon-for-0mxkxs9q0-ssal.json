@@ -1,0 +1,48 @@
+{
+  "id": "assignment-0mxkxs9q0-ssal",
+  "intentId": "intent-0mxkpvqig-iwz7",
+  "intentRevision": 2,
+  "roleTask": "Reviewer.code",
+  "slug": "review-the-hostspire-daemon-for",
+  "objective": "Review the hostspire daemon for correctness against docs/design.md, sections Service and Updates",
+  "state": "Running",
+  "scope": [
+    "Supervisor, jobs, life cycle, stop path, single instance, configuration, service installation, updates with their rollback, and their tests"
+  ],
+  "constraints": [
+    "Range under review: b117045..202611d, the files apps/hostspire/src/{paths,config,exit,logging,service}.rs, src/bin, src/daemon and tests/daemon. Read them at 202611d with git show; ignore uncommitted files in src/cli, which another writer is still writing",
+    "Nothing of the project is compiled, linted or tested on this machine, and nothing that starts mise, npx or node runs here. CI passed at 3bded42 on Windows, Linux and macOS",
+    "No absolute path, user name, email, or real hardware of the owner's machine in the report"
+  ],
+  "criteria": [
+    {
+      "text": "Each finding names file and line, the concrete input or state that triggers it, the wrong result and its severity, and is verified in the source; a suspicion that could not be verified is marked as such",
+      "blocking": true,
+      "dimension": "behavior"
+    },
+    {
+      "text": "Look for data lost or repeated when a job fails, times out, panics or restarts; steps that keep running after their time limit; a stop that exceeds its limit or marks an unclean stop as clean; sleep and clock changes; a failing optional job stopping the service; an update that loops, is lost, or leaves no working executable; unbounded memory over weeks; and work done per tick that is not needed",
+      "blocking": true,
+      "dimension": "behavior"
+    },
+    {
+      "text": "Name tests that prove nothing or repeat another, and important behavior that no test would catch",
+      "blocking": false,
+      "dimension": "tests"
+    }
+  ],
+  "evidence": [
+    "Findings ordered by severity, the areas read completely, and the areas not covered"
+  ],
+  "ownershipPaths": [],
+  "dependencies": [],
+  "independentFrom": [
+    "assignment-0mxkv37v9-8bqa"
+  ],
+  "specialist": {
+    "model": "sonnet",
+    "effort": "xhigh",
+    "startedAt": "2026-12-12T21:38:17.017Z"
+  },
+  "createdAt": "2026-12-12T21:38:17.017Z"
+}
