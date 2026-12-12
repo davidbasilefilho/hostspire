@@ -1,0 +1,7 @@
+# Tests are where unwrap, expect, panic, dbg and print belong: a failing test should stop and say
+# why. Everywhere else the workspace lints deny them.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-dbg-in-tests = true
+allow-print-in-tests = true

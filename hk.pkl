@@ -1,0 +1,51 @@
+// Git hooks. Commits run formatting and linting only; tests, documentation and builds belong to CI
+// and `mise run verify`. Every command is a mise task, so mise.toml stays the one place that spells
+// out cargo. The package URL cannot hold a version range, so it names the hk release that
+// mise.toml pins (hk = "2.16").
+amends "package://github.com/jdx/hk/releases/download/v2.16.0/hk@2.16.0#/Config.pkl"
+
+hooks {
+  ["pre-commit"] {
+    fix = true
+    stage = true
+    stash = "git"
+    steps {
+      ["format"] {
+        glob = List("**/*.rs")
+        fix = new Command {
+          argv = List("mise", "run", "fmt")
+        }
+      }
+      ["lint"] {
+        depends = "format"
+        glob = List("**/*.rs", "**/Cargo.toml", "Cargo.lock")
+        check = new Command {
+          argv = List("mise", "run", "lint:rust")
+        }
+      }
+      ["workflows"] {
+        glob = List(".github/workflows/*.yml", ".github/jactionlint.yaml")
+        check = new Command {
+          argv = List("mise", "run", "lint:workflows")
+        }
+      }
+      ["scripts"] {
+        glob = List(".github/scripts/*.sh")
+        check = new Command {
+          argv = List("mise", "run", "lint:scripts")
+        }
+      }
+    }
+  }
+
+  ["commit-msg"] {
+    steps {
+      ["conventional"] {
+        check = new Command {
+          // --commit also accepts the subject that git writes for a merge.
+          argv = List("bash", ".github/scripts/conventional.sh", "--commit", "{{commit_msg_file}}")
+        }
+      }
+    }
+  }
+}
