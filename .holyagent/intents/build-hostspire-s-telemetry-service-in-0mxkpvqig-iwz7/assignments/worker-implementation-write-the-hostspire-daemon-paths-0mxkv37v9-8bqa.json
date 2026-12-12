@@ -1,0 +1,83 @@
+{
+  "id": "assignment-0mxkv37v9-8bqa",
+  "intentId": "intent-0mxkpvqig-iwz7",
+  "intentRevision": 2,
+  "roleTask": "Worker.implementation",
+  "slug": "write-the-hostspire-daemon-paths",
+  "objective": "Write the hostspire daemon: paths, configuration, exit codes, the job supervisor, every background job, the life cycle, service registration with its own copy of the executable, and automatic updates",
+  "state": "Running",
+  "scope": [
+    "Another writer does the command line (src/cli, src/main.rs) at the same time against this interface, which you must provide exactly and first: paths::Paths::for_user() -> Result<Paths, PathsError> and Paths::under(root) for tests, with methods data_dir, config_file, log_dir, database, sync_dir and service_executable; config::Config::load(&Paths) -> Result<Config, ConfigError> and Config::to_toml(&self) -> Result<String, ConfigError>; exit::Exit, an enum with fixed codes Success 0, Failure 1, Usage 2, Configuration 3, AlreadyRunning 4, Storage 5; logging::init_daemon(&Paths, &Config) and logging::init_cli(verbosity); daemon::run(Paths, Config) -> Exit, which blocks until a stop signal; service::{install(&Paths, &Config, InstallOptions { auto_update }), uninstall, start, stop, restart, status}, which add our own copy of the executable to what hostspire_platform offers. If one of these must differ, keep the name and say why in the report",
+    "hostspired is the windowless executable for Windows (windows_subsystem) and only calls into the library"
+  ],
+  "constraints": [
+    "Write code and run cargo fmt only. Nothing of the project is compiled, checked, linted or tested on this machine, by the owner's order: CI does it and the root sends back its errors. Write carefully for compilation and clippy, because you cannot try it.",
+    "The crates under crates/ other than hostspire-platform are being folded into apps/hostspire as the modules crate::model, crate::store, crate::sync and crate::collect. Write against those module paths, and read their present public API in crates/hostspire-model, -store, -sync and -collect. Do not edit them; report a missing or awkward API to the root with the signature you need.",
+    "docs/design.md is the contract (Principles, Service, Updates, CLI, Known limits, Conventions) and AGENTS.md holds the repository rules. Follow both; report a contradiction instead of choosing silently.",
+    "Edit neither apps/hostspire/Cargo.toml nor src/lib.rs, which the root owns: list in your report the dependencies with version and features, and the module declarations you need. Check library APIs (tokio, clap, tracing, toml) in current documentation first.",
+    "No absolute path, user name, email, or real hardware or game of the owner's machine in any file or in the report."
+  ],
+  "criteria": [
+    {
+      "text": "Rustdoc on every public item; typed errors that say what failed and what to do; no unwrap, expect, panic, print or dbg outside tests except where the workspace lints allow it; English; no unsafe code",
+      "blocking": true,
+      "dimension": "repo-standards"
+    },
+    {
+      "text": "Only tests that fail for a plausible mistake someone would suffer from, each with one line saying which; no trivial tests and no variations that reach the same behavior",
+      "blocking": true,
+      "dimension": "tests"
+    },
+    {
+      "text": "One Job trait and one supervisor as in docs/design.md, Background jobs: name, interval, time limit, essential or not, one step, optional finish. Skipped ticks are not accumulated; a failure or panic is counted, logged and retried from 1 s up to 5 min and resets after success; no job affects another; only storage failing stops the daemon; blocking work stays off the async threads; data crosses jobs through bounded channels",
+      "blocking": true,
+      "dimension": "behavior"
+    },
+    {
+      "text": "Jobs exist for sampling with process tracking and sessions, stability events, inventory, packing and retention, synchronisation, heartbeat with the state of every job, and updates. A reading, session or event already handed over is never lost by a job restarting",
+      "blocking": true,
+      "dimension": "behavior"
+    },
+    {
+      "text": "Life cycle as in docs/design.md: single instance lock, configuration, storage, how the previous run ended, jobs; one stop path for Ctrl+C, SIGTERM, Windows session end and service stop, within 10 s, closing open sessions and marking a clean shutdown; waking from sleep is recorded and never mistaken for a crash",
+      "blocking": true,
+      "dimension": "behavior"
+    },
+    {
+      "text": "Configuration is one TOML file where every key has a default and documentation; an unknown key is an error that names the closest valid one; a missing file means the defaults; updates is off, notify or auto, with notify as the default",
+      "blocking": true,
+      "dimension": "behavior"
+    },
+    {
+      "text": "Updates as in docs/design.md: the registered copy lives in the data folder; a newer installed command is verified and swapped in by rename; auto runs cargo binstall only when the command was installed that way, for stable versions, once a day and never while a game or build runs; the previous copy returns when the new one does not reach running in two starts, and that version is then skipped; each change is an event with both versions",
+      "blocking": true,
+      "dimension": "behavior"
+    },
+    {
+      "text": "With paused time and fake jobs or clocks: a failing job and a panicking job back off and recover while another continues, missed ticks are skipped, a stop finishes jobs and is bounded when one hangs, a storage failure ends the daemon with its exit code, an unfinished update rolls back and is not retried, and an unknown configuration key is refused with a suggestion",
+      "blocking": true,
+      "dimension": "tests"
+    }
+  ],
+  "evidence": [
+    "Files written, interface provided with any difference, dependencies needed, API gaps found, and what could not be checked without compiling"
+  ],
+  "ownershipPaths": [
+    "apps/hostspire/src/paths.rs",
+    "apps/hostspire/src/config.rs",
+    "apps/hostspire/src/exit.rs",
+    "apps/hostspire/src/logging.rs",
+    "apps/hostspire/src/service.rs",
+    "apps/hostspire/src/daemon",
+    "apps/hostspire/src/bin/hostspired.rs",
+    "apps/hostspire/tests/daemon"
+  ],
+  "dependencies": [],
+  "independentFrom": [],
+  "specialist": {
+    "model": "sonnet",
+    "effort": "xhigh",
+    "startedAt": "2026-12-12T20:22:48.982Z"
+  },
+  "createdAt": "2026-12-12T20:22:48.982Z"
+}
