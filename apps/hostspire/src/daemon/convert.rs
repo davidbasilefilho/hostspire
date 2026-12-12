@@ -60,13 +60,11 @@ fn series(points: &[collect::SeriesPoint]) -> Option<SessionSeries> {
             let position = columns
                 .iter()
                 .position(|(metric, label, _)| *metric == value.metric && *label == value.label);
-            let column = match position {
-                Some(position) => &mut columns[position].2,
-                None => {
-                    columns.push((value.metric, value.label.clone(), Vec::new()));
-                    &mut columns[columns.len() - 1].2
-                }
-            };
+            let position = position.unwrap_or_else(|| {
+                columns.push((value.metric, value.label.clone(), Vec::new()));
+                columns.len() - 1
+            });
+            let column = &mut columns[position].2;
             if column.len() <= index {
                 column.resize(index + 1, None);
             }

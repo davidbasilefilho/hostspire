@@ -16,7 +16,7 @@ use tokio::sync::{mpsc, watch};
 use super::{Handover, SAMPLING, STABILITY_CURSOR};
 use crate::collect::{self, Collector, CollectorConfig};
 use crate::config::Config;
-use crate::daemon::blocking::Blocking;
+use crate::daemon::blocking::Confined;
 use crate::daemon::convert::session_record;
 use crate::daemon::job::{BoxFuture, Context, Job, JobError, JobSpec};
 use crate::model::{
@@ -159,7 +159,7 @@ pub(super) struct Sampling {
     spec: JobSpec,
     database: PathBuf,
     collector: CollectorConfig,
-    state: Blocking<Option<State>>,
+    state: Confined<Option<State>>,
     handovers: mpsc::Receiver<Handover>,
     inventory: watch::Receiver<Option<Arc<Inventory>>>,
     busy: watch::Sender<bool>,
@@ -182,7 +182,7 @@ impl Sampling {
             },
             database,
             collector: config.collector_config(),
-            state: Blocking::new(None),
+            state: Confined::new(SAMPLING, || None),
             handovers,
             inventory,
             busy,
@@ -230,8 +230,9 @@ impl Job for Sampling {
         Box::pin(async move {
             let now = context.clock.now();
             self.state
-                .run(move |slot| match slot {
-                    Some(state) => state.finish(now),
+                // Taking the state also closes its store before the service goes on stopping.
+                .run(move |slot| match slot.take() {
+                    Some(mut state) => state.finish(now),
                     None => Ok(()),
                 })
                 .await?
