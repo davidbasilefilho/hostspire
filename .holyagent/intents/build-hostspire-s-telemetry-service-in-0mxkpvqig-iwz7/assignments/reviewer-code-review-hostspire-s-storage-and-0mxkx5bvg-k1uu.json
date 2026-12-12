@@ -1,0 +1,50 @@
+{
+  "id": "assignment-0mxkx5bvg-k1uu",
+  "intentId": "intent-0mxkpvqig-iwz7",
+  "intentRevision": 2,
+  "roleTask": "Reviewer.code",
+  "slug": "review-hostspire-s-storage-and",
+  "objective": "Review hostspire's storage and synchronisation for correctness against docs/design.md",
+  "state": "Running",
+  "scope": [
+    "apps/hostspire/src/store, apps/hostspire/src/sync, apps/hostspire/src/model and their tests"
+  ],
+  "constraints": [
+    "Range under review: origin/dev..b117045, all of it new code. Read files at that commit (git show b117045:<path>); ignore uncommitted files in apps/hostspire/src, which another writer is still writing",
+    "Nothing of the project is compiled, linted or tested on this machine, and nothing that starts mise, npx or node runs here. CI passed at 7c1b12b on Windows, Linux and macOS: clippy, tests, the service suite, Miri and AddressSanitizer",
+    "No absolute path, user name, email, or real hardware of the owner's machine in the report"
+  ],
+  "criteria": [
+    {
+      "text": "Each finding names file and line, the concrete input or state that triggers it, the wrong result and its severity, and is verified in the source; a suspicion that could not be verified is marked as such",
+      "blocking": true,
+      "dimension": "behavior"
+    },
+    {
+      "text": "Look for lost, repeated or corrupted data across crashes, clock changes, late data, retention and schema changes; for a machine's branch being rewritten or a published file changed; for unbounded memory or time; and for public API that the daemon and the command line cannot use safely",
+      "blocking": true,
+      "dimension": "behavior"
+    },
+    {
+      "text": "Name tests that prove nothing or repeat another, and important behavior that no test would catch",
+      "blocking": false,
+      "dimension": "tests"
+    }
+  ],
+  "evidence": [
+    "Findings ordered by severity, the areas read completely, and the areas not covered"
+  ],
+  "ownershipPaths": [],
+  "dependencies": [],
+  "independentFrom": [
+    "assignment-0mxkpvrax-6gld",
+    "assignment-0mxkpvs55-xos9",
+    "assignment-0mxkpvszb-eerc"
+  ],
+  "specialist": {
+    "model": "sonnet",
+    "effort": "xhigh",
+    "startedAt": "2026-12-12T21:20:26.717Z"
+  },
+  "createdAt": "2026-12-12T21:20:26.717Z"
+}
