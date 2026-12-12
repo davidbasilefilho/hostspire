@@ -14,3 +14,4 @@ Standing choices with their reasons, so they are not argued again without new fa
 | Monitoring programs | None required or read | CPU temperature on Windows needs a kernel driver, so it is reported as unavailable | Windows offers it to ordinary programs |
 | Packages | Two: `hostspire` and `hostspire-platform` | The boundary that matters is what depends on the operating system. Cargo already compiles only the current system's code | The library outgrows the application |
 | Updates | Through `cargo binstall`, started by the service when the owner opts in | A self-written updater would be a second way to replace executables, with its own security to maintain | |
+| Synced files | Plain JSON, not compressed | Anyone can read them on the Git host. In a simulated day of 60 series Git itself brought them to 0.45 MB, against 0.41 MB with zstd at level 19 | |
