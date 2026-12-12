@@ -7,8 +7,27 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+# Lets a caller use local bare repositories as remotes and set the environment of git.
+# Only tests turn it on; no default or production build does.
+test-transport = []
+
 [dependencies]
-hostspire-model.workspace = true
+hostspire-platform.workspace = true
+rusqlite = { version = "0.44", features = ["bundled"] }
+serde.workspace = true
+# float_roundtrip makes reading a number give exactly the number that was written.
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+thiserror = "2"
+time.workspace = true
+tracing = "0.1"
+uuid.workspace = true
+
+[dev-dependencies]
+# Turns the test-only transport on for this package's own tests, and for nothing else.
+hostspire = { path = ".", features = ["test-transport"] }
+proptest = "1"
+tempfile = "3"
 
 [package.metadata.binstall]
 pkg-url = "{ repo }/releases/download/hostspire-{ version }/{ name }-{ target }-{ version }{ archive-suffix }"

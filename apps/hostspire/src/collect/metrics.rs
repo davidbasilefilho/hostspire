@@ -1,0 +1,271 @@
+//! From what the platform measured to the model's readings and per-program usage.
+
+use std::collections::BTreeMap;
+
+use crate::model::{Metric, ProcessUsage, Reading, Sample};
+use hostspire_platform::{ProcessInfo, Quantity, Tick};
+use time::OffsetDateTime;
+
+use crate::collect::known;
+use crate::collect::privacy::Redactor;
+
+/// The metric the model names a quantity of the platform by. Every quantity has one, and a new
+/// quantity does not compile until it has.
+#[must_use]
+pub fn metric_of(quantity: Quantity) -> Metric {
+    match quantity {
+        Quantity::CpuUtil => Metric::CpuUtil,
+        Quantity::CpuCoreUtil => Metric::CpuCoreUtil,
+        Quantity::CpuClock => Metric::CpuClock,
+        Quantity::CpuCoreClock => Metric::CpuCoreClock,
+        Quantity::CpuTemp => Metric::CpuTemp,
+        Quantity::CpuPower => Metric::CpuPower,
+        Quantity::CpuVoltage => Metric::CpuVoltage,
+        Quantity::LoadAverage => Metric::LoadAverage,
+        Quantity::MemUsed => Metric::MemUsed,
+        Quantity::MemAvailable => Metric::MemAvailable,
+        Quantity::SwapUsed => Metric::SwapUsed,
+        Quantity::DiskRead => Metric::DiskRead,
+        Quantity::DiskWrite => Metric::DiskWrite,
+        Quantity::DiskFree => Metric::DiskFree,
+        Quantity::NetReceive => Metric::NetReceive,
+        Quantity::NetSend => Metric::NetSend,
+        Quantity::GpuUtil => Metric::GpuUtil,
+        Quantity::GpuMemUsed => Metric::GpuMemUsed,
+        Quantity::GpuTemp => Metric::GpuTemp,
+        Quantity::GpuHotspotTemp => Metric::GpuHotspotTemp,
+        Quantity::GpuMemTemp => Metric::GpuMemTemp,
+        Quantity::GpuPower => Metric::GpuPower,
+        Quantity::GpuClock => Metric::GpuClock,
+        Quantity::GpuMemClock => Metric::GpuMemClock,
+        Quantity::GpuFan => Metric::GpuFan,
+        Quantity::SensorTemp => Metric::SensorTemp,
+        Quantity::SensorFan => Metric::SensorFan,
+        Quantity::BatteryCharge => Metric::BatteryCharge,
+        Quantity::BatteryPower => Metric::BatteryPower,
+        Quantity::Fps => Metric::FrameRate,
+    }
+}
+
+/// The readings of a tick as the model's sample taken at `at`. What the platform could not read
+/// is not there: nothing is defaulted. Labels lose the names of the user and of the machine.
+#[must_use]
+pub fn sample(tick: &Tick, at: OffsetDateTime, redactor: &Redactor) -> Sample {
+    Sample {
+        at,
+        readings: tick
+            .observations
+            .iter()
+            .filter_map(|observation| {
+                Reading::new(
+                    metric_of(observation.quantity),
+                    observation
+                        .label
+                        .as_deref()
+                        .map(|label| redactor.names(label)),
+                    observation.value,
+                )
+            })
+            .collect(),
+    }
+}
+
+/// What the processes of one executable use together.
+#[derive(Default)]
+struct Total {
+    processes: u32,
+    cpu: Option<f64>,
+    memory: u64,
+    gpu: Option<f64>,
+}
+
+fn add(total: Option<f64>, value: Option<f64>) -> Option<f64> {
+    match (total, value) {
+        (Some(a), Some(b)) => Some(a + b),
+        (a, b) => a.or(b),
+    }
+}
+
+/// The executables that use the most CPU, memory or GPU, each with the sum over its processes.
+///
+/// The `limit` biggest users of each of the three are kept, so at most three times `limit`
+/// entries come back, the biggest CPU users first. An executable whose CPU use was not measured
+/// (the first tick, or a process the system would not tell about) is left out, because the
+/// model has no way to say "unknown" for it. Only file names leave: never a path or a command
+/// line.
+#[must_use]
+pub fn top_usage(
+    processes: &[ProcessInfo],
+    limit: usize,
+    redactor: &Redactor,
+) -> Vec<ProcessUsage> {
+    let mut totals: BTreeMap<String, Total> = BTreeMap::new();
+    for process in processes {
+        let name = match &process.exe {
+            Some(exe) => known::stem(exe),
+            None => known::plain(&process.name),
+        };
+        if name.is_empty() {
+            continue;
+        }
+        let total = totals.entry(name).or_default();
+        total.processes += 1;
+        total.cpu = add(total.cpu, process.cpu_percent);
+        total.memory = total.memory.saturating_add(process.memory_bytes);
+        total.gpu = add(total.gpu, process.gpu_percent);
+    }
+    let measured: Vec<(&String, &Total)> = totals
+        .iter()
+        .filter(|(_, total)| total.cpu.is_some())
+        .collect();
+
+    let mut chosen: Vec<&String> = Vec::new();
+    let mut take = |mut ranked: Vec<(&String, f64)>| {
+        ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+        for (name, value) in ranked.into_iter().take(limit) {
+            if value > 0.0 && !chosen.contains(&name) {
+                chosen.push(name);
+            }
+        }
+    };
+    take(
+        measured
+            .iter()
+            .map(|(name, total)| (*name, total.cpu.unwrap_or(0.0)))
+            .collect(),
+    );
+    take(
+        measured
+            .iter()
+            .map(|(name, total)| (*name, total.memory as f64))
+            .collect(),
+    );
+    take(
+        measured
+            .iter()
+            .map(|(name, total)| (*name, total.gpu.unwrap_or(0.0)))
+            .collect(),
+    );
+
+    let mut usage: Vec<ProcessUsage> = chosen
+        .into_iter()
+        .filter_map(|name| {
+            let total = totals.get(name)?;
+            Some(ProcessUsage {
+                executable: redactor.names(name),
+                processes: total.processes,
+                cpu_percent: total.cpu?,
+                memory_bytes: total.memory,
+                gpu_percent: total.gpu,
+            })
+        })
+        .collect();
+    usage.sort_by(|a, b| {
+        b.cpu_percent
+            .total_cmp(&a.cpu_percent)
+            .then_with(|| a.executable.cmp(&b.executable))
+    });
+    usage
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use hostspire_platform::Observation;
+
+    use super::*;
+
+    fn process(
+        pid: u32,
+        exe: &str,
+        cpu: Option<f64>,
+        memory: u64,
+        gpu: Option<f64>,
+    ) -> ProcessInfo {
+        ProcessInfo {
+            pid,
+            parent: None,
+            name: exe.rsplit(['/', '\\']).next().unwrap_or(exe).to_owned(),
+            exe: Some(PathBuf::from(exe)),
+            cwd: Some(PathBuf::from("/home/private/project")),
+            started_at: None,
+            cpu_percent: cpu,
+            memory_bytes: memory,
+            gpu_percent: gpu,
+            disk_read_bytes: None,
+            disk_written_bytes: None,
+        }
+    }
+
+    // Mistake caught: a reading that the platform could not take turning into zero, an
+    // observation that is not finite reaching the model, or a quantity mapped to the wrong metric
+    // (the frame rate, which is named differently on both sides).
+    #[test]
+    fn readings_are_mapped_and_missing_ones_stay_missing() {
+        let tick = Tick {
+            elapsed: None,
+            observations: vec![
+                Observation::new(Quantity::Fps, None, 60.0).expect("finite"),
+                Observation::new(Quantity::GpuTemp, Some("gpu0".to_owned()), 55.0).expect("finite"),
+            ],
+            processes: Vec::new(),
+            foreground: None,
+            logical_cores: 8,
+            sources: Vec::new(),
+        };
+        let taken = OffsetDateTime::UNIX_EPOCH;
+        let sample = sample(&tick, taken, &Redactor::default());
+        assert_eq!(sample.at, taken);
+        let metrics: Vec<Metric> = sample
+            .readings
+            .iter()
+            .map(|reading| reading.metric)
+            .collect();
+        assert_eq!(metrics, vec![Metric::FrameRate, Metric::GpuTemp]);
+        assert_eq!(sample.readings[1].label.as_deref(), Some("gpu0"));
+        assert!(
+            sample
+                .readings
+                .iter()
+                .all(|reading| reading.metric != Metric::CpuTemp),
+            "nothing is invented for a source that is absent"
+        );
+    }
+
+    // Mistake caught: the processes of one executable listed one by one, an executable whose
+    // CPU was not measured shown with zero, the executables that matter dropped because of the
+    // order they came in, or paths leaving with the names.
+    #[test]
+    fn usage_is_summed_by_executable_and_leaves_out_what_was_not_measured() {
+        let processes = vec![
+            process(1, r"C:\Apps\Browser\browser.exe", Some(3.0), 400, None),
+            process(
+                2,
+                r"C:\Apps\Browser\browser.exe",
+                Some(2.0),
+                600,
+                Some(10.0),
+            ),
+            process(3, r"C:\Apps\Game\game.exe", Some(20.0), 3000, Some(80.0)),
+            process(4, "/usr/bin/idle", Some(0.0), 10, None),
+            process(5, r"C:\Apps\New\new.exe", None, 900_000, None),
+        ];
+        let usage = top_usage(&processes, 2, &Redactor::default());
+        let names: Vec<&str> = usage
+            .iter()
+            .map(|entry| entry.executable.as_str())
+            .collect();
+        assert_eq!(names, vec!["game", "browser"]);
+        assert_eq!(usage[1].processes, 2);
+        assert_eq!(usage[1].cpu_percent, 5.0);
+        assert_eq!(usage[1].memory_bytes, 1000);
+        assert_eq!(usage[1].gpu_percent, Some(10.0));
+        assert_eq!(usage[0].gpu_percent, Some(80.0));
+        assert!(
+            usage
+                .iter()
+                .all(|entry| !entry.executable.contains(['/', '\\']))
+        );
+    }
+}

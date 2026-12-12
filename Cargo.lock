@@ -335,31 +335,16 @@ dependencies = [
 name = "hostspire"
 version = "0.1.0"
 dependencies = [
- "hostspire-model",
-]
-
-[[package]]
-name = "hostspire-collect"
-version = "0.1.0"
-dependencies = [
- "hostspire-model",
+ "hostspire",
  "hostspire-platform",
  "proptest",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "time",
- "uuid",
-]
-
-[[package]]
-name = "hostspire-model"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "time",
+ "tracing",
  "uuid",
 ]
 
@@ -378,34 +363,6 @@ dependencies = [
  "windows-sys",
  "winreg",
  "wmi",
-]
-
-[[package]]
-name = "hostspire-store"
-version = "0.1.0"
-dependencies = [
- "hostspire-model",
- "rusqlite",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "time",
- "tracing",
- "uuid",
-]
-
-[[package]]
-name = "hostspire-sync"
-version = "0.1.0"
-dependencies = [
- "hostspire-model",
- "hostspire-sync",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "time",
- "tracing",
- "uuid",
 ]
 
 [[package]]
