@@ -1,0 +1,58 @@
+{
+  "id": "assignment-0mxl6mhhk-pfzj",
+  "intentId": "intent-0mxkpvqig-iwz7",
+  "intentRevision": 2,
+  "roleTask": "Worker.implementation",
+  "slug": "repair-what-the-independent-review-found",
+  "objective": "Repair what the independent review found in hostspire's storage and synchronisation",
+  "state": "Ready",
+  "scope": [
+    "Findings B1, B2, B3, B5, I1 to I6, L1 to L12 and the test notes of the review, with the decisions the root sends"
+  ],
+  "constraints": [
+    "Write code and run rustfmt on your own files only. Nothing is compiled, linted or tested on this machine, and nothing that starts mise, npx, ctx7 or node runs here: CI does it and the root sends back its errors",
+    "Another writer works at the same time in apps/hostspire/src/daemon and uses your public API, as the command line does. Add to it rather than changing names or meanings; when the adapter in src/daemon/source.rs or the job in src/daemon/jobs/synchronisation.rs must change, give the exact change in the report",
+    "No real product, path, user or machine detail in files or in the report"
+  ],
+  "criteria": [
+    {
+      "text": "With the default options nothing that leaves the machine, synced files and preview included, contains a project name, in any field",
+      "blocking": true,
+      "dimension": "behavior"
+    },
+    {
+      "text": "Storage stays bounded whatever the state of synchronisation, a clock that jumps cannot delete history, and one power cut is one event",
+      "blocking": true,
+      "dimension": "behavior"
+    },
+    {
+      "text": "Publishing and reading other machines work at the same time, each step of a long backlog is bounded in memory and in the time it holds the database, and no content is dropped without being published or reported",
+      "blocking": true,
+      "dimension": "behavior"
+    },
+    {
+      "text": "Each other finding is fixed, or answered with the reason it is not a defect and the line that shows it",
+      "blocking": true,
+      "dimension": "behavior"
+    },
+    {
+      "text": "Each repaired behavior has a test that fails without the repair; tests the review names as repeating another are removed",
+      "blocking": true,
+      "dimension": "tests"
+    }
+  ],
+  "evidence": [
+    "One line per finding: fixed with file and test, or rejected with the reason; every change of public API"
+  ],
+  "ownershipPaths": [
+    "apps/hostspire/src/store",
+    "apps/hostspire/src/sync",
+    "apps/hostspire/src/model",
+    "apps/hostspire/tests/store",
+    "apps/hostspire/tests/sync"
+  ],
+  "dependencies": [],
+  "independentFrom": [],
+  "followUpOf": "assignment-0mxkpvs55-xos9",
+  "createdAt": "2026-12-13T01:45:43.688Z"
+}
