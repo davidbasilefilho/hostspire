@@ -188,3 +188,16 @@ pub fn series_name(metric: Metric, label: Option<&str>) -> String {
         None => metric.name().to_owned(),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Mistake caught: a size just below the next unit shown as 1024 of the smaller one.
+    #[test]
+    fn a_size_that_rounds_up_to_the_next_unit_is_shown_in_it() {
+        assert_eq!(bytes(1_023.4), "1023 B");
+        assert_eq!(bytes(1_023.6), "1.0 KiB");
+        assert_eq!(bytes(1_048_575.9), "1.0 MiB");
+    }
+}

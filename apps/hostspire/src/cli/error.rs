@@ -99,3 +99,25 @@ impl CliError {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+
+    use super::*;
+
+    // Mistake caught: a database that was busy for a moment ending with the code of one that is
+    // broken, so that a script gives up on data that is fine; or the reverse.
+    #[test]
+    fn a_busy_database_is_a_failure_and_one_that_cannot_be_used_is_not() {
+        let busy = || StoreError::Busy(Box::new(io::Error::other("locked")));
+        let broken = || StoreError::Corrupt("a row".to_owned());
+        let source = |error: StoreError| CliError::Sync(SyncError::Source(Box::new(error)));
+
+        assert_eq!(CliError::Store(busy()).exit(), Exit::Failure);
+        assert_eq!(source(busy()).exit(), Exit::Failure);
+        assert_eq!(CliError::Store(broken()).exit(), Exit::Storage);
+        assert_eq!(source(broken()).exit(), Exit::Storage);
+        assert_eq!(CliError::Paths(PathsError::NoHome).exit(), Exit::Storage);
+    }
+}
