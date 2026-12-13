@@ -576,6 +576,24 @@ impl Updater {
         })
     }
 
+    /// Takes back the count of this start, because it ended for a fault of the machine that says
+    /// nothing about this copy: the system may start the service again and again while the fault
+    /// lasts, and that must not use up the trial. Nothing to do when this copy is not on trial.
+    ///
+    /// # Errors
+    ///
+    /// [`UpdateError::State`] when the state cannot be written.
+    pub fn uncount(&self) -> Result<(), UpdateError> {
+        edit(&self.paths, |state| {
+            if let Some(swap) = &mut state.pending
+                && swap.to == self.running.to_string()
+            {
+                swap.starts = swap.starts.saturating_sub(1);
+            }
+            Ok(())
+        })
+    }
+
     /// Puts the previous copy in place of this one and remembers why.
     fn undo(&self, state: &mut State, swap: Swap) -> Result<Start, UpdateError> {
         restore_executable(

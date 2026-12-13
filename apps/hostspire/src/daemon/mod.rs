@@ -491,7 +491,7 @@ async fn lifecycle(
             tracing::error!(%error, "storage cannot be used; the service does not start");
             return Ended {
                 exit: Exit::Storage,
-                restart: !of_the_disk && give_up_in_background(updater.as_ref()).await,
+                restart: give_up_unless_the_disk(of_the_disk, updater.as_ref()).await,
             };
         }
         Opened::Failed(error) => {
@@ -604,7 +604,7 @@ async fn lifecycle(
             tracing::error!(job = fatal.job, error = %fatal.error, "storage cannot be used; the service is stopping");
             // A new copy that meets this puts the previous one back: starting again will not cure it.
             // The previous one would meet a fault of the disk just the same.
-            let rolled_back = !fatal.of_the_disk && give_up_in_background(updater.as_ref()).await;
+            let rolled_back = give_up_unless_the_disk(fatal.of_the_disk, updater.as_ref()).await;
             (Exit::Storage, rolled_back, Limits::NORMAL)
         }
     };
@@ -661,12 +661,23 @@ async fn lifecycle(
 }
 
 /// [`give_up`] for the updater of a run, off the threads that run async code.
-async fn give_up_in_background(updater: Option<&Arc<Updater>>) -> bool {
+async fn give_up_unless_the_disk(of_the_disk: bool, updater: Option<&Arc<Updater>>) -> bool {
     let Some(updater) = updater else {
         return false;
     };
     let updater = Arc::clone(updater);
-    offload(move || give_up(&updater)).await.unwrap_or(false)
+    offload(move || {
+        if !of_the_disk {
+            return give_up(&updater);
+        }
+        if let Err(error) = updater.uncount() {
+            let error = Redactor::for_this_machine().text(&error.to_string());
+            tracing::warn!(%error, "this start counts against the new version, because the state of the update cannot be saved");
+        }
+        false
+    })
+    .await
+    .unwrap_or(false)
 }
 
 /// Records that the previous copy was put back, when it was and the history does not hold it yet.

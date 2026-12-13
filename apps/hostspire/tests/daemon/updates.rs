@@ -149,6 +149,25 @@ fn a_copy_on_trial_that_cannot_work_here_goes_back_at_once_and_one_that_is_not_n
     assert_eq!(machine.registered(), "hostspired 1.0.0");
 }
 
+// Mistake caught: a disk that stays full for a few minutes using up the trial of a good version,
+// because the system starts the service again and again, so that the version is skipped for ever.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn starts_that_ended_for_the_machine_do_not_use_up_the_trial() {
+    let machine = Machine::new();
+    machine.install("hostspired 2.0.0");
+    let old = machine.updater("1.0.0");
+    assert!(old.check_installed(&TextVersion).unwrap().is_some());
+    let new = machine.updater("2.0.0");
+
+    for _ in 0..5 {
+        assert_eq!(new.starting().unwrap(), Start::Trial { attempt: 1 });
+        new.uncount().unwrap();
+    }
+
+    assert_eq!(machine.registered(), "hostspired 2.0.0");
+}
+
 // Mistake caught: a new copy that did reach running being rolled back anyway, because the trial
 // was never closed, which would undo every update on its third start.
 #[test]
