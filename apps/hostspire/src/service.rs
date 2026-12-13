@@ -156,7 +156,8 @@ fn is_administrator() -> bool {
 /// `config` is the configuration that was loaded; with [`InstallOptions::auto_update`] it is
 /// written back with `updates = "auto"`.
 ///
-/// A service that runs is asked to stop first, so that the new copy starts from a stopped one.
+/// A service that runs is asked to stop first, so that the new copy starts from a stopped one. The
+/// system is kept from starting it meanwhile, and starts it again when the installation fails.
 ///
 /// # Errors
 ///
@@ -175,13 +176,38 @@ pub fn install(
         return Err(Error::Administrator);
     }
     let installed = installed_daemon()?;
+    let held = hold();
+    let result = replace(paths, config, options, &installed, held);
+    if result.is_err() && held {
+        let _ = hostspire_platform::start(NAME);
+    }
+    result
+}
+
+/// Keeps the system from starting the service between the moment it ends because it was asked to
+/// and the moment a command is done with it: on Windows a trigger fires every minute, and the
+/// instance it started would be ended by force. Returns whether the system has to be told to start
+/// it again. One that cannot be kept is only started too early, which is no reason to refuse.
+fn hold() -> bool {
+    hostspire_platform::hold(NAME).unwrap_or(false)
+}
+
+/// Stops the service, puts the copy of `installed` in place, registers it and starts it. `held` says
+/// that the system was kept from starting it and has to be told to again.
+fn replace(
+    paths: &Paths,
+    config: &Config,
+    options: InstallOptions,
+    installed: &Path,
+    held: bool,
+) -> Result<Installed, Error> {
     if !stop_instance(paths) {
         // It did not end when asked, so the system ends it; nothing is registered yet on a first
         // install, which is no reason to stop.
         let _ = hostspire_platform::stop(NAME);
     }
-    let executable = place_copy(paths, &installed)?;
-    update::write_installed_command(paths, &installed)
+    let executable = place_copy(paths, installed)?;
+    update::write_installed_command(paths, installed)
         .map_err(io_error("the installed command cannot be remembered"))?;
     let configuration_written = options.auto_update && config.updates != UpdateMode::Auto;
     if configuration_written {
@@ -200,7 +226,7 @@ pub fn install(
     let spec = spec(paths);
     let registration = hostspire_platform::install(&spec)?;
     let started = hostspire_platform::status(&spec)?.run != RunState::Running;
-    if started {
+    if started || held {
         hostspire_platform::start(NAME)?;
     }
     Ok(Installed {
@@ -219,6 +245,7 @@ pub fn install(
 /// [`Error::Platform`] when the system refuses. The copies are removed as far as they can be: one
 /// that is still in use is left and goes with the data folder.
 pub fn uninstall(paths: &Paths) -> Result<(), Error> {
+    let _ = hold();
     // Whether or not it ended when asked, the system ends what is left.
     let _ = stop_instance(paths);
     hostspire_platform::uninstall(NAME)?;
@@ -253,6 +280,7 @@ pub fn start(_paths: &Paths) -> Result<(), Error> {
 ///
 /// [`Error::Platform`] when nothing is registered or the system refuses.
 pub fn stop(paths: &Paths) -> Result<(), Error> {
+    let _ = hold();
     // Whether or not it ended when asked, the system ends what is left.
     let _ = stop_instance(paths);
     Ok(hostspire_platform::stop(NAME)?)
@@ -264,6 +292,7 @@ pub fn stop(paths: &Paths) -> Result<(), Error> {
 ///
 /// As [`stop`] and [`start`].
 pub fn restart(paths: &Paths) -> Result<(), Error> {
+    let _ = hold();
     let _ = stop_instance(paths);
     Ok(hostspire_platform::restart(NAME)?)
 }

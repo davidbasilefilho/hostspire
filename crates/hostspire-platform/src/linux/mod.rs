@@ -17,7 +17,7 @@ use crate::inventory::{
     DiskInfo, DisplayInfo, InventoryPart, InventoryReport, SoftwareInfo, tidy_software,
 };
 use crate::nvidia::NvidiaSource;
-use crate::session::{SessionEnd, SessionError};
+use crate::session::{SessionError, Stop};
 use crate::source::{Context, ForegroundSource, GpuLabels, Missing, NoForeground, Source};
 use crate::types::{Diagnostic, Observation, Quantity, SourceStatus};
 
@@ -347,7 +347,7 @@ pub(crate) fn probe_directory() -> Option<PathBuf> {
 
 /// Linux ends a process with a signal, which the caller handles already: there is nothing to
 /// wait for.
-pub(crate) fn wait_for_session_end(_reason: &str) -> Result<SessionEnd, SessionError> {
+pub(crate) fn wait_for_session_end(_reason: &str, _stop: Stop) -> Result<(), SessionError> {
     Err(SessionError::NotNeeded)
 }
 

@@ -144,6 +144,9 @@ pub(crate) trait Mechanism {
     fn start(name: &str) -> Result<(), ServiceError>;
     /// Stops the program and leaves the registration.
     fn stop(name: &str) -> Result<(), ServiceError>;
+    /// Keeps the system from starting the program on its own until `start`, and leaves one that
+    /// runs alone. Returns whether there was anything to keep it from.
+    fn hold(name: &str) -> Result<bool, ServiceError>;
     /// Asks the system to stop and start the program again, in a request that does not depend
     /// on the caller surviving it, and without counting as a failure. Windows ends the program
     /// and its trigger that fires every minute starts it again, so the new one runs within a
@@ -327,6 +330,18 @@ pub fn stop(name: &str) -> Result<(), ServiceError> {
     os::service::System::stop(name)
 }
 
+/// Keeps the system from starting the service on its own until [`start`], and leaves one that runs
+/// alone, so that a service that is then asked to stop is not started again in between. Returns
+/// whether the system would have started it. On Linux and macOS a service that stopped because it
+/// was asked to is not started again, so there is nothing to do and the answer is `false`.
+///
+/// # Errors
+/// [`ServiceError::Tool`] when the system refuses. Nothing registered is not an error.
+pub fn hold(name: &str) -> Result<bool, ServiceError> {
+    validate_name(name)?;
+    os::System::hold(name)
+}
+
 /// Stops the service if it runs, then starts it. Not for the service itself: stopping it ends the
 /// caller before it can start anything, so use [`restart_self`] from inside.
 ///
@@ -398,7 +413,7 @@ mod tests {
                 let _: fn() -> Option<usize> = $os::open_handle_count;
                 let _: fn(&std::path::Path) -> crate::ExecutableInfo = $os::executable_info;
                 let _: fn() -> crate::GameRoots = $os::game_roots;
-                let _: fn(&str) -> Result<crate::SessionEnd, crate::SessionError> =
+                let _: fn(&str, crate::session::Stop) -> Result<(), crate::SessionError> =
                     $os::wait_for_session_end;
                 let _: fn() -> Result<Box<dyn crate::fps::FrameRate>, String> = $os::frame_rate;
                 let _: fn() -> Result<(), String> = $os::frame_rate_support;
@@ -413,6 +428,8 @@ mod tests {
                     <$os::service::System as Mechanism>::start;
                 let _: fn(&str) -> Result<(), ServiceError> =
                     <$os::service::System as Mechanism>::stop;
+                let _: fn(&str) -> Result<bool, ServiceError> =
+                    <$os::service::System as Mechanism>::hold;
                 let _: fn(&ServiceSpec) -> Result<ServiceStatus, ServiceError> =
                     <$os::service::System as Mechanism>::status;
                 let _: fn(&str) -> Result<(), ServiceError> =

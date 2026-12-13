@@ -204,6 +204,11 @@ impl Mechanism for System {
         Ok(())
     }
 
+    fn hold(_name: &str) -> Result<bool, ServiceError> {
+        // A program that ended because it was asked to is not started again.
+        Ok(false)
+    }
+
     fn status(spec: &ServiceSpec) -> Result<ServiceStatus, ServiceError> {
         let expected = Self::registration(spec)?;
         let registered = std::fs::read_to_string(unit_path(&spec.name)?).ok();

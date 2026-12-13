@@ -17,7 +17,7 @@ use crate::fps::FrameRate;
 use crate::inventory::{
     DiskInfo, DisplayInfo, GpuInfo, InventoryPart, InventoryReport, SoftwareInfo, tidy_software,
 };
-use crate::session::{SessionEnd, SessionError};
+use crate::session::{SessionError, Stop};
 use crate::source::{Context, ForegroundSource, Missing, Source};
 use crate::types::{Diagnostic, Observation, Quantity, SourceStatus};
 
@@ -295,7 +295,7 @@ pub(crate) fn probe_directory() -> Option<PathBuf> {
 
 /// macOS ends a process with a signal, which the caller handles already: there is nothing to
 /// wait for.
-pub(crate) fn wait_for_session_end(_reason: &str) -> Result<SessionEnd, SessionError> {
+pub(crate) fn wait_for_session_end(_reason: &str, _stop: Stop) -> Result<(), SessionError> {
     Err(SessionError::NotNeeded)
 }
 

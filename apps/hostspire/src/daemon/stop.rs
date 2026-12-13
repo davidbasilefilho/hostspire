@@ -148,7 +148,7 @@ impl Stops {
         let (held, release) = std_mpsc::channel();
         let started = thread::Builder::new()
             .name("hostspire-session".to_owned())
-            .spawn(move || hear_session_end(&sanitize, &ended, &release));
+            .spawn(move || hear_session_end(&sanitize, ended, release));
         if let Err(error) = started {
             tracing::warn!(%error, "the end of the session cannot be awaited");
         }
@@ -194,16 +194,16 @@ fn watch_requests(file: &Path, instance: &str, found: &mpsc::UnboundedSender<()>
 /// back until the stop is done, which `release` says by being dropped.
 fn hear_session_end(
     sanitize: &Sanitizer,
-    ended: &mpsc::UnboundedSender<EndKind>,
-    release: &std_mpsc::Receiver<()>,
+    ended: mpsc::UnboundedSender<EndKind>,
+    release: std_mpsc::Receiver<()>,
 ) {
-    match wait_for_end("Saving the data") {
-        Ok(end) => {
-            let _ = ended.send(end.kind());
-            // The value owns a window on Windows, so it is dropped here, where it was made.
-            let _ = release.recv();
-            drop(end);
-        }
+    let heard = wait_for_end("Saving the data", move |kind| {
+        let _ = ended.send(kind);
+        // The system may end the program as soon as this returns, so it waits for the stop.
+        let _ = release.recv();
+    });
+    match heard {
+        Ok(()) => {}
         // Linux and macOS send a signal, which is heard already.
         Err(SessionError::NotNeeded) => {}
         Err(SessionError::Failed(message)) => {

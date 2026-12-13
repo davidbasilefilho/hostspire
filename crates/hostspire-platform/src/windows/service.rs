@@ -234,6 +234,15 @@ impl Mechanism for System {
         Ok(())
     }
 
+    fn hold(name: &str) -> Result<bool, ServiceError> {
+        if !query_registration(name)?.as_deref().is_some_and(is_enabled) {
+            return Ok(false);
+        }
+        // The trigger that fires every minute is what would start it again.
+        set_enabled(name, false)?;
+        Ok(true)
+    }
+
     fn status(spec: &ServiceSpec) -> Result<ServiceStatus, ServiceError> {
         let Some(xml) = query_registration(&spec.name)? else {
             return Ok(ServiceStatus {

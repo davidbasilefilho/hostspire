@@ -19,7 +19,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     UnregisterClassW, WM_ENDSESSION, WM_QUERYENDSESSION, WNDCLASSW, WS_OVERLAPPED,
 };
 
-use crate::session::EndKind;
+use crate::session::{EndKind, Stop};
 
 /// Gives every window its own class name, so that two of them never collide.
 static CLASSES: AtomicU32 = AtomicU32::new(0);
@@ -29,13 +29,13 @@ static CLASSES: AtomicU32 = AtomicU32::new(0);
 struct State {
     /// The reason the system shows, in UTF-16 and ended by a zero.
     reason: Vec<u16>,
-    /// How the session ended, once it did.
-    ended: Option<EndKind>,
+    /// What to do when the session ends, until it did.
+    stop: Option<Stop>,
 }
 
 thread_local! {
     static STATE: RefCell<State> = const {
-        RefCell::new(State { reason: Vec::new(), ended: None })
+        RefCell::new(State { reason: Vec::new(), stop: None })
     };
 }
 
@@ -68,7 +68,9 @@ fn default_procedure(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM)
 
 /// The window procedure. The order of the system is this: `WM_QUERYENDSESSION` asks whether the
 /// session may end, and must be answered at once; then `WM_ENDSESSION` says whether it does.
-/// Consent is given at once, and the cleanup waits for the second message.
+/// Consent is given at once, and the stop waits for the second message. It is done before that
+/// message is answered: the session can end at any moment once every program has answered it,
+/// and the registered reason does not hold it back any more.
 unsafe extern "system" fn window_procedure(
     window: HWND,
     message: u32,
@@ -81,15 +83,18 @@ unsafe extern "system" fn window_procedure(
             1
         }
         WM_ENDSESSION if wparam != 0 => {
-            // The reason is registered again in case the query was missed; it stays until the
-            // value that holds the window is dropped.
+            // The reason is registered again in case the query was missed.
             block_shutdown(window);
             let kind = if (lparam as u32 & ENDSESSION_LOGOFF) != 0 {
                 EndKind::LogOff
             } else {
                 EndKind::Shutdown
             };
-            STATE.with(|state| state.borrow_mut().ended = Some(kind));
+            // Taken out first, so that the state is free while the stop runs.
+            let stop = STATE.with(|state| state.borrow_mut().stop.take());
+            if let Some(stop) = stop {
+                stop(kind);
+            }
             quit();
             0
         }
@@ -118,8 +123,9 @@ pub(crate) struct Listener {
 }
 
 impl Listener {
-    /// Makes the hidden window and registers `reason`, which the system shows while it waits.
-    pub(crate) fn new(reason: &str) -> Result<Listener, String> {
+    /// Makes the hidden window. When the session ends it calls `stop`, and the system shows
+    /// `reason` while it waits for that.
+    pub(crate) fn new(reason: &str, stop: Stop) -> Result<Listener, String> {
         STATE.with(|state| {
             let mut state = state.borrow_mut();
             state.reason = reason
@@ -128,7 +134,7 @@ impl Listener {
                 .take(MAX_STR_BLOCKREASON as usize - 1)
                 .chain(once(0))
                 .collect();
-            state.ended = None;
+            state.stop = Some(stop);
         });
         // SAFETY: a null name asks for the handle of this executable; nothing is read through it.
         let instance = unsafe { GetModuleHandleW(null()) };
@@ -182,9 +188,9 @@ impl Listener {
         })
     }
 
-    /// Runs the messages of the window until the session ends, and says how. A cancelled end
-    /// does not return.
-    pub(crate) fn wait(&self) -> Result<EndKind, String> {
+    /// Runs the messages of the window until the session ended, which is after the stop was done.
+    /// A cancelled end does not return.
+    pub(crate) fn wait(&self) -> Result<(), String> {
         loop {
             let mut message = MSG::default();
             // SAFETY: `message` is a valid place to write to; a null window takes the messages of
@@ -192,7 +198,7 @@ impl Listener {
             let got = unsafe { GetMessageW(&raw mut message, null_mut(), 0, 0) };
             match got {
                 // The quit message that the end of the session posts.
-                0 => break,
+                0 => return Ok(()),
                 -1 => return Err(last_error("the window messages could not be read")),
                 _ => {
                     // SAFETY: `message` was filled in by the call above.
@@ -202,9 +208,6 @@ impl Listener {
                 }
             }
         }
-        STATE
-            .with(|state| state.borrow_mut().ended.take())
-            .ok_or_else(|| "the messages stopped before the session ended".to_owned())
     }
 }
 
@@ -216,7 +219,13 @@ impl Drop for Listener {
         unsafe { DestroyWindow(self.window) };
         // SAFETY: the window of the class is gone, and the class was registered by this value.
         unsafe { UnregisterClassW(self.class.as_ptr(), self.instance) };
-        STATE.with(|state| state.borrow_mut().reason.clear());
+        // What was left of the stop is dropped outside the borrow, because it is the caller's.
+        let left = STATE.with(|state| {
+            let mut state = state.borrow_mut();
+            state.reason.clear();
+            state.stop.take()
+        });
+        drop(left);
     }
 }
 
@@ -252,12 +261,12 @@ impl Listener {
         };
     }
 
-    /// Puts the message that says that the session ends in the queue of the window.
-    pub(crate) fn post_end(&self, logoff: bool) {
+    /// Tells the window that the session ends, and returns when it answered, as the system does.
+    pub(crate) fn end(&self, logoff: bool) {
         let flags = if logoff { ENDSESSION_LOGOFF } else { 0 };
-        // SAFETY: the window belongs to this thread; the message carries no pointer.
+        // SAFETY: as in `ask_to_end`; the message carries no pointer.
         unsafe {
-            windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(
+            windows_sys::Win32::UI::WindowsAndMessaging::SendMessageW(
                 self.window,
                 WM_ENDSESSION,
                 1,
