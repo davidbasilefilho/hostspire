@@ -83,7 +83,9 @@ pub struct SessionRecord {
     pub ended_at: Option<OffsetDateTime>,
     /// How it ended.
     pub outcome: SessionOutcome,
-    /// How long the program existed in the session, gaps within the grace period included.
+    /// How long the program ran in the session. Time with the program closed does not count,
+    /// whether it fell before the session was recognised or in a gap within the grace period, and
+    /// neither does time the machine slept or the service was stopped.
     pub total_seconds: f64,
     /// How long it was in the foreground.
     pub foreground_seconds: f64,

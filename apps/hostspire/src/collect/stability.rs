@@ -1,10 +1,11 @@
-//! Stability events: what the system logs say, what the service notices itself, and where to
-//! resume reading.
+//! Stability events: what the system logs say, the markers a person leaves, and where to resume
+//! reading.
 //!
 //! Every event has a key that is the same each time the same log entry is read, so reading a log
 //! again never duplicates an event. A [`Cursor`] says how far the logs were read; reading
 //! resumes a little before it (logs are written after the fact) and drops what was already
-//! seen. The text of an entry passes through the [`Redactor`] before it leaves.
+//! seen. The text of an entry passes through the [`Redactor`] before it leaves. An unclean
+//! shutdown that the service notices itself, from its heartbeat, is the store's to record.
 
 use std::collections::HashSet;
 
@@ -15,14 +16,6 @@ use time::{Duration, OffsetDateTime};
 
 use crate::collect::privacy::Redactor;
 use crate::collect::report::SourceReport;
-
-/// The source of events the service derives itself from its heartbeat.
-const HEARTBEAT: &str = "heartbeat";
-/// Two boot times this close are the same boot: the system derives them from the uptime, which
-/// is not read at the same instant each time.
-const SAME_BOOT_SECONDS: f64 = 90.0;
-/// How long after the last heartbeat a logged unclean shutdown still describes the same event.
-const SAME_SHUTDOWN_SECONDS: f64 = 86_400.0;
 
 /// The way to read the system logs, which a fixture replaces.
 pub trait EventSource {
@@ -299,118 +292,6 @@ fn key_of(raw: &RawEvent) -> String {
         hash = hash.wrapping_mul(0x0100_0000_01b3);
     }
     format!("{}-{hash:016x}", class_name(raw.class))
-}
-
-/// The state of the service at its last heartbeat, which tells at the next start how the last
-/// run ended.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Heartbeat {
-    /// When the service last said it was alive.
-    #[serde(with = "time::serde::rfc3339")]
-    pub at: OffsetDateTime,
-    /// When the machine had booted, when known.
-    #[serde(
-        with = "time::serde::rfc3339::option",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub boot: Option<OffsetDateTime>,
-    /// Whether the service stopped in an orderly way.
-    pub clean: bool,
-}
-
-impl Heartbeat {
-    /// A heartbeat of a service that is running.
-    #[must_use]
-    pub fn running(at: OffsetDateTime, boot: Option<OffsetDateTime>) -> Heartbeat {
-        Heartbeat {
-            at,
-            boot,
-            clean: false,
-        }
-    }
-
-    /// The last heartbeat of a service that stops in an orderly way, which includes a shutdown
-    /// of the machine that the service was told about.
-    #[must_use]
-    pub fn stopped(at: OffsetDateTime, boot: Option<OffsetDateTime>) -> Heartbeat {
-        Heartbeat {
-            at,
-            boot,
-            clean: true,
-        }
-    }
-}
-
-/// How the previous run ended.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Startup {
-    /// There is no earlier run.
-    First,
-    /// The service stopped in an orderly way.
-    CleanStop,
-    /// The service ended without saying so but the machine kept running: the service was
-    /// killed or crashed.
-    ServiceKilled,
-    /// The machine went down without a clean shutdown, with the event that records it.
-    MachineDown(Event),
-    /// The service ended without saying so and it cannot be told whether the machine went down,
-    /// because a boot time is unknown.
-    Unknown,
-}
-
-/// How the run recorded by `previous` ended, given the boot time of the machine now.
-///
-/// A service that was killed leaves the same trace as a machine that lost power, except that the
-/// machine kept its boot time.
-#[must_use]
-pub fn startup(previous: Option<&Heartbeat>, boot: Option<OffsetDateTime>) -> Startup {
-    let Some(previous) = previous else {
-        return Startup::First;
-    };
-    if previous.clean {
-        return Startup::CleanStop;
-    }
-    match (previous.boot, boot) {
-        (Some(then), Some(now)) => {
-            if (then - now).as_seconds_f64().abs() <= SAME_BOOT_SECONDS {
-                Startup::ServiceKilled
-            } else {
-                Startup::MachineDown(Event {
-                    key: format!(
-                        "unclean-shutdown-heartbeat-{}",
-                        previous.at.unix_timestamp()
-                    ),
-                    at: previous.at,
-                    kind: EventKind::UncleanShutdown,
-                    severity: Severity::Critical,
-                    source: HEARTBEAT.to_owned(),
-                    summary: "The machine went down without a clean shutdown.".to_owned(),
-                    executable: None,
-                    session: None,
-                })
-            }
-        }
-        _ => Startup::Unknown,
-    }
-}
-
-/// Removes the unclean shutdown that the service derived from its heartbeat when the system log
-/// recorded the same one, so that one shutdown is one event.
-pub fn drop_duplicate_shutdowns(events: &mut Vec<Event>) {
-    let logged: Vec<OffsetDateTime> = events
-        .iter()
-        .filter(|event| event.kind == EventKind::UncleanShutdown && event.source != HEARTBEAT)
-        .map(|event| event.at)
-        .collect();
-    events.retain(|event| {
-        let derived = event.kind == EventKind::UncleanShutdown && event.source == HEARTBEAT;
-        !(derived
-            && logged.iter().any(|at| {
-                let after = (*at - event.at).as_seconds_f64();
-                (0.0..=SAME_SHUTDOWN_SECONDS).contains(&after)
-            }))
-    });
 }
 
 /// A marker the person leaves in the history, such as `Curve Optimizer -5`, so that a change can
@@ -692,61 +573,6 @@ mod tests {
         assert_eq!(read.events.len(), 1);
         assert_eq!(read.report.problems().count(), 1);
         assert!(read.report.get("events.journal").is_some());
-    }
-
-    // Mistake caught: a service that was killed reported as a machine that lost power (or the
-    // reverse), which would blame the hardware for a software problem.
-    #[test]
-    fn a_machine_that_went_down_is_told_from_a_service_that_was_killed() {
-        let boot = at(1_000);
-        let last = Heartbeat::running(at(5_000), Some(boot));
-        assert_eq!(startup(None, Some(boot)), Startup::First);
-        assert_eq!(
-            startup(Some(&Heartbeat::stopped(at(5_000), Some(boot))), Some(boot)),
-            Startup::CleanStop
-        );
-        // The same boot, a few seconds apart in the system's own reckoning.
-        assert_eq!(
-            startup(Some(&last), Some(at(1_003))),
-            Startup::ServiceKilled
-        );
-        assert_eq!(startup(Some(&last), None), Startup::Unknown);
-        let Startup::MachineDown(event) = startup(Some(&last), Some(at(9_000))) else {
-            panic!("a different boot means the machine went down");
-        };
-        assert_eq!(event.kind, EventKind::UncleanShutdown);
-        assert_eq!(event.at, at(5_000));
-        assert_eq!(event.severity, Severity::Critical);
-        // The same facts give the same key, so storing it twice stores it once.
-        let Startup::MachineDown(again) = startup(Some(&last), Some(at(9_100))) else {
-            panic!("still a different boot");
-        };
-        assert_eq!(event.key, again.key);
-    }
-
-    // Mistake caught: one unclean shutdown stored twice, once from the heartbeat and once from
-    // the system log, or an unrelated shutdown a day later swallowed.
-    #[test]
-    fn the_heartbeat_and_the_log_describe_one_shutdown_once() {
-        let Startup::MachineDown(derived) = startup(
-            Some(&Heartbeat::running(at(5_000), Some(at(0)))),
-            Some(at(9_000)),
-        ) else {
-            panic!("a different boot");
-        };
-        let mut logged = derived.clone();
-        logged.key = "unclean-shutdown-0123".to_owned();
-        logged.source = "System/Kernel-Power 41".to_owned();
-        logged.at = at(9_050);
-        let mut events = vec![derived.clone(), logged.clone()];
-        drop_duplicate_shutdowns(&mut events);
-        assert_eq!(events, vec![logged.clone()]);
-
-        let mut much_later = logged;
-        much_later.at = at(5_000 + 3 * 86_400);
-        let mut events = vec![derived.clone(), much_later.clone()];
-        drop_duplicate_shutdowns(&mut events);
-        assert_eq!(events, vec![derived, much_later]);
     }
 
     // Mistake caught: a marker that cannot be told from another one left at the same second, or

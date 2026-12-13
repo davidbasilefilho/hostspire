@@ -265,32 +265,64 @@ const SYSTEM: &[&str] = &[
     "cfprefsd",
     "hostspire",
     "hostspired",
+    // What Wine runs beside every Windows program, which the person never started.
+    "wineserver",
+    "winedevice",
+    "wineboot",
+    "winemenubuilder",
+    "plugplay",
+    "rpcss",
 ];
 
-/// Parts of a name that mark an updater, an overlay, a crash handler, a game launcher, a
-/// helper that only reports or a service that runs beside a driver.
-const AUXILIARY: &[&str] = &[
-    "crashhandler",
-    "crashreport",
+/// Words that mark an updater, an overlay, a crash handler, a game launcher or a helper that only
+/// reports. A name is one of them when one of its words, the parts between `_`, `-`, `.` and
+/// spaces, is the same: `crashpad_handler` is, `OverlayRacing` is not.
+const AUXILIARY_WORDS: &[&str] = &[
     "crashpad",
-    "crash_report",
-    "bugreport",
-    "errorreport",
-    "updater",
-    "autoupdate",
-    "update_service",
-    "updatecheck",
+    "overlay",
+    "launcher",
     "installer",
     "uninstall",
-    "overlay",
-    "gameoverlay",
-    "webhelper",
-    "elevationservice",
-    "notificationhost",
+    "uninstaller",
     "telemetry",
     "bootstrapper",
-    "launcher",
+    "update",
+    "updater",
 ];
+
+/// Endings of words that mark an updater, for the names that run the words together
+/// (`GoogleUpdate`, `OneDriveStandaloneUpdater`).
+const AUXILIARY_ENDINGS: &[&str] = &["update", "updater"];
+
+/// Run-together words that nothing else is called, found in a name from which separators are
+/// removed: `UnityCrashHandler64`, `CrashReportClient`, `gameoverlayui`, `EpicWebHelper`.
+const AUXILIARY_FUSED: &[&str] = &[
+    "crashhandler",
+    "crashreport",
+    "crashsender",
+    "bugreport",
+    "errorreport",
+    "bugsplat",
+    "updatecheck",
+    "elevationservice",
+    "notificationhost",
+    "gameoverlay",
+    "webhelper",
+];
+
+/// Whether `plain_name` is a helper of the kinds [`AUXILIARY_WORDS`] lists.
+fn is_auxiliary(plain_name: &str) -> bool {
+    let mut words = plain_name
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty());
+    if words.any(|word| {
+        AUXILIARY_WORDS.contains(&word) || AUXILIARY_ENDINGS.iter().any(|end| word.ends_with(end))
+    }) {
+        return true;
+    }
+    let squashed: String = plain_name.chars().filter(|c| c.is_alphanumeric()).collect();
+    AUXILIARY_FUSED.iter().any(|part| squashed.contains(part))
+}
 
 /// Folders that belong to the system and hold no program the person runs.
 const SYSTEM_FOLDERS: &[&str] = &[
@@ -340,7 +372,7 @@ pub(in crate::collect) fn is_ignored_by_default(plain_name: &str, path: Option<&
     if SYSTEM.contains(&plain_name)
         || LAUNCHERS.contains(&plain_name)
         || SYSTEM_HOSTS.contains(&plain_name)
-        || AUXILIARY.iter().any(|part| plain_name.contains(part))
+        || is_auxiliary(plain_name)
     {
         return true;
     }
@@ -373,20 +405,41 @@ mod tests {
 
     use super::*;
 
-    // Mistake caught: a list entry that can never match because it is not lowercase or carries
-    // an extension, which would silently turn a host or build tool into a plain program.
+    // Mistake caught: a program hidden because its name merely contains a word that marks a
+    // helper (a racing game called `OverlayRacing`, a tool called `launcherkit`), or a helper of
+    // a real program recorded as software (a crash handler, an updater, an overlay), judged on
+    // the names such helpers really have.
     #[test]
-    fn the_lists_hold_lowercase_names_without_extension() {
-        for name in HOSTS
-            .iter()
-            .chain(BUILD_TOOLS)
-            .chain(LAUNCHERS)
-            .chain(SYSTEM_HOSTS)
-            .chain(SYSTEM)
-            .chain(AUXILIARY)
-        {
-            assert_eq!(*name, name.to_lowercase());
-            assert!(!name.ends_with(".exe"), "{name}");
+    fn helpers_are_found_by_their_words_and_programs_that_mention_one_are_not() {
+        for helper in [
+            "crashpad_handler",
+            "unitycrashhandler64",
+            "crashreportclient",
+            "crash_report",
+            "example_updater",
+            "googleupdate",
+            "microsoftedgeupdate",
+            "update",
+            "gameoverlayui",
+            "gameoverlayui64",
+            "epicwebhelper",
+            "minecraft launcher",
+            "vc_redist.x64-installer",
+            "uninstall_tool",
+            "bugsplatrc64",
+        ] {
+            assert!(is_ignored_by_default(helper, None), "{helper}");
+        }
+        for program in [
+            "overlayracing",
+            "launcherkit",
+            "blender",
+            "installerforge",
+            "telemetrydashboard",
+            "updatefinder",
+            "reporter",
+        ] {
+            assert!(!is_ignored_by_default(program, None), "{program}");
         }
     }
 

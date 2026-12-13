@@ -366,12 +366,53 @@ fn launched(
     }
 }
 
+/// How many characters of a process name Linux keeps: its logs name a longer program by its
+/// first 15 characters.
+const PROCESS_NAME_LENGTH: usize = 15;
+
+/// Whether the executable that an event names is the program's. The system may have cut the name
+/// (Linux keeps 15 characters of one), and a log may have left out its spaces and symbols
+/// (Windows), so only letters and digits are compared, and a name of 15 characters is the
+/// beginning of a longer one.
+fn same_executable(named: &str, executable: &str) -> bool {
+    let named = known::plain(named);
+    let cut = named.chars().count() == PROCESS_NAME_LENGTH;
+    let squash = |text: &str| -> String { text.chars().filter(|c| c.is_alphanumeric()).collect() };
+    let (named, executable) = (squash(&named), squash(executable));
+    !named.is_empty() && (named == executable || (cut && executable.starts_with(&named)))
+}
+
 fn runs(event: &Event, program: &Program) -> bool {
     matches!(event.kind, EventKind::AppCrash | EventKind::AppHang)
         && event
             .executable
             .as_deref()
-            .is_some_and(|name| known::plain(name) == program.activity.executable)
+            .is_some_and(|name| same_executable(name, &program.activity.executable))
+}
+
+fn is_game(program: &Program) -> bool {
+    program.activity.kind == ActivityKind::Game
+}
+
+/// How long the program ran from `began` to the tick at `at` that opens its session, which adds
+/// its own `seconds`: the time the marks cover, and the time before the first of them back to
+/// `began`, when the program was launched. The time it was closed is not in it, so the total of
+/// a session is the time its program ran.
+fn ran_before(
+    marks: &VecDeque<Mark>,
+    began: OffsetDateTime,
+    at: OffsetDateTime,
+    seconds: f64,
+) -> f64 {
+    let mut first_start = None;
+    let mut ran = 0.0;
+    for mark in marks.iter().filter(|mark| mark.at > began && mark.at < at) {
+        let start = (mark.at - time::Duration::seconds_f64(mark.seconds)).max(began);
+        first_start.get_or_insert(start);
+        ran += (mark.at - start).as_seconds_f64();
+    }
+    let lead = first_start.unwrap_or(at - time::Duration::seconds_f64(seconds));
+    ran + (lead - began).as_seconds_f64().max(0.0)
 }
 
 /// Follows the programs that run on the machine and records a session for each substantial one.
@@ -387,6 +428,7 @@ pub struct Tracker {
     candidates: HashMap<String, VecDeque<Mark>>,
     open: HashMap<String, Open>,
     recent: VecDeque<SessionRecord>,
+    game_in_front: bool,
 }
 
 impl std::fmt::Debug for Tracker {
@@ -415,6 +457,7 @@ impl Tracker {
             candidates: HashMap::new(),
             open: HashMap::new(),
             recent: VecDeque::new(),
+            game_in_front: false,
         }
     }
 
@@ -433,6 +476,12 @@ impl Tracker {
     /// The games installed on the machine, which tell games from other software.
     pub fn set_games(&mut self, games: GameLibrary) {
         self.games = games;
+    }
+
+    /// The games the tracker knows of.
+    #[must_use]
+    pub fn games(&self) -> &GameLibrary {
+        &self.games
     }
 
     /// The system and the GPU driver, which every session opened from now on records.
@@ -466,18 +515,22 @@ impl Tracker {
         );
         let mut update = Update::default();
         let mut present: HashSet<&str> = HashSet::new();
+        self.game_in_front = false;
         for item in &found {
             let key = item.program.key.as_str();
             present.insert(key);
             let measure = measure(item, moment.processes, moment.foreground);
             if let Some(open) = self.open.get_mut(key) {
                 open.tick(at, seconds, &measure, &moment.sample.readings, &self.config);
+                self.game_in_front |= measure.foreground && is_game(&open.program);
                 update.continuing.push(open.live(&measure));
                 continue;
             }
             let build = item.program.activity.kind == ActivityKind::Build;
             let busy = is_busy(&self.config, build, &measure);
-            if measure.foreground || busy {
+            // A program that has been of interest is marked on every tick it is seen, so that
+            // the time it ran is known when it becomes a session.
+            if measure.foreground || busy || self.candidates.contains_key(key) {
                 self.candidates
                     .entry(item.program.key.clone())
                     .or_default()
@@ -502,10 +555,12 @@ impl Tracker {
                 .filter(|mark| mark.foreground && mark.at < at && mark.at >= began)
                 .map(|mark| mark.seconds)
                 .sum();
+            let ran = ran_before(marks, began, at, seconds);
             self.candidates.remove(key);
 
-            let mut session = self.start(item, began, at, seconds, foreground_before);
+            let mut session = self.start(item, began, at, ran, foreground_before);
             session.tick(at, seconds, &measure, &moment.sample.readings, &self.config);
+            self.game_in_front |= measure.foreground && is_game(&session.program);
             update
                 .opened
                 .push(session.record(None, SessionOutcome::Open));
@@ -550,13 +605,21 @@ impl Tracker {
         update
     }
 
-    /// Opens a session for `item`, dated back to `began`.
+    /// Whether a session of a game is open and its program has the foreground, as of the last
+    /// tick. Frame rate is read only then.
+    #[must_use]
+    pub fn game_in_foreground(&self) -> bool {
+        self.game_in_front
+    }
+
+    /// Opens a session for `item`, dated back to `began`, with the `ran` seconds that the
+    /// program ran before the tick that opens it.
     fn start(
         &mut self,
         item: &Found,
         began: OffsetDateTime,
         at: OffsetDateTime,
-        seconds: f64,
+        ran: f64,
         foreground_before: f64,
     ) -> Open {
         let mut program = item.program.clone();
@@ -590,7 +653,7 @@ impl Tracker {
             started_at: began,
             last_seen: at,
             // The tick that opens the session adds its own time.
-            total: ((at - began).as_seconds_f64() - seconds).max(0.0),
+            total: ran,
             foreground: foreground_before,
             stats: BTreeMap::new(),
             pending: BTreeMap::new(),
@@ -949,6 +1012,106 @@ mod tests {
         assert_eq!(update.closed.len(), 1);
         assert_eq!(update.closed[0].id, opened.id);
         assert_eq!(update.closed[0].ended_at, Some(at(92)));
+        assert_eq!(
+            update.closed[0].total_seconds, 82.0,
+            "eighty seconds before the gap and the step after it: the ten seconds closed do not count"
+        );
+    }
+
+    // Mistake caught: the time a program was closed before its session opened counted as time it
+    // ran, so that the total of a session exceeds the time the program ran.
+    #[test]
+    fn time_with_the_program_closed_before_the_session_opens_does_not_count() {
+        let mut tracker = tracker();
+        let processes = app(1.0);
+        // Twenty seconds of use, twenty seconds with the program closed, then use again.
+        assert_eq!(use_for(&mut tracker, 0, 20, &processes, 10), None);
+        for seconds in (22..=40).step_by(2) {
+            step(&mut tracker, seconds, &[desktop()], None, Vec::new());
+        }
+        let (opened_at, record) =
+            use_for(&mut tracker, 42, 100, &processes, 10).expect("a session");
+        assert_eq!(opened_at, 80, "a minute of use in all");
+        assert_eq!(record.started_at, at(0));
+        assert_eq!(record.foreground_seconds, 60.0);
+        assert_eq!(record.total_seconds, 60.0);
+    }
+
+    // Mistake caught: a program that ran in the background before it was used counted only from
+    // the time it was in front, which leaves out part of the time it ran.
+    #[test]
+    fn time_in_the_background_before_the_session_opens_counts() {
+        let mut tracker = tracker();
+        let processes = app(1.0);
+        // Ten seconds in front, then forty in the background, then in front again until a minute
+        // of use is reached.
+        assert_eq!(use_for(&mut tracker, 0, 10, &processes, 10), None);
+        for seconds in (12..=50).step_by(2) {
+            step(&mut tracker, seconds, &processes, None, Vec::new());
+        }
+        let (opened_at, record) =
+            use_for(&mut tracker, 52, 120, &processes, 10).expect("a session");
+        assert_eq!(opened_at, 100, "a minute of use in all");
+        assert_eq!(record.foreground_seconds, 60.0);
+        assert_eq!(record.total_seconds, 100.0, "all the time it ran");
+    }
+
+    // Mistake caught: a crash that is not tied to its session because the log names the program
+    // by its first fifteen characters (Linux) or without its spaces (Windows), or one tied to a
+    // different program whose name merely begins the same.
+    #[test]
+    fn the_executable_of_an_event_is_matched_as_the_logs_write_it() {
+        for (named, executable) in [
+            ("App.EXE", "app"),
+            ("averylongexecut", "averylongexecutablename"),
+            ("gnome-system-mo", "gnome-system-monitor"),
+            ("ExampleGame.exe", "example game"),
+        ] {
+            assert!(
+                same_executable(named, executable),
+                "{named} is {executable}"
+            );
+        }
+        for (named, executable) in [
+            ("other", "app"),
+            ("averylongexecu", "averylongexecutablename"),
+            ("tool", "tooling"),
+            ("", ""),
+        ] {
+            assert!(
+                !same_executable(named, executable),
+                "{named} is not {executable}"
+            );
+        }
+    }
+
+    // Mistake caught: frame rate read for a game that is not in front, or not read for one that
+    // is, or read while the game's session has not opened yet.
+    #[test]
+    fn a_game_in_front_is_told_and_a_game_behind_another_program_is_not() {
+        let mut tracker = tracker();
+        let folder = r"C:\Steam\steamapps\common\Example Game";
+        tracker.set_games(GameLibrary::new(vec![Game::new(
+            Store::Steam,
+            "1000",
+            "Example Game",
+            folder,
+        )]));
+        let processes = vec![
+            desktop(),
+            process(60, 1, &format!(r"{folder}\game.exe"), 30.0, 500),
+            process(10, 1, APP, 1.0, 1000),
+        ];
+        for seconds in (0..=40).step_by(2) {
+            step(&mut tracker, seconds, &processes, Some(60), Vec::new());
+            assert!(!tracker.game_in_foreground(), "no session yet at {seconds}");
+        }
+        for seconds in (42..=70).step_by(2) {
+            step(&mut tracker, seconds, &processes, Some(60), Vec::new());
+        }
+        assert!(tracker.game_in_foreground());
+        step(&mut tracker, 72, &processes, Some(10), Vec::new());
+        assert!(!tracker.game_in_foreground(), "another program is in front");
     }
 
     #[test]

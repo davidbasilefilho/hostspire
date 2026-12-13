@@ -9,8 +9,8 @@
 //!   closed.
 //! - [`classify`] and [`Tracker`]: which programs are substantial software (a game, a build, an
 //!   application), and the sessions of each, with their grace periods, statistics and series.
-//! - [`stability`]: events from the system logs, a [`Cursor`] to resume from, and the events the
-//!   service derives itself.
+//! - [`stability`]: events from the system logs, a [`Cursor`] to resume from, and the markers a
+//!   person leaves.
 //! - [`SourceReport`]: which sources work and why the others do not.
 //!
 //! A source that fails never stops the others: its readings are absent, nothing is defaulted
@@ -51,7 +51,6 @@ pub use privacy::Redactor;
 pub use report::{Availability, SourceLine, SourceReport};
 pub use session::{Context, Program, SeriesPoint, SeriesValue, SessionRecord};
 pub use stability::{
-    Cursor, CursorError, EventSource, Heartbeat, StabilityConfig, StabilityRead, StabilityReader,
-    Startup, SystemLogs,
+    Cursor, CursorError, EventSource, StabilityConfig, StabilityRead, StabilityReader, SystemLogs,
 };
 pub use tracker::{Live, Moment, Tracker, Update};

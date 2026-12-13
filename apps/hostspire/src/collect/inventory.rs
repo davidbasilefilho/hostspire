@@ -4,7 +4,7 @@ use crate::model::{
     Board, Cpu, Disk, Display, Event, EventKind, Gpu, Inventory, MemoryModule, Os, SecurityState,
     Severity, Software, Toolchain,
 };
-use hostspire_platform::InventoryReport;
+use hostspire_platform::{InventoryPart, InventoryReport};
 use time::OffsetDateTime;
 
 use crate::collect::privacy::Redactor;
@@ -17,6 +17,31 @@ pub struct InventoryCollection {
     pub inventory: Inventory,
     /// Which sources failed and why.
     pub report: SourceReport,
+    /// The lists of `inventory` that are empty because they could not be read, not because the
+    /// machine has none. [`keep_unreadable_from`](InventoryCollection::keep_unreadable_from) fills
+    /// them in from an earlier inventory.
+    pub unreadable: Vec<InventoryPart>,
+}
+
+impl InventoryCollection {
+    /// Puts the lists that could not be read back from the inventory read before, so that a read
+    /// that failed is neither stored as the machine having lost its disks, graphics cards or
+    /// memory, nor reported as a change that is undone when it works again. The caller does this
+    /// before it stores the inventory and compares it with the one before.
+    pub fn keep_unreadable_from(&mut self, previous: &Inventory) {
+        for part in &self.unreadable {
+            match part {
+                InventoryPart::Memory => self.inventory.memory.clone_from(&previous.memory),
+                InventoryPart::Gpus => self.inventory.gpus.clone_from(&previous.gpus),
+                InventoryPart::Disks => self.inventory.disks.clone_from(&previous.disks),
+                InventoryPart::Displays => self.inventory.displays.clone_from(&previous.displays),
+                InventoryPart::Software => self.inventory.software.clone_from(&previous.software),
+                InventoryPart::Toolchains => {
+                    self.inventory.toolchains.clone_from(&previous.toolchains);
+                }
+            }
+        }
+    }
 }
 
 /// Reads the inventory of this machine. This runs commands and reads system tables, so it is
@@ -118,6 +143,7 @@ pub fn convert(report: InventoryReport, redactor: &Redactor) -> InventoryCollect
     InventoryCollection {
         inventory,
         report: sources,
+        unreadable: report.unreadable,
     }
 }
 
@@ -324,6 +350,20 @@ pub fn changes(old: &Inventory, new: &Inventory, at: OffsetDateTime) -> Vec<Even
         &disks(old.disks.as_slice()),
         &disks(new.disks.as_slice()),
     );
+    unique_keys(events)
+}
+
+/// Gives the events that would share a key (two identical cards added at once have the same
+/// summary in the same second) a number each, because the store keeps one event for a key.
+fn unique_keys(mut events: Vec<Event>) -> Vec<Event> {
+    let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for event in &mut events {
+        let count = seen.entry(event.key.clone()).or_insert(0);
+        *count += 1;
+        if *count > 1 {
+            event.key = format!("{}-{count}", event.key);
+        }
+    }
     events
 }
 
@@ -448,6 +488,59 @@ mod tests {
         );
     }
 
+    // Mistake caught: two identical cards added at once given one key, so that the store, which
+    // keeps one event for a key, loses one of them.
+    #[test]
+    fn identical_parts_added_together_each_have_their_own_key() {
+        let old = inventory();
+        let mut new = inventory();
+        for _ in 0..2 {
+            new.gpus.push(Gpu {
+                name: "Twin GPU".to_owned(),
+                vram_bytes: None,
+                driver_version: None,
+            });
+        }
+        let events = changes(&old, &new, at());
+        assert_eq!(events.len(), 2);
+        assert_ne!(events[0].key, events[1].key);
+    }
+
+    // Mistake caught: a failed read of the disks or graphics cards (an empty list) stored as the
+    // machine having lost them, and reported as removed, then as added when the read works again;
+    // or a list that was read and is empty kept from the past, so that a part really removed
+    // is never noticed.
+    #[test]
+    fn a_list_that_could_not_be_read_keeps_the_earlier_one_and_one_that_was_read_does_not() {
+        let before = inventory();
+        let collection = |read: Inventory, unreadable: Vec<InventoryPart>| InventoryCollection {
+            inventory: read,
+            report: SourceReport::default(),
+            unreadable,
+        };
+
+        // The disks and the graphics cards could not be read: they come back, and nothing changed.
+        let mut read = before.clone();
+        read.disks.clear();
+        read.gpus.clear();
+        let mut failed = collection(read, vec![InventoryPart::Disks, InventoryPart::Gpus]);
+        failed.keep_unreadable_from(&before);
+        assert_eq!(failed.inventory, before);
+        assert!(changes(&before, &failed.inventory, at()).is_empty());
+
+        // The disks were read and there are none: that is the disk removed.
+        let mut read = before.clone();
+        read.disks.clear();
+        let mut removed = collection(read, vec![InventoryPart::Gpus]);
+        removed.keep_unreadable_from(&before);
+        assert!(removed.inventory.disks.is_empty());
+        let summaries: Vec<String> = changes(&before, &removed.inventory, at())
+            .into_iter()
+            .map(|event| event.summary)
+            .collect();
+        assert_eq!(summaries, vec!["disk removed: Example Disk".to_owned()]);
+    }
+
     // Mistake caught: the user's or the machine's name leaving in the inventory (a disk or
     // software named after them), or fields of the platform's inventory lost on the way to the
     // model's.
@@ -501,6 +594,7 @@ mod tests {
                 source: "smbios",
                 reason: "alice may not read it".to_owned(),
             }],
+            unreadable: vec![InventoryPart::Software],
         };
         let collection = convert(report, &redactor);
         let inventory = collection.inventory;
@@ -512,6 +606,7 @@ mod tests {
             Some("<user> Backup Disk")
         );
         assert_eq!(inventory.software[0].name, "Notes of <user>");
+        assert_eq!(collection.unreadable, vec![InventoryPart::Software]);
         assert_eq!(collection.report.problems().count(), 1);
         assert!(
             collection

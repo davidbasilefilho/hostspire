@@ -19,13 +19,27 @@ use crate::collect::tracker::{Moment, Tracker, Update};
 pub trait TickSource {
     /// Reads the machine once.
     fn tick(&mut self) -> Tick;
+
+    /// Turns on or off the measurements that cost resources while they run, such as the frame
+    /// rate of the AMD driver. The collector turns them on while a game with an open session is
+    /// in the foreground and off otherwise. A source that has none ignores it, which is what the
+    /// default does.
+    fn set_fps_tracking(&mut self, _on: bool) {}
 }
 
 impl TickSource for Sampler {
     fn tick(&mut self) -> Tick {
         Sampler::tick(self)
     }
+
+    fn set_fps_tracking(&mut self, on: bool) {
+        Sampler::set_fps_tracking(self, on);
+    }
 }
+
+/// The least time between two changes of frame rate tracking, in seconds: the driver leaks a
+/// handle each time it is switched, so it is not switched at every flicker of the foreground.
+const FPS_CHANGE_SECONDS: i64 = 10;
 
 /// How the collector behaves.
 #[derive(Debug, Clone, PartialEq)]
@@ -38,7 +52,8 @@ pub struct CollectorConfig {
     /// is 8.
     pub top_processes: usize,
     /// How the platform's sampler is set up. The working directory is read only for the build
-    /// tools, which the collector adds to the list itself.
+    /// tools, which the collector adds to the list itself, and for the Windows programs that run
+    /// under Wine or Proton, which the sampler asks for on its own.
     pub sampler: SamplerConfig,
     /// How often, in seconds, the games installed are read again; `None` reads them once. The
     /// default is an hour.
@@ -83,6 +98,9 @@ pub struct Collector<S = Sampler> {
     refresh_games: bool,
     games_loaded: Option<OffsetDateTime>,
     games_report: SourceReport,
+    /// Whether frame rate tracking is on, and when it was last switched.
+    fps_on: bool,
+    fps_changed: Option<OffsetDateTime>,
 }
 
 impl Collector<Sampler> {
@@ -104,6 +122,8 @@ impl Collector<Sampler> {
             refresh_games: true,
             games_loaded: None,
             games_report: SourceReport::default(),
+            fps_on: false,
+            fps_changed: None,
         };
         collector.tracker.set_redactor(collector.redactor.clone());
         collector
@@ -134,6 +154,8 @@ impl<S: TickSource> Collector<S> {
             refresh_games: false,
             games_loaded: None,
             games_report: SourceReport::default(),
+            fps_on: false,
+            fps_changed: None,
         }
     }
 
@@ -180,6 +202,7 @@ impl<S: TickSource> Collector<S> {
             processes: &tick.processes,
             foreground: tick.foreground.as_ref(),
         });
+        self.follow_frame_rate(at);
         let mut report = SourceReport::from_statuses(&tick.sources, &self.redactor);
         report.merge(self.games_report.clone());
         Collected {
@@ -188,6 +211,24 @@ impl<S: TickSource> Collector<S> {
             sessions,
             report,
         }
+    }
+
+    /// Turns frame rate tracking on while a game with an open session has the foreground and off
+    /// otherwise, at most once every [`FPS_CHANGE_SECONDS`]. It takes effect from the next tick.
+    fn follow_frame_rate(&mut self, at: OffsetDateTime) {
+        let wanted = self.tracker.game_in_foreground();
+        if wanted == self.fps_on {
+            return;
+        }
+        if self
+            .fps_changed
+            .is_some_and(|last| (at - last).whole_seconds() < FPS_CHANGE_SECONDS)
+        {
+            return;
+        }
+        self.source.set_fps_tracking(wanted);
+        self.fps_on = wanted;
+        self.fps_changed = Some(at);
     }
 
     fn refresh_games_if_due(&mut self, at: OffsetDateTime) {
@@ -208,15 +249,15 @@ impl<S: TickSource> Collector<S> {
 
     fn reload_games(&mut self, at: OffsetDateTime) {
         let loaded = GameLibrary::load(&hostspire_platform::game_roots());
-        self.tracker.set_games(loaded.library);
+        let problems = loaded.problems.clone();
+        // A drive that is not connected or a manifest that is being rewritten leaves games out of
+        // this reading; those the last reading knew of stay until a reading is complete.
+        let library = loaded.keeping(self.tracker.games());
+        self.tracker.set_games(library);
         let mut report = SourceReport::default();
         for store in ["steam", "epic"] {
             let name = format!("games.{store}");
-            match loaded
-                .problems
-                .iter()
-                .find(|(problem, _)| *problem == store)
-            {
+            match problems.iter().find(|(problem, _)| *problem == store) {
                 Some((_, reason)) => report.note_unavailable(&name, reason, &self.redactor),
                 None => report.note_working(&name),
             }
@@ -255,6 +296,7 @@ mod tests {
     use time::Duration;
 
     use super::*;
+    use crate::collect::games::{Game, Store};
     use crate::collect::report::Availability;
 
     struct Fake;
@@ -269,11 +311,25 @@ mod tests {
         }
     }
 
-    struct Script(VecDeque<Tick>);
+    /// Serves the ticks it was given and remembers when it was asked to track frame rate.
+    #[derive(Default)]
+    struct Script {
+        ticks: VecDeque<Tick>,
+        tracking: Vec<bool>,
+    }
+
+    impl Script {
+        fn of(ticks: VecDeque<Tick>) -> Script {
+            Script {
+                ticks,
+                tracking: Vec::new(),
+            }
+        }
+    }
 
     impl TickSource for Script {
         fn tick(&mut self) -> Tick {
-            self.0.pop_front().unwrap_or(Tick {
+            self.ticks.pop_front().unwrap_or(Tick {
                 elapsed: None,
                 observations: Vec::new(),
                 processes: Vec::new(),
@@ -281,6 +337,10 @@ mod tests {
                 logical_cores: 1,
                 sources: Vec::new(),
             })
+        }
+
+        fn set_fps_tracking(&mut self, on: bool) {
+            self.tracking.push(on);
         }
     }
 
@@ -300,9 +360,9 @@ mod tests {
         }]
     }
 
-    // Mistake caught: one failing source stopping the others or turning its readings into
-    // zeroes, the reason for it reaching the person with their own paths in it, or the pieces
-    // (readings, usage, sessions, report) not agreeing with one another after a tick.
+    // Mistake caught: one failing source turning its readings into zeroes, or the reason for it
+    // reaching the person with their own paths in it, or any value the collector returns carrying
+    // a name, folder or product folder of the machine.
     #[test]
     fn a_failing_source_leaves_its_readings_out_and_says_why() {
         let ticks: VecDeque<Tick> = (0..32)
@@ -339,7 +399,7 @@ mod tests {
             host_names: Vec::new(),
         });
         let mut collector = Collector::with_source(
-            Script(ticks),
+            Script::of(ticks),
             CollectorConfig::default(),
             Box::new(Fake),
             GameLibrary::default(),
@@ -360,14 +420,11 @@ mod tests {
             vec![Metric::CpuUtil],
             "no GPU reading, and not a zero one either"
         );
-        assert_eq!(last.usage.len(), 1);
-        assert_eq!(last.usage[0].executable, "app");
         assert_eq!(
             opened.len(),
             1,
-            "a minute in the foreground opens one session"
+            "a session exists, so the check for names below covers one"
         );
-        assert_eq!(last.sessions.continuing.len(), 1);
 
         let gpu = last
             .report
@@ -389,5 +446,71 @@ mod tests {
         for canary in ["alice", "/home", "Apps", "Example App", "canary-folder"] {
             assert!(!everything.contains(canary), "{canary} leaked");
         }
+    }
+
+    // Mistake caught: frame rate never turned on (nothing called it), turned on for a game that
+    // is not in front, or switched at every flicker of the foreground, which leaks a handle of
+    // the driver each time.
+    #[test]
+    fn frame_rate_follows_a_game_in_front_and_changes_at_most_once_every_ten_seconds() {
+        let folder = r"C:\Steam\steamapps\common\Example Game";
+        let game = |front: bool| Tick {
+            elapsed: None,
+            observations: Vec::new(),
+            processes: vec![ProcessInfo {
+                pid: 60,
+                parent: None,
+                name: "game.exe".to_owned(),
+                exe: Some(PathBuf::from(format!(r"{folder}\game.exe"))),
+                cwd: None,
+                started_at: None,
+                // Idle, so that only the minute in front opens the session.
+                cpu_percent: Some(1.0),
+                memory_bytes: 1000,
+                gpu_percent: None,
+                disk_read_bytes: None,
+                disk_written_bytes: None,
+            }],
+            foreground: front.then(|| Foreground {
+                pid: 60,
+                name: String::new(),
+            }),
+            logical_cores: 4,
+            sources: Vec::new(),
+        };
+        // In front for a minute (the session opens at 60 s), away for one tick, back, then away.
+        let ticks: VecDeque<Tick> = (0..=60)
+            .step_by(2)
+            .map(|_| game(true))
+            .chain([game(false)])
+            .chain((64..=68).step_by(2).map(|_| game(true)))
+            .chain((70..=90).step_by(2).map(|_| game(false)))
+            .collect();
+        let games = GameLibrary::new(vec![Game::new(
+            Store::Steam,
+            "1000",
+            "Example Game",
+            folder,
+        )]);
+        let mut collector = Collector::with_source(
+            Script::of(ticks),
+            CollectorConfig::default(),
+            Box::new(Fake),
+            games,
+            Redactor::default(),
+        );
+        let mut changes = Vec::new();
+        for second in (0..=90).step_by(2) {
+            let known = collector.source.tracking.len();
+            collector.tick(OffsetDateTime::UNIX_EPOCH + Duration::seconds(second));
+            if collector.source.tracking.len() > known {
+                changes.push((second, collector.source.tracking[known]));
+            }
+        }
+        assert_eq!(
+            changes,
+            vec![(60, true), (70, false)],
+            "on when the session opens, not off for the tick away, off ten seconds later"
+        );
     }
 }

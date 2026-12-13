@@ -12,13 +12,15 @@
 //! everything else.
 
 use std::collections::{BTreeMap, HashMap};
+use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::model::{Activity, ActivityKind};
 use hostspire_platform::{ExecutableInfo, ProcessInfo};
 
 use crate::collect::config::{Effect, Rules};
-use crate::collect::games::{GameLibrary, normalise};
+use crate::collect::games::{GameLibrary, is_steam_tool, normalise};
 use crate::collect::known;
 use crate::collect::session::Program;
 
@@ -35,36 +37,106 @@ pub trait Environment {
     fn describe(&mut self, exe: &Path) -> ExecutableInfo;
 }
 
-/// The real world: folders and executables on this machine. Answers are remembered, because
-/// neither a project nor an executable changes between two ticks.
+/// The real world: folders and executables on this machine. Answers are remembered so that a
+/// tick costs no file access, but only as long as they can be trusted: a project that was found
+/// stays, a folder without one is looked at again after a while (a `git init` comes later), and
+/// what an executable says holds only while the file keeps its size and modification time (a
+/// game updates in place).
 #[derive(Debug, Default)]
 pub struct SystemEnvironment {
-    projects: HashMap<PathBuf, Option<String>>,
-    executables: HashMap<PathBuf, ExecutableInfo>,
+    projects: HashMap<PathBuf, Project>,
+    executables: HashMap<PathBuf, (Stamp, ExecutableInfo)>,
 }
 
 /// The most answers remembered of each kind.
 const REMEMBERED: usize = 4096;
 
-impl Environment for SystemEnvironment {
-    fn project_of(&mut self, cwd: &Path) -> Option<String> {
+/// How long a folder that is no project is believed to be none.
+const PROJECT_RECHECK: Duration = Duration::from_secs(60);
+
+#[derive(Debug)]
+enum Project {
+    Found(String),
+    /// Looked for, and not found, at this moment.
+    Absent(Instant),
+}
+
+/// What tells that a file is the one that was read: its size and its modification time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Stamp {
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+fn stamp_of(path: &Path) -> Option<Stamp> {
+    let metadata = fs::metadata(path).ok()?;
+    Some(Stamp {
+        len: metadata.len(),
+        modified: metadata.modified().ok(),
+    })
+}
+
+impl SystemEnvironment {
+    fn project_at(
+        &mut self,
+        cwd: &Path,
+        now: Instant,
+        is_root: impl Fn(&Path) -> bool,
+    ) -> Option<String> {
+        match self.projects.get(cwd) {
+            Some(Project::Found(name)) => return Some(name.clone()),
+            Some(Project::Absent(since))
+                if now.saturating_duration_since(*since) < PROJECT_RECHECK =>
+            {
+                return None;
+            }
+            _ => {}
+        }
         if self.projects.len() >= REMEMBERED {
             self.projects.clear();
         }
-        self.projects
-            .entry(cwd.to_path_buf())
-            .or_insert_with(|| project_name(cwd, |folder| folder.join(".git").exists()))
-            .clone()
+        let found = project_name(cwd, is_root);
+        self.projects.insert(
+            cwd.to_path_buf(),
+            found.clone().map_or(Project::Absent(now), Project::Found),
+        );
+        found
     }
 
-    fn describe(&mut self, exe: &Path) -> ExecutableInfo {
+    fn describe_stamped(
+        &mut self,
+        exe: &Path,
+        stamp: Option<Stamp>,
+        read: impl FnOnce() -> ExecutableInfo,
+    ) -> ExecutableInfo {
+        // A file that cannot be examined is not remembered: it may be there next time.
+        let Some(stamp) = stamp else {
+            return read();
+        };
+        if let Some((seen, info)) = self.executables.get(exe)
+            && *seen == stamp
+        {
+            return info.clone();
+        }
         if self.executables.len() >= REMEMBERED {
             self.executables.clear();
         }
+        let info = read();
         self.executables
-            .entry(exe.to_path_buf())
-            .or_insert_with(|| hostspire_platform::executable_info(exe))
-            .clone()
+            .insert(exe.to_path_buf(), (stamp, info.clone()));
+        info
+    }
+}
+
+impl Environment for SystemEnvironment {
+    fn project_of(&mut self, cwd: &Path) -> Option<String> {
+        self.project_at(cwd, Instant::now(), |folder| folder.join(".git").exists())
+    }
+
+    fn describe(&mut self, exe: &Path) -> ExecutableInfo {
+        self.describe_stamped(exe, stamp_of(exe), || {
+            hostspire_platform::executable_info(exe)
+        })
     }
 }
 
@@ -102,12 +174,17 @@ enum Tag {
 
 struct Node<'a> {
     info: &'a ProcessInfo,
-    /// Lowercase name of the executable without extension.
+    /// Lowercase name of the program without extension.
     name: String,
     /// The normalised path of the executable.
     exe: Option<String>,
     /// The folder of the executable, when it is its own.
     install: Option<String>,
+    /// A Windows program that runs under Wine or Proton. Its executable is the loader of Wine,
+    /// the same file for every program and kept in the folder of the compatibility tool, so it
+    /// says nothing about the program: the name is the Windows executable's, which the system
+    /// gives the process, and the working directory tells which game it is.
+    loader: bool,
     game: Option<usize>,
     rule: Option<usize>,
     excluded: bool,
@@ -118,7 +195,13 @@ struct Node<'a> {
 
 impl<'a> Node<'a> {
     fn new(info: &'a ProcessInfo, games: &GameLibrary, rules: &Rules) -> Node<'a> {
-        let name = match &info.exe {
+        let loader = info
+            .exe
+            .as_deref()
+            .and_then(Path::file_name)
+            .is_some_and(|file| hostspire_platform::is_wine_loader(&file.to_string_lossy()));
+        let exe = info.exe.as_deref().filter(|_| !loader);
+        let name = match exe {
             Some(exe) => {
                 let stem = known::stem(exe);
                 if stem.is_empty() {
@@ -136,16 +219,24 @@ impl<'a> Node<'a> {
             },
             None => (None, false),
         };
-        let ignored = excluded
-            || (rule.is_none() && known::is_ignored_by_default(&name, info.exe.as_deref()));
+        // Steam's own tools (Proton, the runtimes) are never recorded, and nothing in their
+        // folders is a game; the Windows programs they run are, when their folder says so.
+        let tool = exe.is_some_and(is_steam_tool);
+        let ignored =
+            excluded || tool || (rule.is_none() && known::is_ignored_by_default(&name, exe));
+        let game = if loader {
+            info.cwd
+                .as_deref()
+                .and_then(|cwd| games.find_folder_index(cwd))
+        } else {
+            exe.and_then(|path| games.find_index(path))
+        };
         Node {
             info,
-            exe: info
-                .exe
-                .as_ref()
-                .map(|path| normalise(&path.to_string_lossy())),
-            install: info.exe.as_deref().and_then(known::install_folder),
-            game: info.exe.as_deref().and_then(|path| games.find_index(path)),
+            exe: exe.map(|path| normalise(&path.to_string_lossy())),
+            install: exe.and_then(known::install_folder),
+            loader,
+            game,
             build: known::is_build_tool(&name),
             host: known::is_host(&name),
             name,
@@ -153,6 +244,11 @@ impl<'a> Node<'a> {
             excluded,
             ignored,
         }
+    }
+
+    /// The executable of the program, when it is a file of its own (not Wine's loader).
+    fn executable(&self) -> Option<&PathBuf> {
+        self.info.exe.as_ref().filter(|_| !self.loader)
     }
 
     /// The program a game library or a rule says this is, if either does.
@@ -330,7 +426,7 @@ fn resolve(
     let first = *members.first()?;
     let exe = members
         .iter()
-        .find_map(|&member| nodes[member].info.exe.clone());
+        .find_map(|&member| nodes[member].executable().cloned());
     let found = |key: String, activity: Activity, name_from_product: bool| Found {
         program: Program {
             key,
@@ -678,6 +774,157 @@ mod tests {
         let processes = [process(1, 0, EXPLORER), parent, child];
         let found = run(&processes, &GameLibrary::default(), &Rules::default());
         assert_eq!(keys(&found), vec!["app:main"]);
+    }
+
+    // Mistake caught: a process seen between `fork` and `exec` keeping the program of its parent
+    // for as long as it lives, because the classifier remembered what it saw first.
+    #[test]
+    fn a_process_that_executes_another_program_is_that_program_from_then_on() {
+        let parent = process(2, 1, r"C:\Apps\Main\main.exe");
+        let before = [
+            process(1, 0, EXPLORER),
+            parent.clone(),
+            process(3, 2, r"C:\Apps\Main\main.exe"),
+        ];
+        let after = [
+            process(1, 0, EXPLORER),
+            parent,
+            process(3, 2, r"C:\Apps\Tool\tool.exe"),
+        ];
+        let found = run(&before, &GameLibrary::default(), &Rules::default());
+        assert_eq!(keys(&found), vec!["app:main"]);
+        let found = run(&after, &GameLibrary::default(), &Rules::default());
+        assert_eq!(keys(&found), vec!["app:main", "app:tool"]);
+    }
+
+    // Mistake caught: every Windows game under Proton merged into one program named after the
+    // compatibility tool (the loader of Wine lives in the tool's folder, which is a Steam app of
+    // its own), or a Windows program whose game cannot be found recorded as the tool.
+    #[test]
+    fn a_windows_game_under_proton_is_the_game_and_not_the_tool() {
+        let common = "/home/x/.steam/steamapps/common";
+        let loader = format!("{common}/Proton 9.0/files/bin/wine64-preloader");
+        let games = GameLibrary::new(vec![
+            Game::new(
+                Store::Steam,
+                "2805730",
+                "Proton 9.0",
+                &format!("{common}/Proton 9.0"),
+            ),
+            Game::new(
+                Store::Steam,
+                "1000",
+                "Example Game",
+                &format!("{common}/Example Game"),
+            ),
+            Game::new(
+                Store::Steam,
+                "2000",
+                "Other Game",
+                &format!("{common}/Other Game"),
+            ),
+        ]);
+        // A Windows program: the process takes the Windows executable's name, and its folder is
+        // where Wine runs it.
+        let windows = |pid: u32, parent: u32, name: &str, cwd: &str| {
+            let mut process = process(pid, parent, &loader);
+            process.name = name.to_owned();
+            process.cwd = Some(PathBuf::from(cwd));
+            process
+        };
+        let processes = vec![
+            windows(10, 1, "Game.exe", &format!("{common}/Example Game/bin")),
+            windows(11, 10, "Worker.exe", &format!("{common}/Example Game")),
+            windows(20, 1, "Other.exe", &format!("{common}/Other Game")),
+            // Not in any game's folder: the program's own name, never the tool's.
+            windows(30, 1, "Tool.exe", "/home/x/prefix/drive_c/tools"),
+            // What Wine itself runs, and the tool's own processes.
+            windows(40, 1, "services.exe", "/home/x/prefix/drive_c/windows"),
+            process(41, 1, &format!("{common}/Proton 9.0/files/bin/wineserver")),
+        ];
+        let found = run(&processes, &games, &Rules::default());
+        assert_eq!(
+            keys(&found),
+            vec!["app:tool", "steam:1000", "steam:2000"],
+            "no program named after the tool"
+        );
+        let game = &found[1];
+        assert_eq!(game.program.activity.name, "Example Game");
+        assert_eq!(game.program.activity.executable, "game");
+        assert_eq!(game.members, vec![0, 1]);
+        assert_eq!(game.exe, None, "the loader is not the game's executable");
+    }
+
+    // Mistake caught: what an executable says kept after the game updated in place, so that the
+    // version of every later session stays the old one; or the file read again at every session.
+    #[test]
+    fn what_an_executable_says_is_kept_only_while_the_file_is_the_same() {
+        let mut environment = SystemEnvironment::default();
+        let exe = Path::new("/games/example/game.bin");
+        let old = Stamp {
+            len: 10,
+            modified: Some(SystemTime::UNIX_EPOCH),
+        };
+        let new = Stamp {
+            len: 10,
+            modified: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(60)),
+        };
+        let mut reads = 0;
+        let mut ask = |environment: &mut SystemEnvironment, stamp: Option<Stamp>| {
+            environment.describe_stamped(exe, stamp, || {
+                reads += 1;
+                ExecutableInfo {
+                    product_name: None,
+                    version: Some(format!("read {reads}")),
+                }
+            })
+        };
+        assert_eq!(
+            ask(&mut environment, Some(old)).version.as_deref(),
+            Some("read 1")
+        );
+        assert_eq!(
+            ask(&mut environment, Some(old)).version.as_deref(),
+            Some("read 1"),
+            "the same file is not read again"
+        );
+        assert_eq!(
+            ask(&mut environment, Some(new)).version.as_deref(),
+            Some("read 2"),
+            "an updated file is"
+        );
+        assert_eq!(
+            ask(&mut environment, None).version.as_deref(),
+            Some("read 3"),
+            "a file that cannot be examined is never remembered"
+        );
+    }
+
+    // Mistake caught: a folder that had no Git root when it was first looked at believed to have
+    // none for ever, so that a project started in it is never named; or a project found asked
+    // about again at every tick.
+    #[test]
+    fn a_folder_without_a_project_is_looked_at_again_and_a_project_is_kept() {
+        let mut environment = SystemEnvironment::default();
+        let folder = Path::new("/work/example-project/crates");
+        let start = Instant::now();
+        let never = |_: &Path| false;
+        let git_init = |path: &Path| path.ends_with("example-project");
+        assert_eq!(environment.project_at(folder, start, never), None);
+        assert_eq!(
+            environment.project_at(folder, start + Duration::from_secs(1), git_init),
+            None,
+            "just looked at"
+        );
+        assert_eq!(
+            environment.project_at(folder, start + PROJECT_RECHECK, git_init),
+            Some("example-project".to_owned())
+        );
+        assert_eq!(
+            environment.project_at(folder, start + PROJECT_RECHECK, never),
+            Some("example-project".to_owned()),
+            "a project found is not asked about again"
+        );
     }
 
     // Mistake caught: the project taken from the wrong folder, or a path with no Git root given

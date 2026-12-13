@@ -5,7 +5,7 @@
 //! parsers take text, so fixtures test them on any system; [`GameLibrary::load`] reads the
 //! files.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -103,12 +103,83 @@ pub struct LoadedGames {
     /// The stores that could not be read, as `(store, reason)`. A store that is not installed is
     /// listed too, with that reason.
     pub problems: Vec<(&'static str, String)>,
+    /// The stores that were read only in part: a library folder (a drive that is not connected,
+    /// a folder being rewritten) or a manifest could not be read, so games of the store may be
+    /// missing from [`library`](LoadedGames::library). [`keeping`](LoadedGames::keeping) fills
+    /// them in from an earlier reading.
+    pub incomplete: Vec<Store>,
+}
+
+impl LoadedGames {
+    /// The library to use now: what was read, plus the games `previous` knew of in the stores that
+    /// were read only in part. A game of a store that was read in full and is no longer there was
+    /// uninstalled and is dropped, and a game found again under another folder keeps its new one.
+    ///
+    /// Without this a drive that is not connected for one reading turns the games on it into
+    /// ordinary programs, which splits the history of a game that runs at that moment.
+    #[must_use]
+    pub fn keeping(self, previous: &GameLibrary) -> GameLibrary {
+        let LoadedGames {
+            library,
+            incomplete,
+            ..
+        } = self;
+        if incomplete.is_empty() {
+            return library;
+        }
+        let mut games = library.games;
+        let known: HashSet<String> = games.iter().map(Game::key).collect();
+        games.extend(
+            previous
+                .games
+                .iter()
+                .filter(|game| incomplete.contains(&game.store) && !known.contains(&game.key()))
+                .cloned(),
+        );
+        GameLibrary::new(games)
+    }
+}
+
+/// Whether `path` lies in a folder of `steamapps/common` that holds a tool Steam installs to run
+/// games, not a game: a compatibility tool such as Proton, or a Steam Linux Runtime. A program
+/// that such a tool runs is the game's, wherever it finds the game; the tool itself is never one.
+pub(in crate::collect) fn is_steam_tool(path: &Path) -> bool {
+    let normal = normalise(&path.to_string_lossy());
+    normal
+        .split_once("/steamapps/common/")
+        .and_then(|(_, below)| below.split('/').next())
+        .is_some_and(is_tool_folder)
+}
+
+/// Whether `name`, the lowercase name of a folder of `steamapps/common`, is a Steam tool:
+/// `Proton 9.0`, `Proton - Experimental`, `Proton Hotfix`, `Proton EasyAntiCheat Runtime`,
+/// `SteamLinuxRuntime_sniper` and the like. A game whose name merely begins with `Proton` is not.
+fn is_tool_folder(name: &str) -> bool {
+    if name.starts_with("steamlinuxruntime") || name.starts_with("steam linux runtime") {
+        return true;
+    }
+    let Some(rest) = name.strip_prefix("proton") else {
+        return false;
+    };
+    let rest = match rest.chars().next() {
+        None => return true,
+        Some(first) if first.is_ascii_digit() => return true,
+        Some(' ' | '-' | '_') => rest.trim_start_matches([' ', '-', '_']),
+        Some(_) => return false,
+    };
+    rest.starts_with(|c: char| c.is_ascii_digit())
+        || ["experimental", "hotfix", "easyanticheat", "battleye"]
+            .iter()
+            .any(|word| rest.starts_with(word))
 }
 
 impl GameLibrary {
-    /// A library of `games`.
+    /// A library of `games`, without the tools that Steam installs beside them (see
+    /// [`is_steam_tool`]): they are Steam apps with a manifest, but no one plays them.
     #[must_use]
-    pub fn new(games: Vec<Game>) -> GameLibrary {
+    pub fn new(mut games: Vec<Game>) -> GameLibrary {
+        games
+            .retain(|game| !(game.store == Store::Steam && is_steam_tool(Path::new(&game.folder))));
         let mut by_folder = HashMap::new();
         for (position, game) in games.iter().enumerate() {
             by_folder.entry(game.folder.clone()).or_insert(position);
@@ -142,26 +213,46 @@ impl GameLibrary {
         None
     }
 
+    /// The position of the game whose install folder is `folder` or holds it. [`find_index`]
+    /// takes the path of a file, and so never matches the install folder itself.
+    ///
+    /// [`find_index`]: GameLibrary::find_index
+    #[must_use]
+    pub fn find_folder_index(&self, folder: &Path) -> Option<usize> {
+        self.by_folder
+            .get(&normalise(&folder.to_string_lossy()))
+            .copied()
+            .or_else(|| self.find_index(folder))
+    }
+
     /// Reads Steam and Epic from the folders `roots` names. A store that cannot be read is
-    /// listed in [`LoadedGames::problems`] and does not stop the other.
+    /// listed in [`LoadedGames::problems`] and does not stop the other; one that can be read only
+    /// in part is listed in [`LoadedGames::incomplete`].
     #[must_use]
     pub fn load(roots: &GameRoots) -> LoadedGames {
         let mut games = Vec::new();
         let mut problems = Vec::new();
+        let mut incomplete = Vec::new();
         match &roots.steam {
-            Some(steam) => {
-                if let Err(reason) = load_steam(steam, &mut games) {
+            Some(steam) => match load_steam(steam, &mut games) {
+                Ok(0) => {}
+                Ok(_) => incomplete.push(Store::Steam),
+                Err(reason) => {
                     problems.push(("steam", reason));
+                    incomplete.push(Store::Steam);
                 }
-            }
+            },
             None => problems.push(("steam", "Steam is not installed".to_owned())),
         }
         match &roots.epic_manifests {
-            Some(folder) => {
-                if let Err(reason) = load_epic(folder, &mut games) {
+            Some(folder) => match load_epic(folder, &mut games) {
+                Ok(0) => {}
+                Ok(_) => incomplete.push(Store::Epic),
+                Err(reason) => {
                     problems.push(("epic", reason));
+                    incomplete.push(Store::Epic);
                 }
-            }
+            },
             None => problems.push((
                 "epic",
                 "the Epic Games Launcher is not installed".to_owned(),
@@ -170,6 +261,7 @@ impl GameLibrary {
         LoadedGames {
             library: GameLibrary::new(games),
             problems,
+            incomplete,
         }
     }
 }
@@ -183,7 +275,10 @@ fn read_small(path: &Path) -> Result<String, String> {
     Ok(text)
 }
 
-fn load_steam(steam: &Path, games: &mut Vec<Game>) -> Result<(), String> {
+/// Reads the manifests of every library of `steam` into `games` and says how many sources (the
+/// list of libraries, a library folder, a manifest) could not be read. An error when none of them
+/// gave a game.
+fn load_steam(steam: &Path, games: &mut Vec<Game>) -> Result<usize, String> {
     let apps = steam.join("steamapps");
     let mut libraries = vec![steam.to_path_buf()];
     let mut unreadable = 0_usize;
@@ -232,11 +327,14 @@ fn load_steam(steam: &Path, games: &mut Vec<Game>) -> Result<(), String> {
             "{unreadable} Steam manifests or libraries could not be read"
         ));
     }
-    Ok(())
+    Ok(unreadable)
 }
 
-fn load_epic(folder: &Path, games: &mut Vec<Game>) -> Result<(), String> {
+/// Reads the manifests of the Epic Games Launcher into `games` and says how many could not be
+/// read. An error when the folder itself cannot be listed.
+fn load_epic(folder: &Path, games: &mut Vec<Game>) -> Result<usize, String> {
     let entries = fs::read_dir(folder).map_err(|error| error.to_string())?;
+    let mut unreadable = 0_usize;
     for entry in entries.flatten().take(MAX_MANIFESTS) {
         if entry
             .path()
@@ -245,18 +343,17 @@ fn load_epic(folder: &Path, games: &mut Vec<Game>) -> Result<(), String> {
         {
             continue;
         }
-        if let Ok(text) = read_small(&entry.path())
-            && let Some(app) = epic_manifest(&text)
-        {
-            games.push(Game::new(
+        match read_small(&entry.path()).map(|text| epic_manifest(&text)) {
+            Ok(Some(app)) => games.push(Game::new(
                 Store::Epic,
                 &app.app_name,
                 &app.display_name,
                 &app.install_location,
-            ));
+            )),
+            Ok(None) | Err(_) => unreadable += 1,
         }
     }
-    Ok(())
+    Ok(unreadable)
 }
 
 /// A Steam app manifest, reduced to what identifies the game.
@@ -681,6 +778,99 @@ mod tests {
         let nothing = GameLibrary::load(&GameRoots::default());
         assert!(nothing.library.games().is_empty());
         assert_eq!(nothing.problems.len(), 2);
+    }
+
+    // Mistake caught: the compatibility tool and the runtimes that Steam installs beside the
+    // games taken for games, which makes every game that runs under them one game named after the
+    // tool, or a game whose name begins with `Proton` taken for a tool.
+    #[test]
+    fn the_tools_steam_installs_are_not_games() {
+        let common = "/home/x/.steam/steamapps/common";
+        let library = GameLibrary::new(vec![
+            Game::new(
+                Store::Steam,
+                "2805730",
+                "Proton 9.0",
+                &format!("{common}/Proton 9.0"),
+            ),
+            Game::new(
+                Store::Steam,
+                "1493710",
+                "Proton Experimental",
+                &format!("{common}/Proton - Experimental"),
+            ),
+            Game::new(
+                Store::Steam,
+                "1628350",
+                "Steam Linux Runtime 3.0 (sniper)",
+                &format!("{common}/SteamLinuxRuntime_sniper"),
+            ),
+            Game::new(
+                Store::Steam,
+                "1",
+                "Proton Pulse",
+                &format!("{common}/Proton Pulse"),
+            ),
+            Game::new(
+                Store::Steam,
+                "2",
+                "Example Game",
+                &format!("{common}/Example Game"),
+            ),
+        ]);
+        let names: Vec<&str> = library.games().iter().map(|g| g.name.as_str()).collect();
+        assert_eq!(names, vec!["Proton Pulse", "Example Game"]);
+        assert!(is_steam_tool(Path::new(
+            "/home/x/.steam/steamapps/common/Proton 9.0/files/bin/wine64-preloader"
+        )));
+        assert!(!is_steam_tool(Path::new(
+            "/home/x/.steam/steamapps/common/Example Game/game.exe"
+        )));
+    }
+
+    // Mistake caught: a drive that is not connected at the hourly reading dropping its games from
+    // the library, which turns a game that is running into an ordinary program; or a game that
+    // was uninstalled staying for ever because the merge never lets go.
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn a_library_that_cannot_be_read_keeps_the_games_known_from_it() {
+        let temp = tempfile::tempdir().expect("a folder");
+        let steam = temp.path().join("steam");
+        let away = temp.path().join("away");
+        fs::create_dir_all(steam.join("steamapps")).expect("create");
+        let listing = format!(
+            "\"libraryfolders\" {{ \"0\" {{ \"path\" \"{}\" }} \"1\" {{ \"path\" \"{}\" }} }}",
+            steam.to_string_lossy().replace('\\', "\\\\"),
+            away.to_string_lossy().replace('\\', "\\\\")
+        );
+        fs::write(steam.join("steamapps/libraryfolders.vdf"), listing).expect("write");
+        fs::write(steam.join("steamapps/appmanifest_1000.acf"), MANIFEST).expect("write");
+        let previous = GameLibrary::new(vec![Game::new(
+            Store::Steam,
+            "2000",
+            "Second Game",
+            &away.join("steamapps/common/Second Game").to_string_lossy(),
+        )]);
+        let roots = GameRoots {
+            steam: Some(steam),
+            epic_manifests: None,
+        };
+
+        let loaded = GameLibrary::load(&roots);
+        assert_eq!(loaded.incomplete, vec![Store::Steam]);
+        let keys = |library: &GameLibrary| -> Vec<String> {
+            library.games().iter().map(Game::key).collect()
+        };
+        assert_eq!(
+            keys(&loaded.keeping(&previous)),
+            ["steam:1000", "steam:2000"]
+        );
+
+        // The drive is back and no longer holds the game: it was uninstalled, and is dropped.
+        fs::create_dir_all(away.join("steamapps")).expect("create");
+        let loaded = GameLibrary::load(&roots);
+        assert!(loaded.incomplete.is_empty(), "{:?}", loaded.incomplete);
+        assert_eq!(keys(&loaded.keeping(&previous)), ["steam:1000"]);
     }
 
     proptest::proptest! {
