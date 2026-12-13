@@ -5,6 +5,7 @@
 //! one is reported with the next step, and the others are still shown.
 
 use std::fs;
+use std::path::Path;
 
 use serde_json::{Value, json};
 
@@ -87,6 +88,17 @@ struct Database {
     schema: u32,
 }
 
+/// The size of the database with the changes that SQLite keeps beside it until it folds them in.
+fn size_on_disk(database: &Path) -> u64 {
+    let mut beside = database.as_os_str().to_owned();
+    beside.push("-wal");
+    [database, Path::new(&beside)]
+        .iter()
+        .filter_map(|path| fs::metadata(path).ok())
+        .map(|metadata| metadata.len())
+        .sum()
+}
+
 /// Runs the command.
 ///
 /// # Errors
@@ -103,7 +115,7 @@ pub fn run(ctx: &Context, out: &mut Output) -> Result<(), CliError> {
             Heartbeat::read(store)?,
             store.jobs()?,
             Some(Database {
-                bytes: fs::metadata(ctx.paths.database()).map_or(0, |meta| meta.len()),
+                bytes: size_on_disk(&ctx.paths.database()),
                 schema: store.schema_version()?,
             }),
         ),
@@ -120,6 +132,11 @@ pub fn run(ctx: &Context, out: &mut Output) -> Result<(), CliError> {
     let age = heartbeat.age(ctx.now);
     let available = daemon::update::available(&ctx.paths);
     let mut notes = Vec::new();
+    if let Some(reason) = daemon::update::attention(&ctx.paths) {
+        notes.push(format!(
+            "The service does not follow the installed command: {reason}"
+        ));
+    }
 
     let daemon_cell = if alive {
         let state = heartbeat

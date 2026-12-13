@@ -1,13 +1,12 @@
 //! What every command needs: where the files are, what time it is, and the database.
 
-use std::fs;
 use std::io;
 
 use time::OffsetDateTime;
 
 use crate::cli::error::CliError;
 use crate::config::Config;
-use crate::paths::Paths;
+use crate::paths::{Paths, replace_private};
 use crate::store::{Lifecycle, Store};
 
 /// How long the service may go without a heartbeat before it counts as not running. It writes one
@@ -53,10 +52,12 @@ impl Context {
     /// [`CliError::Io`] when the data folder cannot be made and [`CliError::Store`] when the
     /// database cannot be used.
     pub fn write_store(&self) -> Result<Store, CliError> {
-        fs::create_dir_all(self.paths.data_dir()).map_err(|source| CliError::Io {
-            action: "the data folder cannot be made; check that its parent is writable",
-            source,
-        })?;
+        self.paths
+            .create_private_folders()
+            .map_err(|source| CliError::Io {
+                action: "the data folder cannot be made; check that its parent is writable",
+                source,
+            })?;
         Ok(Store::open(self.paths.database())?)
     }
 
@@ -72,13 +73,9 @@ impl Context {
             action: "the configuration cannot be written; check that its folder is writable",
             source,
         };
-        if let Some(folder) = self.paths.config_file().parent() {
-            fs::create_dir_all(folder).map_err(io_error)?;
-        }
+        self.paths.create_private_folders().map_err(io_error)?;
         // A new file is renamed over the old one, so a failure leaves the old configuration.
-        let temporary = self.paths.config_file().with_extension("toml.new");
-        fs::write(&temporary, text).map_err(io_error)?;
-        fs::rename(&temporary, self.paths.config_file()).map_err(io_error)
+        replace_private(self.paths.config_file(), text.as_bytes()).map_err(io_error)
     }
 }
 
