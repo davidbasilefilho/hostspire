@@ -1,0 +1,36 @@
+{
+  "id": "assignment-0mxl4uav7-3k4h",
+  "intentId": "intent-0mxkpvqig-iwz7",
+  "intentRevision": 2,
+  "roleTask": "Reviewer.code",
+  "slug": "finish-the-interrupted-correctness",
+  "objective": "Finish the interrupted correctness review of the hostspire daemon",
+  "state": "Running",
+  "scope": [
+    "paths, config, exit, logging, service, bin and daemon under apps/hostspire/src, and tests/daemon. Scope, constraints and criteria of the brief of the interrupted assignment stand, read at the same commit; report what was already found and cover the rest"
+  ],
+  "constraints": [
+    "Nothing of the project is compiled, linted or tested on this machine, and nothing that starts mise, npx, ctx7 or node runs here: CI does it and the root sends back its errors",
+    "No absolute path, user name, email, or real hardware or game of the owner's machine in any file or in the report"
+  ],
+  "criteria": [
+    {
+      "text": "Each finding names file and line, the concrete input or state that triggers it, the wrong result and its severity, and is verified in the source; a suspicion that could not be verified is marked as such",
+      "blocking": true,
+      "dimension": "behavior"
+    }
+  ],
+  "evidence": [
+    "Findings ordered by severity, the areas read completely, and the areas not covered"
+  ],
+  "ownershipPaths": [],
+  "dependencies": [],
+  "independentFrom": [],
+  "followUpOf": "assignment-0mxkxs9q0-ssal",
+  "specialist": {
+    "model": "sonnet",
+    "effort": "xhigh",
+    "startedAt": "2026-12-13T00:55:49.123Z"
+  },
+  "createdAt": "2026-12-13T00:55:49.123Z"
+}
