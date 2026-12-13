@@ -205,7 +205,7 @@ pub struct Overview {
 fn seen<'a>(rows: &[&'a Timed], detail: impl Fn(&'a Timed) -> Option<&'a String>) -> Vec<String> {
     let mut found = Vec::new();
     for row in rows {
-        if let Some(value) = detail(*row)
+        if let Some(value) = detail(row)
             && !found.contains(value)
         {
             found.push(value.clone());
