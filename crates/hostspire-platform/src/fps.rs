@@ -83,6 +83,9 @@ pub(crate) trait FrameRate {
 /// How often the helper says the frame rate.
 const HELPER_PERIOD: Duration = Duration::from_secs(1);
 
+/// How long a helper whose input ended has to end by itself before it ends whatever it does.
+const HELPER_LEAVES: Duration = Duration::from_secs(2);
+
 /// Reads the frame rate and says it once a second on standard output, one number a line (`0` when
 /// the driver reports none), until standard input closes. The caller's program calls this when it
 /// is started as the helper that [`FpsHelper`] names, and does nothing else.
@@ -93,7 +96,12 @@ const HELPER_PERIOD: Duration = Duration::from_secs(1);
 /// not start, and [`FpsHelperError::Output`] when a number cannot be written.
 pub fn run_fps_helper() -> Result<(), FpsHelperError> {
     let mut reader = os::frame_rate().map_err(FpsHelperError::Unavailable)?;
-    let ended = watch_input(io::stdin());
+    let ended = watch_input(io::stdin(), || {
+        // `serve` hears the end of the input between two readings. A driver that never answers
+        // keeps it from that, and nothing else would end a helper whose program is gone.
+        thread::sleep(HELPER_LEAVES);
+        std::process::exit(0);
+    });
     serve(&mut *reader, &ended, io::stdout().lock(), HELPER_PERIOD)
 }
 
@@ -116,15 +124,19 @@ fn serve<W: Write>(
 }
 
 /// A receiver that is disconnected when `input` ends, which is how the helper learns that the
-/// program that started it is gone or has no more use for it.
-fn watch_input(mut input: impl Read + Send + 'static) -> Receiver<()> {
+/// program that started it is gone or has no more use for it. `then` runs after that, on the
+/// thread that watched.
+fn watch_input(
+    mut input: impl Read + Send + 'static,
+    then: impl FnOnce() + Send + 'static,
+) -> Receiver<()> {
     let (sender, receiver) = mpsc::channel::<()>();
     // A thread that cannot be started drops the sender with its closure, which reads as the end of
     // the input: a helper that cannot watch its input ends rather than outlive its program.
     let _ = thread::Builder::new()
         .name("fps-input".to_owned())
         .spawn(move || {
-            let _kept = sender;
+            let kept = sender;
             let mut buffer = [0_u8; 64];
             loop {
                 match input.read(&mut buffer) {
@@ -134,6 +146,8 @@ fn watch_input(mut input: impl Read + Send + 'static) -> Receiver<()> {
                     Err(_) => break,
                 }
             }
+            drop(kept);
+            then();
         });
     receiver
 }
@@ -538,7 +552,8 @@ mod tests {
     #[cfg_attr(miri, ignore)]
     fn the_helper_ends_when_its_input_closes() {
         let (input, hang_up) = io::pipe().expect("a pipe");
-        let ended = watch_input(input);
+        let (then, went_on) = mpsc::channel::<()>();
+        let ended = watch_input(input, move || drop(then.send(())));
         let (done, finished) = mpsc::channel::<()>();
         let worker = thread::spawn(move || {
             let mut output = Vec::new();
@@ -556,6 +571,10 @@ mod tests {
         assert!(
             finished.recv_timeout(Duration::from_secs(10)).is_ok(),
             "the helper did not end when its input closed"
+        );
+        assert!(
+            went_on.recv_timeout(Duration::from_secs(10)).is_ok(),
+            "nothing would end a helper whose driver does not answer"
         );
         let (cleanly, output) = worker.join().expect("the thread of the helper");
         assert!(cleanly);
