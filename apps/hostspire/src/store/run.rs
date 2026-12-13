@@ -121,20 +121,19 @@ pub(super) fn settle_shutdown(tx: &Connection, event: &Event) -> Result<bool, St
         return Ok(true);
     }
     // The machine may have been off for days, and the log may date its entry when it starts again.
-    let before_this_boot = get_ms(tx, "down_before")?
-        .map(from_ms)
-        .transpose()?
-        .is_some_and(|reported| (reported - boot).abs() <= SAME_BOOT);
-    let earliest = if before_this_boot && event.at >= boot - BOOT_SLACK {
-        i64::MIN
-    } else {
-        to_ms(event.at - REPORT_WINDOW)?
-    };
+    // Only the event that this boot's start stored is looked for that far back.
+    let of_this_boot = get_meta(tx, "down_before")?.filter(|_| event.at >= boot - BOOT_SLACK);
     let own: Option<(String, bool)> = tx
         .query_row(
-            "SELECT key, exported FROM event WHERE key LIKE ?1 AND at <= ?2 AND at >= ?3
+            "SELECT key, exported FROM event
+             WHERE key LIKE ?1 AND at <= ?2 AND (at >= ?3 OR key = ?4)
              ORDER BY at DESC LIMIT 1",
-            (format!("{MACHINE_DOWN_KEY}%"), to_ms(event.at)?, earliest),
+            (
+                format!("{MACHINE_DOWN_KEY}%"),
+                to_ms(event.at)?,
+                to_ms(event.at - REPORT_WINDOW)?,
+                of_this_boot,
+            ),
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?;
@@ -176,15 +175,16 @@ impl Store {
         let clean = get_meta(&tx, "clean_shutdown")?;
         let previous_boot = get_ms(&tx, "boot")?;
 
+        let same_boot = previous_boot
+            .map(from_ms)
+            .transpose()?
+            .is_some_and(|previous| (previous - boot).abs() <= SAME_BOOT);
+
         let previous = match (last_heartbeat, clean.as_deref()) {
             (None, _) => PreviousRun::First,
             (Some(_), Some("1")) => PreviousRun::Clean,
             (Some(ms), _) => {
                 let last_heartbeat = from_ms(ms)?;
-                let same_boot = previous_boot
-                    .map(from_ms)
-                    .transpose()?
-                    .is_some_and(|previous| (previous - boot).abs() <= SAME_BOOT);
                 if same_boot {
                     PreviousRun::ServiceKilled { last_heartbeat }
                 } else {
@@ -192,6 +192,11 @@ impl Store {
                 }
             }
         };
+
+        // The key of the event about the shutdown before this boot lasts as long as the boot.
+        if !same_boot {
+            tx.execute("DELETE FROM meta WHERE key = 'down_before'", [])?;
+        }
 
         if let PreviousRun::ServiceKilled { last_heartbeat }
         | PreviousRun::MachineWentDown { last_heartbeat } = previous
@@ -226,10 +231,10 @@ impl Store {
             // The log of the system may have reported the shutdown of the machine already, with more
             // to say about it; one event stands for it.
             let reported = machine_down && reported_by_system(&tx, last_heartbeat, boot)?;
-            if machine_down {
-                set_meta(&tx, "down_before", &to_ms(boot)?.to_string())?;
-            }
             if !reported {
+                if machine_down {
+                    set_meta(&tx, "down_before", &event.key)?;
+                }
                 tx.execute(
                     "INSERT INTO event (key, at, kind, severity, source, summary) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                      ON CONFLICT (key) DO NOTHING",
