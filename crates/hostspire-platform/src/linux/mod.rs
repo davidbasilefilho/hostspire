@@ -1123,6 +1123,7 @@ mod tests {
     // machine whose disks could not be listed is taken to have lost them; or a machine that
     // really has none (read, and empty) taken to be unreadable for ever.
     #[test]
+    #[cfg_attr(miri, ignore)]
     fn a_list_that_cannot_be_read_is_not_a_list_that_is_empty() {
         let dir = tempfile::tempdir().expect("temp dir");
         let root = dir.path();
@@ -1148,6 +1149,7 @@ mod tests {
     // Mistake caught: the version of the NVIDIA driver given to a card that does not run it, which
     // the session context then takes as the driver of the machine.
     #[test]
+    #[cfg_attr(miri, ignore)]
     fn the_nvidia_driver_version_goes_to_nvidia_cards_only() {
         let dir = tempfile::tempdir().expect("temp dir");
         let root = dir.path();

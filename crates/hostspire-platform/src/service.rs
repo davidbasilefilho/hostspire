@@ -398,6 +398,8 @@ mod tests {
                 let _: fn() -> Option<usize> = $os::open_handle_count;
                 let _: fn(&std::path::Path) -> crate::ExecutableInfo = $os::executable_info;
                 let _: fn() -> crate::GameRoots = $os::game_roots;
+                let _: fn(&str) -> Result<crate::SessionEnd, crate::SessionError> =
+                    $os::wait_for_session_end;
                 let _: fn(&ServiceSpec) -> Result<String, ServiceError> =
                     <$os::service::System as Mechanism>::registration;
                 let _: fn(&ServiceSpec) -> Result<InstallOutcome, ServiceError> =

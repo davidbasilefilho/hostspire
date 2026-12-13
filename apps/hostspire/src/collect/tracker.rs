@@ -1102,11 +1102,12 @@ mod tests {
             process(60, 1, &format!(r"{folder}\game.exe"), 30.0, 500),
             process(10, 1, APP, 1.0, 1000),
         ];
-        for seconds in (0..=40).step_by(2) {
+        // The processor use of the game makes it substantial after 30 s.
+        for seconds in (0..=28).step_by(2) {
             step(&mut tracker, seconds, &processes, Some(60), Vec::new());
             assert!(!tracker.game_in_foreground(), "no session yet at {seconds}");
         }
-        for seconds in (42..=70).step_by(2) {
+        for seconds in (30..=70).step_by(2) {
             step(&mut tracker, seconds, &processes, Some(60), Vec::new());
         }
         assert!(tracker.game_in_foreground());

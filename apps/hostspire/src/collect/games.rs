@@ -175,7 +175,7 @@ fn is_tool_folder(name: &str) -> bool {
 
 impl GameLibrary {
     /// A library of `games`, without the tools that Steam installs beside them (see
-    /// [`is_steam_tool`]): they are Steam apps with a manifest, but no one plays them.
+    /// `is_steam_tool`): they are Steam apps with a manifest, but no one plays them.
     #[must_use]
     pub fn new(mut games: Vec<Game>) -> GameLibrary {
         games
