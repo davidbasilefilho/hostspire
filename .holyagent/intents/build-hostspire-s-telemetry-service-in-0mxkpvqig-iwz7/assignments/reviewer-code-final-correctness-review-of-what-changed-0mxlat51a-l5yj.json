@@ -1,0 +1,42 @@
+{
+  "id": "assignment-0mxlat51a-l5yj",
+  "intentId": "intent-0mxkpvqig-iwz7",
+  "intentRevision": 2,
+  "roleTask": "Reviewer.code",
+  "slug": "final-correctness-review-of-what-changed",
+  "objective": "Final correctness review of what changed in the daemon, platform access and collection since the last review",
+  "state": "Running",
+  "scope": [
+    "git diff 202611d..ec71064 of apps/hostspire/src/{daemon,collect,bin}, src/{paths,config,exit,logging,service}.rs, crates/hostspire-platform and their tests; whether each repair does what its finding asked, and what it broke",
+    "Above all what cannot be tried twice on a person's machine: registering, stopping, the end of a Windows session, the update with its return to the previous copy, the frame rate helper, and processes left behind"
+  ],
+  "constraints": [
+    "Read the files at commit ec71064 with git show or in the tree, which is clean",
+    "Nothing of the project is compiled, linted or tested on this machine, and nothing that starts mise, npx or node runs here; CI does it on Windows, Linux and macOS",
+    "No absolute path, user name, email, or real hardware or game of the owner's machine in the report"
+  ],
+  "criteria": [
+    {
+      "text": "Each finding names file and line, the concrete input or state that triggers it, the wrong result and its severity, and is verified in the source; a suspicion that could not be verified is marked as such. Findings of taste are left out",
+      "blocking": true,
+      "dimension": "behavior"
+    }
+  ],
+  "evidence": [
+    "Findings ordered by severity, the areas read completely, and the areas not covered"
+  ],
+  "ownershipPaths": [],
+  "dependencies": [],
+  "independentFrom": [
+    "assignment-0mxl5gzi3-lgaz",
+    "assignment-0mxky1itn-gcqt",
+    "assignment-0mxl8ltd7-zl1t"
+  ],
+  "followUpOf": "assignment-0mxl4uav7-3k4h",
+  "specialist": {
+    "model": "sonnet",
+    "effort": "xhigh",
+    "startedAt": "2026-12-13T03:42:52.607Z"
+  },
+  "createdAt": "2026-12-13T03:42:52.607Z"
+}
