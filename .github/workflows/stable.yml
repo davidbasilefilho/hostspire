@@ -195,7 +195,7 @@ jobs:
   # The tag and the GitHub release, idempotently. Only this job writes to the repository.
   release:
     needs: [plan, package, attest]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.attest.result == 'success' || needs.plan.outputs.build != 'true') }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.attest.result == 'success' || needs.plan.outputs.build == 'false') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

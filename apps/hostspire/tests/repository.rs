@@ -626,7 +626,7 @@ esac
                 dependent += 1;
                 let condition = keys(job, "if").unwrap_or_default();
                 assert!(
-                    condition.contains("!cancelled() && needs."),
+                    condition.contains("!cancelled() && needs.") && condition.contains(".result "),
                     "{workflow}: a job with `needs` has the condition \"{condition}\""
                 );
             }
