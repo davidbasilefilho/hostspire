@@ -9,6 +9,9 @@
 //! Looking for a release and installing it are not failures when they cannot be done: the machine
 //! may be offline, so they are logged and tried again the next day. Only a swap that could not be
 //! made is an error of the job, because it keeps a new version from running.
+//!
+//! A new copy that is in place starts when the service restarts, which waits until no game or
+//! build runs, so that an update never splits a session in two.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -20,6 +23,7 @@ use super::{Restart, UPDATES, ensure_store};
 use crate::config::{Config, UpdateMode};
 use crate::daemon::blocking::{Blocking, offload};
 use crate::daemon::job::{BoxFuture, Context, Job, JobError, JobSpec};
+use crate::daemon::supervisor::Sanitizer;
 use crate::daemon::update::{self, Probe, RunVersion, UpdateError, Updater, updated_event};
 use crate::model::Event;
 use crate::store::Store;
@@ -39,10 +43,11 @@ pub(super) struct Updates {
     probe: Arc<dyn Probe>,
     busy: watch::Receiver<bool>,
     restart: mpsc::Sender<Restart>,
+    sanitize: Sanitizer,
     store: Blocking<Option<Store>>,
     /// Events of updates that the store does not have yet.
     unrecorded: Vec<Event>,
-    /// A new copy was put in place and the service has been asked to restart.
+    /// A new copy was put in place, and the service is to restart as soon as no game or build runs.
     restarting: bool,
 }
 
@@ -57,6 +62,7 @@ impl Updates {
         updater: Arc<Updater>,
         busy: watch::Receiver<bool>,
         restart: mpsc::Sender<Restart>,
+        sanitize: Sanitizer,
     ) -> Updates {
         Updates {
             spec: JobSpec {
@@ -71,9 +77,18 @@ impl Updates {
             probe: Arc::new(RunVersion),
             busy,
             restart,
+            sanitize,
             store: Blocking::new(None),
             unrecorded: Vec::new(),
             restarting: false,
+        }
+    }
+
+    /// Asks the life cycle to restart the service, unless a game or a build runs, which the
+    /// restart would split in two sessions. It asks again at every step until the service ends.
+    fn ask_to_restart(&self) {
+        if !*self.busy.borrow() {
+            let _ = self.restart.try_send(Restart);
         }
     }
 
@@ -101,11 +116,15 @@ impl Updates {
         let busy = *self.busy.borrow();
         let updater = Arc::clone(&self.updater);
         let plan = offload(move || updater.plan(now, auto, busy)).await?;
+        if !plan.lookup && plan.install.is_none() {
+            return Ok(());
+        }
         let cargo = update::cargo_program();
         if plan.lookup {
             let found = match update::latest_release(&cargo).await {
                 Ok(found) => found,
                 Err(error) => {
+                    let error = (self.sanitize)(&error.to_string());
                     tracing::warn!(%error, "the newest release could not be looked up; trying again tomorrow");
                     None
                 }
@@ -127,7 +146,8 @@ impl Updates {
             match update::install_release(&cargo, &version).await {
                 Ok(()) => tracing::info!(%version, "installed; the service switches to it shortly"),
                 Err(error) => {
-                    tracing::warn!(%error, "the release could not be installed; trying again tomorrow")
+                    let error = (self.sanitize)(&error.to_string());
+                    tracing::warn!(%error, "the release could not be installed; trying again tomorrow");
                 }
             }
         }
@@ -144,7 +164,7 @@ impl Job for Updates {
         Box::pin(async move {
             self.store_events().await?;
             if self.restarting {
-                let _ = self.restart.try_send(Restart);
+                self.ask_to_restart();
                 return Ok(());
             }
             let updater = Arc::clone(&self.updater);
@@ -161,7 +181,7 @@ impl Job for Updates {
                 ));
                 self.restarting = true;
                 self.store_events().await?;
-                let _ = self.restart.try_send(Restart);
+                self.ask_to_restart();
                 return Ok(());
             }
             if self.mode == UpdateMode::Off {

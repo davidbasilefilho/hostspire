@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 
 use hostspire::daemon::wake::{WakeDetector, wake_event};
 use hostspire::model::EventKind;
+use hostspire::store::{Period, Store};
 use time::OffsetDateTime;
 
 // Mistake caught: a sleep going unnoticed on a system whose monotonic clock stops while it
@@ -60,14 +61,29 @@ fn a_pause_is_noticed_by_whichever_clock_shows_it_and_a_clock_set_back_is_not_on
 }
 
 // Mistake caught: a wake recorded as something that reads as a failure, or recorded twice for the
-// same pause, which would double it in the history.
+// same pause, which would double it in the history, or two pauses a moment apart taken for one and
+// the second lost.
 #[test]
-fn a_wake_is_a_marker_and_one_pause_is_one_event() {
+#[cfg_attr(miri, ignore)]
+fn a_wake_is_a_marker_that_is_stored_once_per_pause() {
+    let root = tempfile::tempdir().unwrap();
+    let mut store = Store::open(root.path().join("history.db")).unwrap();
     let at = OffsetDateTime::UNIX_EPOCH + time::Duration::seconds(1_000);
+    let gap = Duration::from_secs(3600);
+    let everything = Period::new(OffsetDateTime::UNIX_EPOCH, at + time::Duration::days(1)).unwrap();
 
-    let first = wake_event(at, Duration::from_secs(3600));
-    let again = wake_event(at, Duration::from_secs(3600));
+    store.record_events(&[wake_event(at, gap)], None).unwrap();
+    store.record_events(&[wake_event(at, gap)], None).unwrap();
 
-    assert_eq!(first.kind, EventKind::Marker);
-    assert_eq!(first.key, again.key);
+    let stored = store.events(everything).unwrap();
+    assert_eq!(stored.len(), 1, "the same pause is one event");
+    assert_eq!(stored[0].kind, EventKind::Marker);
+
+    let next = at + time::Duration::seconds(5);
+    store.record_events(&[wake_event(next, gap)], None).unwrap();
+    assert_eq!(
+        store.events(everything).unwrap().len(),
+        2,
+        "another pause is another event"
+    );
 }

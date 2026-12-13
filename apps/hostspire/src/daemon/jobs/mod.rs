@@ -27,7 +27,7 @@ use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 
 use super::job::{Job, JobError};
-use super::supervisor::JobReport;
+use super::supervisor::{JobReport, Sanitizer};
 use super::update::Updater;
 use crate::collect::Redactor;
 use crate::config::Config;
@@ -93,6 +93,11 @@ pub(super) fn build(wiring: Wiring) -> Built {
         reports,
     } = wiring;
     let database = paths.database();
+    // What the jobs log themselves, such as the errors of a tool that they ran.
+    let sanitize: Sanitizer = {
+        let redactor = redactor.clone();
+        Arc::new(move |text: &str| redactor.text(text))
+    };
     let (events_sender, events_receiver) = mpsc::channel(HANDOVERS);
     let (inventory_sender, inventory_receiver) = watch::channel::<Option<Arc<Inventory>>>(None);
     // Until the sampling job says otherwise, something may be running.
@@ -136,6 +141,7 @@ pub(super) fn build(wiring: Wiring) -> Built {
             updater,
             busy_receiver,
             restart_sender,
+            sanitize,
         )));
     }
     Built {

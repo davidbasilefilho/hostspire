@@ -41,8 +41,12 @@ pub enum Step {
     Hang,
     /// Fails because another process holds the database for a moment.
     Busy,
-    /// Fails because the database cannot be used at all.
-    Corrupt,
+    /// Fails because one stored value cannot be read, which stays with that row.
+    BadRow,
+    /// Fails because the file is not a database, which nothing can cure while it stays.
+    NotADatabase,
+    /// Fails because a newer version wrote the database.
+    NewerDatabase,
 }
 
 /// What a test sees of a fake job after it ran.
@@ -100,9 +104,19 @@ impl Job for Fake {
                 Step::Busy => Err(JobError::Storage(StoreError::Busy(Box::new(
                     std::io::Error::other("held by another process"),
                 )))),
-                Step::Corrupt => Err(JobError::Storage(StoreError::Corrupt(
+                Step::BadRow => Err(JobError::Storage(StoreError::Corrupt(
                     "on purpose".to_owned(),
                 ))),
+                Step::NotADatabase => Err(JobError::Storage(StoreError::from(
+                    rusqlite::Error::SqliteFailure(
+                        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_NOTADB),
+                        None,
+                    ),
+                ))),
+                Step::NewerDatabase => Err(JobError::Storage(StoreError::NewerSchema {
+                    found: 99,
+                    supported: 1,
+                })),
             }
         })
     }
@@ -130,11 +144,23 @@ impl Fakes {
         }
     }
 
-    /// Adds a job and returns what the test can see of it.
+    /// Adds a job and returns what the test can see of it. A step may take an hour.
     pub fn job(
         &mut self,
         name: &'static str,
         interval: u64,
+        essential: bool,
+        script: &[Step],
+    ) -> Log {
+        self.limited(name, interval, 3600, essential, script)
+    }
+
+    /// Adds a job whose steps may take `limit` seconds, and returns what the test can see of it.
+    pub fn limited(
+        &mut self,
+        name: &'static str,
+        interval: u64,
+        limit: u64,
         essential: bool,
         script: &[Step],
     ) -> Log {
@@ -146,7 +172,7 @@ impl Fakes {
             spec: JobSpec {
                 name,
                 interval: Duration::from_secs(interval),
-                limit: Duration::from_secs(3600),
+                limit: Duration::from_secs(limit),
                 essential,
             },
             origin: self.origin,
@@ -154,6 +180,11 @@ impl Fakes {
             log: log.clone(),
         }));
         log
+    }
+
+    /// The jobs added so far, for a life cycle that runs them itself.
+    pub fn into_jobs(self) -> Vec<Box<dyn Job>> {
+        self.jobs
     }
 
     /// Starts the supervisor with the jobs added so far.

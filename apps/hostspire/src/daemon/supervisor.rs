@@ -7,12 +7,17 @@
 //!   interval makes the starts it missed collapse into one that follows at once, instead of piling
 //!   up, which is also what happens after the machine sleeps;
 //! - a step that fails, panics or exceeds its time limit is logged, counted and tried again after
-//!   a delay that grows from 1 s to 5 min and starts over after a step that works;
-//! - a job never affects another: failing, panicking or hanging stays inside its own task;
-//! - only a storage failure that cannot be recovered ends the service, which the supervisor
-//!   reports through [`Supervisor::fatal`] and leaves to the life cycle;
-//! - stopping cancels every job, lets each finish within a time budget and reports the ones that
-//!   did not.
+//!   a delay that grows from 1 s to 5 min and starts over after a step that works; once a job has
+//!   failed three times in a row it is tried no more often than its own interval;
+//! - a job never affects another: failing, panicking or hanging stays inside its own task, and a
+//!   job whose steps keep exceeding their limit is reported through [`Supervisor::stuck`], because
+//!   the thread of a step that was ended may still run;
+//! - only storage that cannot be used at all ends the service, and only when an essential job
+//!   finds it; the supervisor reports it through [`Supervisor::fatal`] and leaves the rest to the
+//!   life cycle;
+//! - stopping cancels every job and lets each finish within a time budget. The step of a job that
+//!   is not essential holds nothing that is unsaved, so it is dropped at once; the jobs that did
+//!   not finish in time are reported.
 
 use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -36,6 +41,13 @@ const LONGEST_RETRY: Duration = Duration::from_secs(300);
 
 /// The shortest interval a job can have; a zero interval would make a timer fail.
 const SHORTEST_INTERVAL: Duration = Duration::from_millis(1);
+
+/// How many failures in a row a job may have before it is no longer tried again sooner than its
+/// own interval.
+const QUICK_RETRIES: u32 = 2;
+
+/// How many steps in a row may exceed their limit before the job is reported as stuck.
+const STUCK_AFTER: u64 = 3;
 
 /// Removes what must not be logged or stored from the text of an error.
 pub type Sanitizer = Arc<dyn Fn(&str) -> String + Send + Sync>;
@@ -145,6 +157,19 @@ pub fn retry_delay(consecutive_failures: u32) -> Duration {
     Duration::from_secs(1_u64 << doublings).min(LONGEST_RETRY)
 }
 
+/// How long to wait before the step that follows `consecutive_failures` failures in a row, for a
+/// job that runs every `interval`: [`retry_delay`] for the first two, and then never less than the
+/// interval, so that a job that keeps failing does not run more often than one that works.
+#[must_use]
+pub fn retry_after(consecutive_failures: u32, interval: Duration) -> Duration {
+    let delay = retry_delay(consecutive_failures);
+    if consecutive_failures > QUICK_RETRIES {
+        delay.max(interval)
+    } else {
+        delay
+    }
+}
+
 /// Why the service cannot go on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Fatal {
@@ -154,6 +179,17 @@ pub struct Fatal {
     pub error: String,
 }
 
+/// A job whose steps keep exceeding their time limit. A step that is ended at its limit may leave
+/// the thread that did its work running, so such a job may never work again until the service
+/// restarts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stuck {
+    /// The job.
+    pub job: &'static str,
+    /// How many steps in a row have exceeded the limit; it is reported at every third.
+    pub timeouts: u64,
+}
+
 /// How stopping went.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct StopReport {
@@ -161,6 +197,10 @@ pub struct StopReport {
     pub unfinished: Vec<&'static str>,
     /// The jobs whose finishing failed, with why: what they held may not be saved.
     pub finish_errors: Vec<(&'static str, String)>,
+    /// The jobs that were in the middle of a step, held nothing unsaved because they are not
+    /// essential, and had the step dropped. Their work starts over at the next start of the
+    /// service, and they do not make the stop unclean.
+    pub dropped: Vec<&'static str>,
 }
 
 /// What a supervisor needs besides the jobs.
@@ -179,6 +219,7 @@ struct Shared {
     sanitize: Sanitizer,
     reports: watch::Sender<Vec<JobReport>>,
     fatal: watch::Sender<Option<Fatal>>,
+    stuck: watch::Sender<Option<Stuck>>,
 }
 
 impl Shared {
@@ -195,6 +236,8 @@ impl Shared {
 struct TaskEnd {
     name: &'static str,
     finish_error: Option<String>,
+    /// The step that ran when the service stopped was dropped.
+    dropped: bool,
 }
 
 /// Runs the jobs, each in its own task.
@@ -203,6 +246,7 @@ pub struct Supervisor {
     tasks: JoinSet<TaskEnd>,
     shared: Arc<Shared>,
     fatal: watch::Receiver<Option<Fatal>>,
+    stuck: watch::Receiver<Option<Stuck>>,
     names: Vec<&'static str>,
 }
 
@@ -221,11 +265,13 @@ impl Supervisor {
                 .collect(),
         );
         let (fatal_sender, fatal) = watch::channel(None);
+        let (stuck_sender, stuck) = watch::channel(None);
         let shared = Arc::new(Shared {
             clock: config.clock,
             sanitize: config.sanitize,
             reports: config.reports,
             fatal: fatal_sender,
+            stuck: stuck_sender,
         });
         let stop = CancellationToken::new();
         let context = Context {
@@ -241,11 +287,20 @@ impl Supervisor {
             tasks,
             shared,
             fatal,
+            stuck,
             names: specs.iter().map(|spec| spec.name).collect(),
         }
     }
 
-    /// Resolves when a job meets a storage failure that cannot be recovered. It never resolves
+    /// Where a job that keeps exceeding its time limit is reported, each time it has done so three
+    /// steps more. Await [`watch::Receiver::changed`] on the receiver and read the value; the
+    /// receiver is the caller's to keep, so that a report is never missed between two reads.
+    #[must_use]
+    pub fn stuck(&self) -> watch::Receiver<Option<Stuck>> {
+        self.stuck.clone()
+    }
+
+    /// Resolves when an essential job meets storage that cannot be used at all. It never resolves
     /// otherwise, so it belongs in a `select!` with the other reasons to stop.
     pub async fn fatal(&self) -> Fatal {
         let mut receiver = self.fatal.clone();
@@ -272,11 +327,15 @@ impl Supervisor {
         let deadline = Instant::now() + budget;
         let mut finished: Vec<&'static str> = Vec::new();
         let mut finish_errors = Vec::new();
+        let mut dropped = Vec::new();
         while let Ok(Some(joined)) = tokio::time::timeout_at(deadline, self.tasks.join_next()).await
         {
             match joined {
                 Ok(end) => {
                     finished.push(end.name);
+                    if end.dropped {
+                        dropped.push(end.name);
+                    }
                     if let Some(error) = end.finish_error {
                         finish_errors.push((end.name, error));
                     }
@@ -296,6 +355,7 @@ impl Supervisor {
         StopReport {
             unfinished,
             finish_errors,
+            dropped,
         }
     }
 }
@@ -338,9 +398,12 @@ async fn guarded(
 async fn run_job(mut job: Box<dyn Job>, context: Context, shared: Arc<Shared>) -> TaskEnd {
     let spec = job.spec();
     let name = spec.name;
-    let mut ticker = tokio::time::interval(spec.interval.max(SHORTEST_INTERVAL));
+    let interval = spec.interval.max(SHORTEST_INTERVAL);
+    let mut ticker = tokio::time::interval(interval);
     ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut consecutive: u32 = 0;
+    let mut timeouts: u64 = 0;
+    let mut dropped = false;
     loop {
         let go = if consecutive == 0 {
             tokio::select! {
@@ -352,7 +415,7 @@ async fn run_job(mut job: Box<dyn Job>, context: Context, shared: Arc<Shared>) -
             tokio::select! {
                 biased;
                 () = context.stop.cancelled() => false,
-                () = tokio::time::sleep(retry_delay(consecutive)) => true,
+                () = tokio::time::sleep(retry_after(consecutive, interval)) => true,
             }
         };
         if !go {
@@ -363,13 +426,30 @@ async fn run_job(mut job: Box<dyn Job>, context: Context, shared: Arc<Shared>) -
             let context = &context;
             Box::pin(async move { job.step(context).await })
         };
-        match guarded(step, spec.limit).await {
+        // The step of an essential job holds what is not saved yet, so the stop waits for it. The
+        // step of any other job holds nothing that cannot be done again, and is dropped, which
+        // also ends what it started.
+        let outcome = if spec.essential {
+            Some(guarded(step, spec.limit).await)
+        } else {
+            tokio::select! {
+                biased;
+                result = guarded(step, spec.limit) => Some(result),
+                () = context.stop.cancelled() => None,
+            }
+        };
+        let Some(outcome) = outcome else {
+            dropped = true;
+            break;
+        };
+        match outcome {
             Ok(()) => {
                 if consecutive > 0 {
                     // After a retry the interval starts over, instead of firing at once.
                     ticker.reset();
                 }
                 consecutive = 0;
+                timeouts = 0;
                 let now = shared.clock.now();
                 shared.update(name, |report| report.succeeded(now));
             }
@@ -379,13 +459,31 @@ async fn run_job(mut job: Box<dyn Job>, context: Context, shared: Arc<Shared>) -
                 tracing::warn!(
                     job = name,
                     failures = consecutive,
-                    retry_in_seconds = retry_delay(consecutive).as_secs(),
+                    retry_in_seconds = retry_after(consecutive, interval).as_secs(),
                     error = %text,
                     "a job step failed",
                 );
                 let now = shared.clock.now();
                 shared.update(name, |report| report.failed(now, text.clone()));
-                if error.is_fatal() {
+                if matches!(error, JobError::TimedOut { .. }) {
+                    timeouts += 1;
+                    if timeouts.is_multiple_of(STUCK_AFTER) {
+                        tracing::error!(
+                            job = name,
+                            timeouts,
+                            "a job keeps exceeding its time limit; the thread of a step that was ended may still be running"
+                        );
+                        let _ = shared.stuck.send_replace(Some(Stuck {
+                            job: name,
+                            timeouts,
+                        }));
+                    }
+                } else {
+                    timeouts = 0;
+                }
+                // Another job's storage failing is one more failure of that job: only what the
+                // service cannot do without ends it.
+                if spec.essential && error.is_fatal() {
                     let _ = shared.fatal.send_replace(Some(Fatal {
                         job: name,
                         error: text,
@@ -410,5 +508,9 @@ async fn run_job(mut job: Box<dyn Job>, context: Context, shared: Arc<Shared>) -
     };
     let now = shared.clock.now();
     shared.update(name, |report| report.enter(Lifecycle::Stopped, now));
-    TaskEnd { name, finish_error }
+    TaskEnd {
+        name,
+        finish_error,
+        dropped,
+    }
 }

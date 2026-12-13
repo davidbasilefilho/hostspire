@@ -6,10 +6,44 @@
 //! or replace an executable on their own: the only route to a new version is the installed
 //! command, which a person or `cargo binstall` replaces.
 //!
-//! What is remembered between runs is one small JSON file in the data folder, written by renaming
-//! a new file over the old one, so that a power cut leaves the old state or the new one.
+//! # Which copy is which
+//!
+//! The copy that runs is `hostspired`, and `hostspired-previous` is always the last copy that was
+//! confirmed as working, which is what a failed update goes back to. A copy is confirmed when
+//! every essential job has worked once ([`Updater::confirm`]); until then it is on trial, and the
+//! state says so (`pending`). Nothing replaces a copy that is on trial: neither the updater nor
+//! `service install` ([`place_copy`]) puts anything over it or over the previous one, so that the
+//! previous copy never becomes one that was not confirmed.
+//!
+//! A copy on trial has two starts to reach `running`, and every start counts, however early it
+//! ends and whatever the code: the start is counted before anything that can fail
+//! ([`Updater::starting`]). The start after those two puts the previous copy back. A copy that
+//! meets a failure that another start would not cure puts the previous one back at once
+//! ([`Updater::roll_back`]). Either way the version that failed is not tried again.
+//!
+//! # The installed command
+//!
+//! The installed command is run to ask its version and copied into the data folder, so it is only
+//! followed when nobody but the user can have changed it: its path is absolute and inside the
+//! user's home folder, and on Linux and macOS neither the file nor any folder from the home down
+//! to it can be written by the group or by others and all belong to the user. When it does not
+//! meet this the service does not run it, says so once in the log, and keeps the reason in the
+//! state for `hostspire status` to show ([`attention`]). Windows has no such mode bits, so there
+//! only the first two rules apply and the access rights that the profile folder gives are trusted.
+//!
+//! # The database
+//!
+//! Version 0.1.0 has no migration, so going back to the previous copy finds the database as that
+//! copy left it. The first release that changes the schema must keep a copy of the database before
+//! its new copy migrates it, and its return to the previous copy must put that copy back: the
+//! previous copy ends with [`Exit::Storage`](crate::exit::Exit::Storage) when it meets a schema
+//! newer than its own, and the service would stay down.
+//!
+//! What is remembered between runs is one small JSON file in the data folder, replaced as a whole
+//! by renaming a new file over the old one, under a lock that makes one process at a time change
+//! it: the service, the command line and a second instance that is leaving all write it.
 
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -21,9 +55,10 @@ use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
 use crate::model::{Event, EventKind, Severity};
-use crate::paths::Paths;
+use crate::paths::{Paths, create_private_dir, replace_private};
 
-/// How many starts a new copy gets to reach `running` before the previous one comes back.
+/// How many starts a new copy gets to reach `running`; the start after them puts the previous
+/// copy back.
 const MAX_STARTS: u32 = 2;
 
 /// The longest the installed command may take to say its version.
@@ -40,6 +75,9 @@ const DAY: time::Duration = time::Duration::days(1);
 
 /// The name of the package on crates.io.
 const PACKAGE: &str = "hostspire";
+
+/// What the previous copy is called when the copy that was replaced never said its version.
+const UNKNOWN_PREVIOUS: &str = "the previous copy";
 
 /// What keeps a child process from opening a console window on Windows.
 #[cfg(windows)]
@@ -93,6 +131,13 @@ struct Swap {
     starts: u32,
 }
 
+/// A return to the previous copy that the history does not know yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Returned {
+    failed: String,
+    restored: String,
+}
+
 /// What the installed command looked like when it was last looked at.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Seen {
@@ -120,8 +165,11 @@ impl Seen {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 struct State {
-    /// The swap that has not reached `running` yet.
+    /// The swap that has not reached `running` yet: the copy that runs is on trial.
     pending: Option<Swap>,
+    /// The version that last reached `running`, which is what the previous copy holds after the
+    /// next swap.
+    confirmed: Option<String>,
     /// A version that failed to start and is not tried again.
     skipped: Option<String>,
     /// The installed command as it was when last looked at.
@@ -132,6 +180,10 @@ struct State {
     last_install: Option<OffsetDateTime>,
     /// The newest stable release found, when it is newer than the running one.
     available: Option<String>,
+    /// A return to the previous copy that was made and is not in the history yet.
+    returned: Option<Returned>,
+    /// Why the installed command is not followed, when it is not.
+    refused: Option<String>,
 }
 
 fn load_state(paths: &Paths) -> State {
@@ -144,6 +196,46 @@ fn load_state(paths: &Paths) -> State {
     }
 }
 
+/// Runs `work` while this process holds the lock of the update state, so that the service, the
+/// command line and a second instance never change it in turn from the same starting point.
+fn locked<R>(
+    paths: &Paths,
+    work: impl FnOnce() -> Result<R, UpdateError>,
+) -> Result<R, UpdateError> {
+    create_private_dir(paths.data_dir()).map_err(UpdateError::State)?;
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(paths.update_lock())
+        .map_err(UpdateError::State)?;
+    file.lock().map_err(UpdateError::State)?;
+    // Closing the file releases the lock, whatever way `work` ends.
+    work()
+}
+
+/// Changes the state under the lock and writes it when the change made a difference.
+fn edit<R>(
+    paths: &Paths,
+    change: impl FnOnce(&mut State) -> Result<R, UpdateError>,
+) -> Result<R, UpdateError> {
+    locked(paths, || {
+        let mut state = load_state(paths);
+        let before = state.clone();
+        let result = change(&mut state)?;
+        if state != before {
+            save(paths, &state)?;
+        }
+        Ok(result)
+    })
+}
+
+fn save(paths: &Paths, state: &State) -> Result<(), UpdateError> {
+    let bytes = serde_json::to_vec_pretty(state)
+        .map_err(|error| UpdateError::State(io::Error::other(error)))?;
+    replace_private(&paths.update_state(), &bytes).map_err(UpdateError::State)
+}
+
 /// The newest stable release that the last lookup found and that is newer than this version, for
 /// `hostspire status` to report. It never looks anything up.
 #[must_use]
@@ -152,6 +244,13 @@ pub fn available(paths: &Paths) -> Option<String> {
     let state = load_state(paths);
     let latest = Version::parse(state.available.as_deref()?).ok()?;
     (latest > running).then(|| latest.to_string())
+}
+
+/// Why the service does not follow the installed command, when it does not, for
+/// `hostspire status` to report. The text names no path.
+#[must_use]
+pub fn attention(paths: &Paths) -> Option<String> {
+    load_state(paths).refused
 }
 
 /// Whether this process is the copy that the service registers, which is the only one that
@@ -169,8 +268,8 @@ pub fn is_registered_copy(paths: &Paths) -> bool {
 ///
 /// The error of the file system when the file cannot be written.
 pub fn write_installed_command(paths: &Paths, installed: &Path) -> io::Result<()> {
-    fs::write(
-        paths.installed_command(),
+    replace_private(
+        &paths.installed_command(),
         installed.to_string_lossy().as_bytes(),
     )
 }
@@ -179,6 +278,97 @@ fn installed_command(paths: &Paths) -> Option<PathBuf> {
     let text = fs::read_to_string(paths.installed_command()).ok()?;
     let line = text.lines().next()?.trim();
     (!line.is_empty()).then(|| PathBuf::from(line))
+}
+
+/// Why an installed command is not followed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Refusal {
+    NotAbsolute,
+    NoHome,
+    Outside,
+    OpenToOthers,
+}
+
+impl Refusal {
+    /// What to tell the person: what is wrong and what to do, without a path.
+    fn text(self) -> &'static str {
+        match self {
+            Refusal::NotAbsolute => {
+                "the installed command is not an absolute path, so it is not run; reinstall hostspire"
+            }
+            Refusal::NoHome => {
+                "the home folder of the user is unknown, so the installed command is not run; set the HOME variable"
+            }
+            Refusal::Outside => {
+                "the installed command is outside the home folder of the user, so it is not run; install hostspire with cargo for this user"
+            }
+            Refusal::OpenToOthers => {
+                "the installed command, or a folder above it in the home folder, can be changed by other users, so it is not run; remove their write access"
+            }
+        }
+    }
+}
+
+/// The installed command at `raw` as the file it is, when the service may run it: `Ok(None)` when
+/// there is no such file, and the reason when it is not to be trusted. `home` is the home folder
+/// of the user.
+fn trusted_command(raw: &Path, home: Option<&Path>) -> Result<Option<PathBuf>, Refusal> {
+    if !raw.is_absolute() {
+        return Err(Refusal::NotAbsolute);
+    }
+    let Some(home) = home.and_then(|home| fs::canonicalize(home).ok()) else {
+        return Err(Refusal::NoHome);
+    };
+    // Symbolic links are followed first, so that what is judged is where the file really is.
+    let Ok(command) = fs::canonicalize(raw) else {
+        return Ok(None);
+    };
+    if command == home || !command.starts_with(&home) {
+        return Err(Refusal::Outside);
+    }
+    if !closed_to_others(&command, &home) {
+        return Err(Refusal::OpenToOthers);
+    }
+    Ok(Some(command))
+}
+
+/// Whether the file at `file` and every folder from the one it is in up to `home` belong to the
+/// owner of `home` and cannot be written by anyone else. Write access of the group is fine when the
+/// group is the one that many Linux systems make for each user alone, with the number of the user.
+#[cfg(unix)]
+fn closed_to_others(file: &Path, home: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    let Ok(owner) = fs::metadata(home).map(|metadata| metadata.uid()) else {
+        return false;
+    };
+    let mut current = Some(file);
+    while let Some(path) = current {
+        let Ok(metadata) = fs::metadata(path) else {
+            return false;
+        };
+        let others = if metadata.gid() == owner {
+            0o002
+        } else {
+            0o022
+        };
+        if metadata.uid() != owner || metadata.mode() & others != 0 {
+            return false;
+        }
+        if path == home {
+            return true;
+        }
+        current = path.parent();
+    }
+    // The top was reached without meeting the home folder.
+    false
+}
+
+/// Windows decides who may write a file by access rights that the profile folder hands down, and
+/// those are the user's own.
+#[cfg(not(unix))]
+fn closed_to_others(_file: &Path, _home: &Path) -> bool {
+    true
 }
 
 /// How a copy of the daemon says its version.
@@ -263,8 +453,9 @@ pub enum Start {
         /// 1 for the first start of the new copy, 2 for the second.
         attempt: u32,
     },
-    /// The new copy did not reach `running` in its starts, so the previous copy was put back. The
-    /// caller must restart the service to run it.
+    /// The new copy did not reach `running` in its starts, or met a failure that another start
+    /// would not cure, so the previous copy was put back. The caller must restart the service to
+    /// run it.
     RolledBack {
         /// The version that failed; it is skipped from now on.
         failed: String,
@@ -297,6 +488,7 @@ pub struct Updater {
     paths: Paths,
     running: Version,
     cargo_home: Option<PathBuf>,
+    home: Option<PathBuf>,
 }
 
 impl Updater {
@@ -312,6 +504,7 @@ impl Updater {
             paths: paths.clone(),
             running,
             cargo_home: cargo_home(),
+            home: std::env::home_dir(),
         })
     }
 
@@ -323,23 +516,23 @@ impl Updater {
         self
     }
 
+    /// Takes `home` as the home folder of the user, inside which the installed command must be,
+    /// instead of the one the system names.
+    #[must_use]
+    pub fn with_home(mut self, home: impl Into<PathBuf>) -> Updater {
+        self.home = Some(home.into());
+        self
+    }
+
     /// The version that runs.
     #[must_use]
     pub fn running(&self) -> &Version {
         &self.running
     }
 
-    fn save(&self, state: &State) -> Result<(), UpdateError> {
-        let path = self.paths.update_state();
-        let temporary = path.with_extension("json.tmp");
-        let bytes = serde_json::to_vec_pretty(state)
-            .map_err(|error| UpdateError::State(io::Error::other(error)))?;
-        fs::write(&temporary, bytes).map_err(UpdateError::State)?;
-        fs::rename(&temporary, &path).map_err(UpdateError::State)
-    }
-
     /// Notes that the daemon starts, and puts the previous copy back when the new one has not
-    /// reached `running` in its starts.
+    /// reached `running` in its starts. It is the first thing the service does after taking the
+    /// instance lock, so that a start that fails at any later point still counts.
     ///
     /// # Errors
     ///
@@ -347,59 +540,104 @@ impl Updater {
     /// is recorded and the next start tries again, and [`UpdateError::State`] when the state
     /// cannot be written.
     pub fn starting(&self) -> Result<Start, UpdateError> {
-        let mut state = load_state(&self.paths);
-        let Some(swap) = state.pending.clone() else {
-            return Ok(Start::Normal);
-        };
-        if swap.to != self.running.to_string() {
-            // Another copy is running than the one that was swapped in: the swap was undone or
-            // overtaken, so there is nothing to watch.
-            state.pending = None;
-            self.save(&state)?;
-            return Ok(Start::Normal);
-        }
-        if swap.starts >= MAX_STARTS {
-            restore_executable(
-                &self.paths.service_executable(),
-                &self.paths.previous_executable(),
-            )?;
-            state.pending = None;
-            state.skipped = Some(swap.to.clone());
-            self.save(&state)?;
-            return Ok(Start::RolledBack {
-                failed: swap.to,
-                restored: swap.from,
+        edit(&self.paths, |state| {
+            let Some(swap) = state.pending.clone() else {
+                return Ok(Start::Normal);
+            };
+            if swap.to != self.running.to_string() {
+                // Another copy is running than the one that was swapped in: the swap was undone or
+                // overtaken, so there is nothing to watch.
+                state.pending = None;
+                return Ok(Start::Normal);
+            }
+            if swap.starts >= MAX_STARTS {
+                return self.undo(state, swap);
+            }
+            let attempt = swap.starts + 1;
+            state.pending = Some(Swap {
+                starts: attempt,
+                ..swap
             });
-        }
-        let attempt = swap.starts + 1;
-        state.pending = Some(Swap {
-            starts: attempt,
-            ..swap
-        });
-        self.save(&state)?;
-        Ok(Start::Trial { attempt })
+            Ok(Start::Trial { attempt })
+        })
     }
 
-    /// Notes that the daemon reached `running`, which ends the trial of a new copy. Returns whether
-    /// there was one.
+    /// Puts the previous copy back at once when this copy is on trial, because it met a failure
+    /// that another start would not cure, such as a configuration it cannot read or storage it
+    /// cannot use. [`Start::Normal`] when this copy is not on trial.
+    ///
+    /// # Errors
+    ///
+    /// As [`Updater::starting`].
+    pub fn roll_back(&self) -> Result<Start, UpdateError> {
+        edit(&self.paths, |state| match state.pending.clone() {
+            Some(swap) if swap.to == self.running.to_string() => self.undo(state, swap),
+            _ => Ok(Start::Normal),
+        })
+    }
+
+    /// Puts the previous copy in place of this one and remembers why.
+    fn undo(&self, state: &mut State, swap: Swap) -> Result<Start, UpdateError> {
+        restore_executable(
+            &self.paths.service_executable(),
+            &self.paths.previous_executable(),
+        )?;
+        state.pending = None;
+        state.skipped = Some(swap.to.clone());
+        state.returned = Some(Returned {
+            failed: swap.to.clone(),
+            restored: swap.from.clone(),
+        });
+        Ok(Start::RolledBack {
+            failed: swap.to,
+            restored: swap.from,
+        })
+    }
+
+    /// Notes that the daemon reached `running`, which ends the trial of a new copy and makes this
+    /// the copy that the next update keeps as the previous one. Returns whether there was a
+    /// trial.
     ///
     /// # Errors
     ///
     /// [`UpdateError::State`] when the state cannot be written.
     pub fn confirm(&self) -> Result<bool, UpdateError> {
-        let mut state = load_state(&self.paths);
-        if state.pending.take().is_none() {
-            return Ok(false);
-        }
-        self.save(&state)?;
-        Ok(true)
+        let running = self.running.to_string();
+        edit(&self.paths, |state| {
+            let trial = state.pending.take().is_some();
+            state.confirmed = Some(running);
+            Ok(trial)
+        })
     }
 
-    /// Looks at the installed command. When it changed and reports a higher version than the one
-    /// that runs, checks that the copy runs from its new place, puts it in place of the running
-    /// copy by renaming, keeping the running one, and says so. The caller restarts the service.
+    /// The failed and the restored version of a return to the previous copy that this copy was
+    /// put back by and that the history does not hold yet, to record as an event.
+    #[must_use]
+    pub fn unreported_return(&self) -> Option<(String, String)> {
+        load_state(&self.paths)
+            .returned
+            .map(|returned| (returned.failed, returned.restored))
+    }
+
+    /// Notes that the return to the previous copy is in the history.
     ///
-    /// A version that failed to start before is not tried again.
+    /// # Errors
+    ///
+    /// [`UpdateError::State`] when the state cannot be written.
+    pub fn return_reported(&self) -> Result<(), UpdateError> {
+        edit(&self.paths, |state| {
+            state.returned = None;
+            Ok(())
+        })
+    }
+
+    /// Looks at the installed command. When it is one to follow, changed and reports a higher
+    /// version than the one that runs, checks that the copy runs from its new place, puts it in
+    /// place of the running copy by renaming, keeping the running one, and says so. The caller
+    /// restarts the service.
+    ///
+    /// A version that failed to start before is not tried again, and nothing is replaced while
+    /// the running copy is not confirmed: the previous copy is the last one that was.
     ///
     /// # Errors
     ///
@@ -407,27 +645,57 @@ impl Updater {
     /// next call; [`UpdateError::Copy`], [`UpdateError::Replace`] and [`UpdateError::State`] when
     /// the new copy cannot be put in place, in which case the running copy is untouched.
     pub fn check_installed(&self, probe: &dyn Probe) -> Result<Option<Swapped>, UpdateError> {
-        let Some(installed) = installed_command(&self.paths) else {
+        let state = load_state(&self.paths);
+        let running = self.running.to_string();
+        if let Some(swap) = &state.pending {
+            // A copy is in place that has not been confirmed. If it is the one that runs, nothing
+            // replaces it before it works; if it is a newer one that this process does not run
+            // yet, the process only has to restart onto it.
+            return Ok(Version::parse(&swap.to)
+                .ok()
+                .filter(|to| *to > self.running)
+                .map(|to| Swapped {
+                    from: running,
+                    to: to.to_string(),
+                }));
+        }
+        let Some(raw) = installed_command(&self.paths) else {
             return Ok(None);
+        };
+        let installed = match trusted_command(&raw, self.home.as_deref()) {
+            Ok(Some(installed)) => {
+                self.note_refusal(&state, None)?;
+                installed
+            }
+            Ok(None) => return Ok(None),
+            Err(refusal) => {
+                self.note_refusal(&state, Some(refusal))?;
+                return Ok(None);
+            }
         };
         let Ok(metadata) = fs::metadata(&installed) else {
             return Ok(None);
         };
         let seen = Seen::of(&metadata);
-        let mut state = load_state(&self.paths);
         if state.seen.as_ref() == Some(&seen) {
             return Ok(None);
         }
         let found = probe.version_of(&installed)?;
         let skipped = state.skipped.as_deref() == Some(found.to_string().as_str());
         if found <= self.running || skipped {
-            state.seen = Some(seen);
-            self.save(&state)?;
+            edit(&self.paths, |state| {
+                state.seen = Some(seen);
+                Ok(())
+            })?;
+            return Ok(None);
+        }
+        if state.confirmed.as_deref() != Some(running.as_str()) {
+            // The previous copy would become one that never worked. The next call tries again.
             return Ok(None);
         }
         // The copy that will run is the one that was checked, from the place it will run from.
         let staged = self.paths.staged_executable();
-        fs::create_dir_all(self.paths.bin_dir()).map_err(|source| UpdateError::Copy {
+        create_private_dir(&self.paths.bin_dir()).map_err(|source| UpdateError::Copy {
             what: "the folder of the service's copies cannot be created",
             source,
         })?;
@@ -443,22 +711,53 @@ impl Updater {
                 "it was not used",
             ));
         }
-        replace_executable(
+        // The trial is written before the copy is put in place, so that a process that ends in
+        // between leaves a state that the next start reads as a swap that did not happen.
+        let swap = Swap {
+            from: running.clone(),
+            to: found.to_string(),
+            starts: 0,
+        };
+        edit(&self.paths, |state| {
+            state.pending = Some(swap.clone());
+            Ok(())
+        })?;
+        if let Err(error) = replace_executable(
             &self.paths.service_executable(),
             &staged,
             &self.paths.previous_executable(),
-        )?;
-        state.pending = Some(Swap {
-            from: self.running.to_string(),
-            to: found.to_string(),
-            starts: 0,
-        });
-        state.seen = Some(seen);
-        self.save(&state)?;
+        ) {
+            let _ = edit(&self.paths, |state| {
+                state.pending = None;
+                Ok(())
+            });
+            return Err(error.into());
+        }
+        edit(&self.paths, |state| {
+            state.seen = Some(seen);
+            Ok(())
+        })?;
         Ok(Some(Swapped {
-            from: self.running.to_string(),
+            from: running,
             to: found.to_string(),
         }))
+    }
+
+    /// Remembers why the installed command is not followed, or that it is again, and says so in
+    /// the log when that changes.
+    fn note_refusal(&self, state: &State, refusal: Option<Refusal>) -> Result<(), UpdateError> {
+        let text = refusal.map(Refusal::text);
+        if state.refused.as_deref() == text {
+            return Ok(());
+        }
+        match text {
+            Some(text) => tracing::warn!("{text}"),
+            None => tracing::info!("the installed command is followed again"),
+        }
+        edit(&self.paths, |state| {
+            state.refused = text.map(str::to_owned);
+            Ok(())
+        })
     }
 
     /// What to do about releases at `now`: look for the newest when a day has passed since the
@@ -468,12 +767,9 @@ impl Updater {
     pub fn plan(&self, now: OffsetDateTime, auto: bool, busy: bool) -> Plan {
         let state = load_state(&self.paths);
         let due = |at: Option<OffsetDateTime>| at.is_none_or(|at| (now - at).abs() >= DAY);
-        let install = if auto
-            && !busy
-            && due(state.last_install)
-            && installed_with_cargo(&self.paths, self.cargo_home.as_deref())
-        {
-            self.wanted(&state)
+        // The release comes first: cargo's record is only read when there is one to install.
+        let install = if auto && !busy && due(state.last_install) {
+            self.wanted(&state).filter(|_| self.installed_with_cargo())
         } else {
             None
         };
@@ -491,6 +787,27 @@ impl Updater {
         (available > self.running && available.pre.is_empty() && !skipped).then_some(available)
     }
 
+    /// Whether the installed command is one to follow, was put where `cargo` puts commands and
+    /// cargo's record of what it installed names hostspire, which is what `cargo install` and
+    /// `cargo binstall` both leave.
+    fn installed_with_cargo(&self) -> bool {
+        let (Some(home), Some(raw)) = (self.cargo_home.as_deref(), installed_command(&self.paths))
+        else {
+            return false;
+        };
+        let Ok(Some(installed)) = trusted_command(&raw, self.home.as_deref()) else {
+            return false;
+        };
+        let in_cargo_bin = installed
+            .parent()
+            .is_some_and(|folder| same_folder(folder, &home.join("bin")));
+        in_cargo_bin
+            && [".crates2.json", ".crates.toml"].iter().any(|name| {
+                fs::read_to_string(home.join(name))
+                    .is_ok_and(|text| text.contains(&format!("\"{PACKAGE} ")))
+            })
+    }
+
     /// Remembers that a lookup was made at `now`, and the newest stable release it found. `None`
     /// means that it found none or could not look, which keeps what was known before.
     ///
@@ -502,12 +819,13 @@ impl Updater {
         now: OffsetDateTime,
         latest: Option<&Version>,
     ) -> Result<(), UpdateError> {
-        let mut state = load_state(&self.paths);
-        state.last_lookup = Some(now);
-        if let Some(latest) = latest {
-            state.available = (*latest > self.running).then(|| latest.to_string());
-        }
-        self.save(&state)
+        edit(&self.paths, |state| {
+            state.last_lookup = Some(now);
+            if let Some(latest) = latest {
+                state.available = (*latest > self.running).then(|| latest.to_string());
+            }
+            Ok(())
+        })
     }
 
     /// Remembers that an installation was started at `now`, so that it is not tried again before a
@@ -517,10 +835,86 @@ impl Updater {
     ///
     /// [`UpdateError::State`] when the state cannot be written.
     pub fn record_install(&self, now: OffsetDateTime) -> Result<(), UpdateError> {
-        let mut state = load_state(&self.paths);
-        state.last_install = Some(now);
-        self.save(&state)
+        edit(&self.paths, |state| {
+            state.last_install = Some(now);
+            Ok(())
+        })
     }
+}
+
+/// What `service install` did with the service's copy of the daemon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Placed {
+    /// There was no copy, and now there is.
+    Created,
+    /// The copy is the same file already.
+    Unchanged,
+    /// The copy was replaced, the one that ran was kept as the previous one and the new one is on
+    /// trial.
+    Replaced,
+    /// A copy is on trial, and nothing is put over it or over the previous one. The installed
+    /// command is followed once the copy on trial works.
+    Deferred,
+}
+
+/// Puts a copy of `installed`, which is `version` of the daemon, where the service runs it from,
+/// under the lock of the update state. A running copy is replaced by renaming and kept as the
+/// previous one, and the new one is on trial; a copy that is on trial is left as it is, because
+/// the previous copy is the last one that worked.
+///
+/// # Errors
+///
+/// [`UpdateError::Copy`] when a file cannot be read, made or put in place,
+/// [`UpdateError::Replace`] when the system refuses the replacement and [`UpdateError::State`]
+/// when the state cannot be written.
+pub fn place_copy(paths: &Paths, installed: &Path, version: &str) -> Result<Placed, UpdateError> {
+    locked(paths, || {
+        let target = paths.service_executable();
+        create_private_dir(&paths.bin_dir()).map_err(|source| UpdateError::Copy {
+            what: "the folder of the service's copy cannot be created",
+            source,
+        })?;
+        let existing = fs::read(&target).ok();
+        let wanted = fs::read(installed).map_err(|source| UpdateError::Copy {
+            what: "the daemon executable cannot be read",
+            source,
+        })?;
+        if existing.as_deref() == Some(wanted.as_slice()) {
+            return Ok(Placed::Unchanged);
+        }
+        let state = load_state(paths);
+        if existing.is_some() && state.pending.is_some() {
+            return Ok(Placed::Deferred);
+        }
+        let staged = paths.staged_executable();
+        fs::copy(installed, &staged).map_err(|source| UpdateError::Copy {
+            what: "the daemon executable cannot be copied",
+            source,
+        })?;
+        if existing.is_none() {
+            fs::rename(&staged, &target).map_err(|source| UpdateError::Copy {
+                what: "the daemon executable cannot be put in place",
+                source,
+            })?;
+            return Ok(Placed::Created);
+        }
+        // The copy that is replaced is not on trial, so it is the one that worked.
+        let mut trial = state.clone();
+        trial.pending = Some(Swap {
+            from: state
+                .confirmed
+                .clone()
+                .unwrap_or_else(|| UNKNOWN_PREVIOUS.to_owned()),
+            to: version.to_owned(),
+            starts: 0,
+        });
+        save(paths, &trial)?;
+        if let Err(error) = replace_executable(&target, &staged, &paths.previous_executable()) {
+            let _ = save(paths, &state);
+            return Err(error.into());
+        }
+        Ok(Placed::Replaced)
+    })
 }
 
 /// The home of cargo: `CARGO_HOME` when it names an absolute path, `~/.cargo` otherwise.
@@ -539,22 +933,6 @@ fn same_folder(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// Whether the installed command was put where `cargo` puts commands and cargo's record of what
-/// it installed names hostspire, which is what `cargo install` and `cargo binstall` both leave.
-fn installed_with_cargo(paths: &Paths, home: Option<&Path>) -> bool {
-    let (Some(home), Some(installed)) = (home, installed_command(paths)) else {
-        return false;
-    };
-    let in_cargo_bin = installed
-        .parent()
-        .is_some_and(|folder| same_folder(folder, &home.join("bin")));
-    in_cargo_bin
-        && [".crates2.json", ".crates.toml"].iter().any(|name| {
-            fs::read_to_string(home.join(name))
-                .is_ok_and(|text| text.contains(&format!("\"{PACKAGE} ")))
-        })
-}
-
 /// The `cargo` to run: the one next to the installed commands when there is one.
 #[must_use]
 pub fn cargo_program() -> PathBuf {
@@ -565,7 +943,8 @@ pub fn cargo_program() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(name))
 }
 
-/// The newest stable release of hostspire on crates.io, which `cargo search` reports.
+/// The newest stable release of hostspire on crates.io, which `cargo search` reports. The command
+/// is ended when this future is dropped.
 ///
 /// # Errors
 ///
@@ -600,7 +979,8 @@ pub async fn latest_release(cargo: &Path) -> Result<Option<Version>, UpdateError
 }
 
 /// Installs `version` of hostspire with `cargo binstall`, the route a person uses. Only the
-/// archives that the project's own manifest names are used, and nothing is compiled.
+/// archives that the project's own manifest names are used, and nothing is compiled. The command
+/// is ended when this future is dropped.
 ///
 /// # Errors
 ///

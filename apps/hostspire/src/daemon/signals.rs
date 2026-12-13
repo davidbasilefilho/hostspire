@@ -1,5 +1,6 @@
-//! The reasons to stop that come from outside, all ending in one path: Ctrl+C, `SIGTERM`, the end of
-//! the session on Windows, and the stop of the service.
+//! The signals and console events that ask the service to stop: Ctrl+C, `SIGTERM`, `SIGINT` and
+//! `SIGHUP`. A Windows program without a console never receives the console events, so the end of
+//! the session and the request of `service stop` come through [`stop`](super::stop).
 
 use std::io;
 

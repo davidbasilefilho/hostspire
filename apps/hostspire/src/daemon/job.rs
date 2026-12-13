@@ -10,6 +10,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
+use rusqlite::ErrorCode;
 use time::OffsetDateTime;
 use tokio_util::sync::CancellationToken;
 
@@ -97,20 +98,39 @@ impl JobError {
         }
     }
 
-    /// Whether the service cannot go on: storage cannot be used at all (the database is
-    /// unreadable, the disk is full or a newer version wrote it). Another process holding the
-    /// database for a moment is not.
+    /// Whether storage cannot be used at all: the file is not a database, cannot be opened, is
+    /// read-only, the disk is full or fails, or a newer version wrote it. Only these end the
+    /// service, and only when the job that met one is essential. Every other failure is one that
+    /// can pass or that stays with its row or its job: another process holding the database, a
+    /// value that cannot be stored, a row that cannot be read, a constraint, a schema that is
+    /// older than this version.
     #[must_use]
     pub fn is_fatal(&self) -> bool {
-        matches!(
-            self,
-            JobError::Storage(
-                StoreError::Database(_)
-                    | StoreError::Corrupt(_)
-                    | StoreError::NewerSchema { .. }
-                    | StoreError::OlderSchema { .. }
-            )
-        )
+        match self {
+            JobError::Storage(error) => unusable(error),
+            _ => false,
+        }
+    }
+}
+
+/// Whether `error` says that the database cannot be used at all, whatever is tried again.
+pub(super) fn unusable(error: &StoreError) -> bool {
+    match error {
+        StoreError::NewerSchema { .. } => true,
+        StoreError::Database(source) => source
+            .downcast_ref::<rusqlite::Error>()
+            .and_then(rusqlite::Error::sqlite_error_code)
+            .is_some_and(|code| {
+                matches!(
+                    code,
+                    ErrorCode::NotADatabase
+                        | ErrorCode::CannotOpen
+                        | ErrorCode::ReadOnly
+                        | ErrorCode::DiskFull
+                        | ErrorCode::SystemIoFailure
+                )
+            }),
+        _ => false,
     }
 }
 

@@ -28,6 +28,11 @@ fn main() -> ExitCode {
     }
     match Paths::for_user() {
         Ok(paths) => run_service(paths).into(),
-        Err(_) => Exit::Failure.into(),
+        Err(error) => {
+            // No log folder is known, so standard error is the only place to say why. Starting
+            // again would not find the folders either, so this is not a failure to retry.
+            let _ = writeln!(std::io::stderr(), "hostspired: {error}");
+            Exit::Storage.into()
+        }
     }
 }

@@ -3,7 +3,12 @@
 //! One step is one tick of the collector: the readings of the machine, the biggest users of
 //! resources, and the sessions that opened, went on or closed. What a step takes from the
 //! collector is kept in the job until the store has it, so that a step that fails, or is ended at
-//! its time limit, loses nothing: the next step stores what was left first.
+//! its time limit, loses nothing: the next step stores what was left first. What the other jobs
+//! hand over (the events of the logs, the inventory) is taken from its channel only once the store
+//! is open, so that a step that cannot open it leaves it where it is.
+//!
+//! A session that goes on is stored every minute without its series, which is stored once when
+//! the session closes.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -17,7 +22,7 @@ use super::{Handover, SAMPLING, STABILITY_CURSOR};
 use crate::collect::{self, Collector, CollectorConfig};
 use crate::config::Config;
 use crate::daemon::blocking::Confined;
-use crate::daemon::convert::session_record;
+use crate::daemon::convert::{progress_record, session_record};
 use crate::daemon::job::{BoxFuture, Context, Job, JobError, JobSpec};
 use crate::model::{
     ActivityKind, Inventory, Metric, ProcessUsage, Reading, Sample, SessionOutcome, Uuid,
@@ -58,15 +63,17 @@ impl State {
         })
     }
 
-    /// Keeps the records for the store, and notes which kinds of programs are running.
+    /// Keeps the records for the store, and notes which kinds of programs are running. A session
+    /// that goes on is kept without its series; the one that closes replaces it with all of it.
     fn stage(&mut self, records: &[collect::SessionRecord]) {
         for record in records {
             if record.outcome == SessionOutcome::Open {
                 self.kinds.insert(record.id, record.program.activity.kind);
+                self.sessions.insert(record.id, progress_record(record));
             } else {
                 self.kinds.remove(&record.id);
+                self.sessions.insert(record.id, session_record(record));
             }
-            self.sessions.insert(record.id, session_record(record));
         }
     }
 
@@ -154,14 +161,43 @@ fn push_usage(readings: &mut Vec<Reading>, usage: &ProcessUsage) {
     }
 }
 
+/// What the thread of the job holds: the state once the store is open, and what the other jobs
+/// hand over, which is only taken once there is a state to give it to.
+struct Intake {
+    database: PathBuf,
+    collector: CollectorConfig,
+    state: Option<State>,
+    handovers: mpsc::Receiver<Handover>,
+    inventory: watch::Receiver<Option<Arc<Inventory>>>,
+}
+
+impl Intake {
+    /// One step: opens the state if it is not, takes what was handed over and ticks.
+    fn step(&mut self, now: OffsetDateTime) -> Result<bool, JobError> {
+        if self.state.is_none() {
+            // The configuration is copied only for an attempt to open, not for every tick.
+            self.state = Some(State::open(&self.database, self.collector.clone())?);
+        }
+        let Some(state) = self.state.as_mut() else {
+            return Err(JobError::failed("sampling", "the state was not opened"));
+        };
+        let mut incoming = Vec::new();
+        while let Ok(handover) = self.handovers.try_recv() {
+            incoming.push(handover);
+        }
+        let inventory = if self.inventory.has_changed().unwrap_or(false) {
+            self.inventory.borrow_and_update().clone()
+        } else {
+            None
+        };
+        state.tick(now, incoming, inventory)
+    }
+}
+
 /// The job that reads the machine and follows the programs on it.
 pub(super) struct Sampling {
     spec: JobSpec,
-    database: PathBuf,
-    collector: CollectorConfig,
-    state: Confined<Option<State>>,
-    handovers: mpsc::Receiver<Handover>,
-    inventory: watch::Receiver<Option<Arc<Inventory>>>,
+    intake: Confined<Intake>,
     busy: watch::Sender<bool>,
 }
 
@@ -173,6 +209,7 @@ impl Sampling {
         inventory: watch::Receiver<Option<Arc<Inventory>>>,
         busy: watch::Sender<bool>,
     ) -> Sampling {
+        let collector = config.collector_config();
         Sampling {
             spec: JobSpec {
                 name: SAMPLING,
@@ -180,11 +217,13 @@ impl Sampling {
                 limit: LIMIT,
                 essential: true,
             },
-            database,
-            collector: config.collector_config(),
-            state: Confined::new(SAMPLING, || None),
-            handovers,
-            inventory,
+            intake: Confined::new(SAMPLING, move || Intake {
+                database,
+                collector,
+                state: None,
+                handovers,
+                inventory,
+            }),
             busy,
         }
     }
@@ -197,30 +236,8 @@ impl Job for Sampling {
 
     fn step<'a>(&'a mut self, context: &'a Context) -> BoxFuture<'a, Result<(), JobError>> {
         Box::pin(async move {
-            let mut incoming = Vec::new();
-            while let Ok(handover) = self.handovers.try_recv() {
-                incoming.push(handover);
-            }
-            let inventory = if self.inventory.has_changed().unwrap_or(false) {
-                self.inventory.borrow_and_update().clone()
-            } else {
-                None
-            };
             let now = context.clock.now();
-            let database = self.database.clone();
-            let collector = self.collector.clone();
-            let busy = self
-                .state
-                .run(move |slot| -> Result<bool, JobError> {
-                    if slot.is_none() {
-                        *slot = Some(State::open(&database, collector)?);
-                    }
-                    let Some(state) = slot.as_mut() else {
-                        return Err(JobError::failed("sampling", "the state was not opened"));
-                    };
-                    state.tick(now, incoming, inventory)
-                })
-                .await??;
+            let busy = self.intake.run(move |intake| intake.step(now)).await??;
             let _ = self.busy.send_replace(busy);
             Ok(())
         })
@@ -229,9 +246,9 @@ impl Job for Sampling {
     fn finish<'a>(&'a mut self, context: &'a Context) -> BoxFuture<'a, Result<(), JobError>> {
         Box::pin(async move {
             let now = context.clock.now();
-            self.state
+            self.intake
                 // Taking the state also closes its store before the service goes on stopping.
-                .run(move |slot| match slot.take() {
+                .run(move |intake| match intake.state.take() {
                     Some(mut state) => state.finish(now),
                     None => Ok(()),
                 })

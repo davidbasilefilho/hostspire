@@ -144,9 +144,9 @@ impl Default for ActivitySettings {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct StorageSettings {
-    /// Days that raw readings are kept. The default is 7.
+    /// Days that raw readings are kept, at most 36 500. The default is 7.
     pub raw_days: u32,
-    /// Days that minute rollups are kept. The default is 400.
+    /// Days that minute rollups are kept, at most 36 500. The default is 400.
     pub rollup_days: u32,
     /// Minutes between two packings of finished hours. The default is 10.
     pub pack_interval_minutes: u32,
@@ -341,6 +341,9 @@ struct Section {
     doc: &'static str,
     keys: &'static [Key],
 }
+
+/// The most days that data may be kept: a hundred years.
+const MOST_DAYS: u32 = 36_500;
 
 const HEADER: &str = "hostspire configuration. Every key is shown with its default; remove a key to get the default.\nThe service reads this file when it starts.";
 
@@ -714,8 +717,20 @@ impl Config {
             "activity.background_grace_seconds",
             activity.background_grace_seconds,
         )?;
-        positive("storage.raw_days", self.storage.raw_days)?;
-        positive("storage.rollup_days", self.storage.rollup_days)?;
+        // A number of days that reaches past the dates the store can name would make every
+        // packing panic, and a hundred years is as good as for ever.
+        let days = |key: &str, value: u32| -> Result<(), ConfigError> {
+            positive(key, value)?;
+            if value > MOST_DAYS {
+                return Err(ConfigError::Invalid {
+                    key: key.to_owned(),
+                    problem: "must be at most 36500 days",
+                });
+            }
+            Ok(())
+        };
+        days("storage.raw_days", self.storage.raw_days)?;
+        days("storage.rollup_days", self.storage.rollup_days)?;
         positive(
             "storage.pack_interval_minutes",
             self.storage.pack_interval_minutes,

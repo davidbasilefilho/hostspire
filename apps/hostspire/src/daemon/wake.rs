@@ -1,8 +1,9 @@
 //! Telling that the machine slept, so that a gap in the history is never mistaken for a crash.
 //!
 //! The service keeps running through a sleep: nothing restarts and nothing is lost, but nothing
-//! is read either. The heartbeat notices that it was not run for much longer than its interval
-//! and the history records it, so the gap has an explanation next to it.
+//! is read either. A beat that runs at a steady pace, apart from any job that can fail and be
+//! tried again later, notices that it was not run for much longer than its interval and the
+//! history records it, so the gap has an explanation next to it.
 
 use std::time::{Duration, Instant};
 

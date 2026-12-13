@@ -7,20 +7,28 @@
 //!
 //! Installing registers the service and starts it. Installing again updates the registration and
 //! the copy and changes nothing else. Uninstalling removes the registration and the copy and keeps
-//! the data.
+//! the data. The service is one user's: installing as the administrator is refused, because the
+//! folders, the registration and the copy would belong to the wrong user.
+//!
+//! Stopping, restarting, installing and uninstalling first ask the running service to stop (see
+//! [`stop_instance`]) and wait for it, and only then call the system. That is the same on every
+//! system, and it is what makes the stop a clean one: a system that ends a program without a
+//! window by force would make every stop look like a crash.
 
 use std::env::consts::EXE_SUFFIX;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use hostspire_platform::{ServiceSpec, replace_executable};
+use hostspire_platform::ServiceSpec;
 
 pub use hostspire_platform::{InstallOutcome, Registration, RunState, ServiceStatus};
 
 use crate::config::{Config, ConfigError, UpdateMode};
-use crate::daemon::update;
-use crate::paths::Paths;
+use crate::daemon::VERSION;
+use crate::daemon::stop::stop_instance;
+use crate::daemon::update::{self, Placed, UpdateError};
+use crate::paths::{Paths, create_private_dir, replace_private};
 
 /// The name of the registration, the same on every system.
 pub const NAME: &str = "hostspire";
@@ -75,6 +83,14 @@ pub enum Error {
     /// The configuration could not be written.
     #[error(transparent)]
     Configuration(#[from] ConfigError),
+    /// The service's own copy of the executable could not be put in place.
+    #[error(transparent)]
+    Update(#[from] UpdateError),
+    /// The command runs as the administrator.
+    #[error(
+        "hostspire runs as the service of one user, and this command runs as the administrator, so the service would belong to the wrong user; run it again as the user who is to be measured"
+    )]
+    Administrator,
 }
 
 fn io_error(action: &'static str) -> impl Fn(io::Error) -> Error {
@@ -104,27 +120,35 @@ fn installed_daemon() -> Result<PathBuf, Error> {
 }
 
 /// Puts a copy of `installed` where the service runs it from: nothing is changed when the copy is
-/// already the same file, and a running copy is replaced by renaming.
+/// already the same file, a running copy is replaced by renaming and kept as the previous one, and
+/// a copy that is still on trial is left as it is (see [`update::place_copy`]).
 fn place_copy(paths: &Paths, installed: &Path) -> Result<InstallOutcome, Error> {
-    let target = paths.service_executable();
-    fs::create_dir_all(paths.bin_dir()).map_err(io_error(
-        "the folder of the service's copy cannot be created",
-    ))?;
-    let existing = fs::read(&target).ok();
-    let wanted = fs::read(installed).map_err(io_error("the daemon executable cannot be read"))?;
-    if existing.as_deref() == Some(wanted.as_slice()) {
-        return Ok(InstallOutcome::Unchanged);
-    }
-    let staged = paths.staged_executable();
-    fs::copy(installed, &staged).map_err(io_error("the daemon executable cannot be copied"))?;
-    if existing.is_some() {
-        replace_executable(&target, &staged, &paths.previous_executable())?;
-        Ok(InstallOutcome::Updated)
-    } else {
-        fs::rename(&staged, &target)
-            .map_err(io_error("the daemon executable cannot be put in place"))?;
-        Ok(InstallOutcome::Created)
-    }
+    Ok(match update::place_copy(paths, installed, VERSION)? {
+        Placed::Created => InstallOutcome::Created,
+        Placed::Replaced => InstallOutcome::Updated,
+        Placed::Unchanged | Placed::Deferred => InstallOutcome::Unchanged,
+    })
+}
+
+/// Whether this process runs as the administrator of a Linux or macOS machine, which is whose
+/// files it makes. Windows has no such user to refuse: the service is a task of the user who
+/// registers it, elevated or not.
+#[cfg(unix)]
+fn is_administrator() -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    // The owner of a file that this process makes is the user it runs as.
+    let marker = std::env::temp_dir().join(format!(".hostspire-{}", uuid::Uuid::new_v4().simple()));
+    let owner = fs::File::create_new(&marker)
+        .and_then(|file| file.metadata())
+        .map(|metadata| metadata.uid());
+    let _ = fs::remove_file(&marker);
+    matches!(owner, Ok(0))
+}
+
+#[cfg(not(unix))]
+fn is_administrator() -> bool {
+    false
 }
 
 /// Registers the service with a copy of the daemon of its own and starts it.
@@ -132,10 +156,14 @@ fn place_copy(paths: &Paths, installed: &Path) -> Result<InstallOutcome, Error> 
 /// `config` is the configuration that was loaded; with [`InstallOptions::auto_update`] it is
 /// written back with `updates = "auto"`.
 ///
+/// A service that runs is asked to stop first, so that the new copy starts from a stopped one.
+///
 /// # Errors
 ///
+/// [`Error::Administrator`] when the command runs as the administrator,
 /// [`Error::DaemonMissing`] when there is no `hostspired` next to this command,
-/// [`Error::Io`] when the copy or the file that names the installed command cannot be written,
+/// [`Error::Io`] when the file that names the installed command cannot be written,
+/// [`Error::Update`] when the copy cannot be put in place,
 /// [`Error::Configuration`] when the configuration cannot be written, and [`Error::Platform`] when
 /// the system refuses to register or start the service.
 pub fn install(
@@ -143,7 +171,15 @@ pub fn install(
     config: &Config,
     options: InstallOptions,
 ) -> Result<Installed, Error> {
+    if is_administrator() {
+        return Err(Error::Administrator);
+    }
     let installed = installed_daemon()?;
+    if !stop_instance(paths) {
+        // It did not end when asked, so the system ends it; nothing is registered yet on a first
+        // install, which is no reason to stop.
+        let _ = hostspire_platform::stop(NAME);
+    }
     let executable = place_copy(paths, &installed)?;
     update::write_installed_command(paths, &installed)
         .map_err(io_error("the installed command cannot be remembered"))?;
@@ -154,11 +190,11 @@ pub fn install(
             ..config.clone()
         };
         if let Some(folder) = paths.config_file().parent() {
-            fs::create_dir_all(folder).map_err(io_error(
+            create_private_dir(folder).map_err(io_error(
                 "the folder of the configuration cannot be created",
             ))?;
         }
-        fs::write(paths.config_file(), updated.to_toml()?)
+        replace_private(paths.config_file(), updated.to_toml()?.as_bytes())
             .map_err(io_error("the configuration cannot be written"))?;
     }
     let spec = spec(paths);
@@ -183,6 +219,8 @@ pub fn install(
 /// [`Error::Platform`] when the system refuses. The copies are removed as far as they can be: one
 /// that is still in use is left and goes with the data folder.
 pub fn uninstall(paths: &Paths) -> Result<(), Error> {
+    // Whether or not it ended when asked, the system ends what is left.
+    let _ = stop_instance(paths);
     hostspire_platform::uninstall(NAME)?;
     for file in [
         paths.service_executable(),
@@ -190,6 +228,9 @@ pub fn uninstall(paths: &Paths) -> Result<(), Error> {
         paths.previous_executable(),
         paths.installed_command(),
         paths.update_state(),
+        paths.update_lock(),
+        paths.stop_request(),
+        paths.watchdog(),
     ] {
         let _ = fs::remove_file(file);
     }
@@ -205,21 +246,25 @@ pub fn start(_paths: &Paths) -> Result<(), Error> {
     Ok(hostspire_platform::start(NAME)?)
 }
 
-/// Stops the service and keeps it stopped until [`start`].
+/// Asks the service to stop and waits for it to end, for at most twelve seconds, then keeps it
+/// stopped until [`start`]. A service that does not end when asked is ended by the system.
 ///
 /// # Errors
 ///
 /// [`Error::Platform`] when nothing is registered or the system refuses.
-pub fn stop(_paths: &Paths) -> Result<(), Error> {
+pub fn stop(paths: &Paths) -> Result<(), Error> {
+    // Whether or not it ended when asked, the system ends what is left.
+    let _ = stop_instance(paths);
     Ok(hostspire_platform::stop(NAME)?)
 }
 
-/// Stops the service and starts it again.
+/// Asks the service to stop and waits for it to end, then starts it again.
 ///
 /// # Errors
 ///
 /// As [`stop`] and [`start`].
-pub fn restart(_paths: &Paths) -> Result<(), Error> {
+pub fn restart(paths: &Paths) -> Result<(), Error> {
+    let _ = stop_instance(paths);
     Ok(hostspire_platform::restart(NAME)?)
 }
 

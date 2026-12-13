@@ -12,7 +12,7 @@ use tracing_appender::rolling::{RollingFileAppender, Rotation};
 
 use crate::collect::Redactor;
 use crate::config::{Config, LogLevel};
-use crate::paths::Paths;
+use crate::paths::{Paths, create_private_dir};
 
 /// The name of the log files: `hostspire.<date>.log`.
 const FILE_PREFIX: &str = "hostspire";
@@ -46,8 +46,9 @@ pub fn init_cli(verbosity: u8) {
 pub fn init_daemon(paths: &Paths, config: &Config) {
     let level = level_filter(config.logging.level);
     let keep = usize::try_from(config.logging.keep_days).unwrap_or(usize::MAX);
-    // The folder is created here so that a failure is a fallback, not a missing log.
-    let folder = std::fs::create_dir_all(paths.log_dir());
+    // The folder is created here so that a failure is a fallback, not a missing log. Only the user
+    // opens it, which also closes the files in it.
+    let folder = create_private_dir(&paths.log_dir());
     let appender = RollingFileAppender::builder()
         .rotation(Rotation::DAILY)
         .filename_prefix(FILE_PREFIX)
