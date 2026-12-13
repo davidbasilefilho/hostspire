@@ -73,7 +73,7 @@ The history of one program is a first-class question: total and foreground time,
 
 Events carry a stable deduplication key, so re-reading a log never duplicates them. Reading resumes from a stored cursor.
 
-- **Unclean shutdown**: a heartbeat with a clean-shutdown flag, combined with the boot time, distinguishes a machine that went down from a service that was killed.
+- **Unclean shutdown**: a heartbeat with a clean-shutdown flag, combined with the boot time, distinguishes a machine that went down from a service that was killed. When the log of the system reports the same shutdown, the two become one event.
 - **Windows** (Event Log, no elevation): WHEA hardware errors, Kernel-Power 41, bug checks, display driver resets, application crashes and hangs, disk errors.
 - **Linux** (journal, as far as the user can read): machine checks, EDAC, out-of-memory kills, kernel oops, GPU resets, I/O errors, core dumps.
 - **macOS**: crash, hang and panic reports.
@@ -83,7 +83,7 @@ Events carry a stable deduplication key, so re-reading a log never duplicates th
 
 ## Storage and retention
 
-Raw samples are kept for 7 days, minute rollups for 400 days; inventory, sessions with their 10 s series, and events are kept. Rollups store count, sum, min and max so that they can be merged into longer periods without error. Migrations are forward only and a newer schema is refused with a clear message. The first release that changes the schema must therefore keep a copy of the database before it migrates, and put it back when its update is undone: the previous version could not open the new one.
+Raw samples are kept for 7 days, minute rollups for 400 days; inventory, sessions with their 10 s series, and events are kept. What is too old is judged by the readings themselves and not by the clock alone, so a clock that jumps ahead deletes nothing. Rollups store count, sum, min and max so that they can be merged into longer periods without error. Migrations are forward only and a newer schema is refused with a clear message. The first release that changes the schema must therefore keep a copy of the database before it migrates, and put it back when its update is undone: the previous version could not open the new one.
 
 ## Synchronisation
 
@@ -101,13 +101,14 @@ machines/<machine-id>             written only by that machine
 ```
 
 - The machine id is a random UUID created on first run. A hardware fingerprint hash kept only locally detects a cloned disk and issues a new id, and with it a new branch.
-- An hour file is immutable once published. Late data for a published hour goes to a new `HH.<n>.json` file.
+- An hour file is immutable once published. Late data for a published hour goes to a new `HH.<n>.json` file, and so does anything else that would change one.
 - A push is always a fast-forward of the machine's own branch and never forced. If the remote branch holds commits this machine does not know, as after a restored backup, the machine continues from the remote tip and keeps its files. If it cannot, it stops synchronising and says so; it never rewrites the branch.
 - **Other machines are fetched only on request.** Synchronising uploads and downloads nothing else. `sync machines` lists the machines of the repository, and `sync pull <machine>` or `sync pull --all` fetches their current files without their history. `sessions`, `events` and `report` then take `--machine`.
 - **Data stays compressed on disk.** The service's clone has no checked-out files: it writes and reads Git objects, which Git compresses. JSON is produced once, at the cheapest moment. Nothing from the remote is written as a file; links and unexpected paths are ignored, and sizes are limited.
 - Files are plain JSON that a person can read on the Git host by choosing the machine's branch: named metrics, values in their real units, times in ISO 8601, and one series, session or event per line. Git compresses what it stores and sends, so compressing the files first would only hide them.
 - The service works in its own clone inside its data directory and never touches another repository. It refuses a remote that has content without the `.hostspire-data` marker.
 - Git runs without prompts and uses the person's existing credential helper. Commits use a neutral `hostspire` identity, set per command, so no personal address enters the data repository. Accepted remotes are `https://host/path` without credentials, query or fragment, `ssh://` and `user@host:path`; local paths, `file://`, `http://`, `git://`, `ext::` and a host starting with `-` are refused, after `insteadOf` rewrites are applied. Git runs with hooks, the file system monitor and terminal prompts off, and a timeout on every network call. `sync setup --create` makes a private repository and never a public one.
+- Each step hands over a bounded amount, so a backlog of months neither fills the memory nor holds the database. A name that only a newer version knows is skipped and counted, never a failure.
 - Default interval 15 minutes, with exponential backoff. Being offline is normal and never an error that stops collection. Only exported hours are marked as synced, after the push succeeded.
 - Raw samples, process names outside sessions and project names are not synced unless enabled.
 
