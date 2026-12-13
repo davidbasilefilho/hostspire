@@ -7,8 +7,7 @@
 //! hand over (the events of the logs, the inventory) is taken from its channel only once the store
 //! is open, so that a step that cannot open it leaves it where it is.
 //!
-//! A session that goes on is stored every minute without its series, which is stored once when
-//! the session closes.
+//! A session that goes on is stored every minute without its series, and every five minutes with it.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -22,7 +21,7 @@ use super::{Handover, SAMPLING, STABILITY_CURSOR};
 use crate::collect::{self, Collector, CollectorConfig};
 use crate::config::Config;
 use crate::daemon::blocking::Confined;
-use crate::daemon::convert::{progress_record, session_record};
+use crate::daemon::convert::session_record;
 use crate::daemon::frame_rate::frame_rate_helper;
 use crate::daemon::job::{BoxFuture, Context, Job, JobError, JobSpec};
 use crate::model::{
@@ -37,6 +36,10 @@ const MOST_PENDING_SAMPLES: usize = 300;
 /// How often the open sessions are stored again, so that a crash loses at most this much of them.
 const PROGRESS: time::Duration = time::Duration::seconds(60);
 
+/// How often that is done with the series of the sessions, so that a crash loses at most this much of
+/// them. The series is written whole, at a cost that grows with the session, so it is done less often.
+const SERIES_PROGRESS: time::Duration = time::Duration::minutes(5);
+
 /// The longest a step may take.
 const LIMIT: Duration = Duration::from_secs(30);
 
@@ -49,6 +52,7 @@ struct State {
     handovers: VecDeque<Handover>,
     kinds: HashMap<Uuid, ActivityKind>,
     progress: Option<OffsetDateTime>,
+    series_progress: Option<OffsetDateTime>,
 }
 
 impl State {
@@ -61,20 +65,20 @@ impl State {
             handovers: VecDeque::new(),
             kinds: HashMap::new(),
             progress: None,
+            series_progress: None,
         })
     }
 
-    /// Keeps the records for the store, and notes which kinds of programs are running. A session
-    /// that goes on is kept without its series; the one that closes replaces it with all of it.
+    /// Keeps the records for the store, and notes which kinds of programs are running. A record
+    /// without a series leaves the series that the store has of that session as it is.
     fn stage(&mut self, records: &[collect::SessionRecord]) {
         for record in records {
             if record.outcome == SessionOutcome::Open {
                 self.kinds.insert(record.id, record.program.activity.kind);
-                self.sessions.insert(record.id, progress_record(record));
             } else {
                 self.kinds.remove(&record.id);
-                self.sessions.insert(record.id, session_record(record));
             }
+            self.sessions.insert(record.id, session_record(record));
         }
     }
 
@@ -105,9 +109,15 @@ impl State {
         self.stage(&collected.sessions.opened);
         self.stage(&collected.sessions.closed);
         if self.progress.is_none_or(|last| now - last >= PROGRESS) {
-            // Without series, which stage() would leave out anyway: copying them every minute
-            // costs more with every minute that a session lasts.
-            let open = self.collector.open_progress();
+            let with_series = self
+                .series_progress
+                .is_none_or(|last| now - last >= SERIES_PROGRESS);
+            let open = if with_series {
+                self.series_progress = Some(now);
+                self.collector.open_sessions()
+            } else {
+                self.collector.open_progress()
+            };
             self.stage(&open);
             self.progress = Some(now);
         }

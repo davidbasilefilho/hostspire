@@ -363,7 +363,8 @@ fn series_of(points: usize, value: f64) -> SessionSeries {
     }
 }
 
-/// Catches a session series lost by a progress update or deleted by retention.
+/// Catches a session series lost by a progress update, by a crash of the machine or deleted by
+/// retention.
 #[test]
 #[cfg_attr(miri, ignore)]
 fn the_series_of_a_session_outlives_progress_updates_and_retention() {
@@ -397,6 +398,12 @@ fn the_series_of_a_session_outlives_progress_updates_and_retention() {
             .len(),
         60
     );
+    // A crash ends the session with the series that was stored last.
+    store.start_run(at(20, 0, 0), at(19, 0, 0)).unwrap();
+    store.start_run(at(20, 20, 0), at(20, 15, 0)).unwrap();
+    let interrupted = store.session_series(Uuid::from_u128(1)).unwrap();
+    assert_eq!(interrupted, Some(series_of(60, 10.0)));
+
     play.session.ended_at = Some(at(23, 0, 0));
     play.session.outcome = SessionOutcome::Ended;
     play.detail.series = Some(series_of(1080, 10.0));

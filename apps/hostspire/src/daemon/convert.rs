@@ -4,22 +4,11 @@ use crate::collect::{self, grid};
 use crate::model::Metric;
 use crate::store::{SessionDetail, SessionRecord, SessionSeries, Track};
 
-/// The record of a session that is over, as the store keeps it: the model's session, the stable
-/// identity of the program, the foreground time, the versions that surrounded it and its series.
+/// The record of a session as the store keeps it: the model's session, the stable identity of the
+/// program, the foreground time, the versions that surrounded it and its series. A record that came
+/// without a series has none here, and the store then leaves the one it has as it is.
 #[must_use]
 pub(super) fn session_record(record: &collect::SessionRecord) -> SessionRecord {
-    detailed(record, series(&record.series, record.series_seconds))
-}
-
-/// The record of a session that goes on: as [`session_record`] but without the series, which the
-/// store then leaves as it is. The series of a session is stored once, when the session closes;
-/// storing it at every progress update would cost more with every minute that the session lasts.
-#[must_use]
-pub(super) fn progress_record(record: &collect::SessionRecord) -> SessionRecord {
-    detailed(record, None)
-}
-
-fn detailed(record: &collect::SessionRecord, series: Option<SessionSeries>) -> SessionRecord {
     let detail = SessionDetail {
         program: record.program.key.clone(),
         foreground_seconds: whole_seconds(record.foreground_seconds),
@@ -30,7 +19,7 @@ fn detailed(record: &collect::SessionRecord, series: Option<SessionSeries>) -> S
             .or_else(|| record.program.version.clone()),
         driver_version: record.context.driver.clone(),
         system_version: record.context.system.clone(),
-        series,
+        series: series(&record.series, record.series_seconds),
     };
     SessionRecord {
         session: record.to_model(),

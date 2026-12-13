@@ -12,7 +12,7 @@ A graphical app, `hostspire-desktop`, with live and historical charts comes late
 - **Private by default.** It never records command lines, window titles, file contents, environment variables, IP or MAC addresses, user names or home paths. Serial numbers are not collected. Project names stay local unless the person opts in.
 - **Never touches another program.** It only observes from outside: it never reads or writes the memory of another process, injects code, installs a hook or draws over a window. On Windows it opens a process with the limited query right and nothing more, so that games with anti-cheat see nothing unusual. What cannot be known that way, such as the working directory of a program on Windows, stays unknown.
 - **Unsafe code in one place.** `hostspire` forbids `unsafe`. `hostspire-platform` denies it everywhere except in files named `ffi.rs`. Dependencies are not restricted.
-- **Survives failure.** One failing collector never stops the others. A crash or power cut loses at most the last few seconds and is itself recorded as an event.
+- **Survives failure.** One failing collector never stops the others. A crash or power cut is itself recorded as an event and loses little: the last few seconds of the readings, at most a minute of the statistics of a session that was open, and at most five minutes of its series, which the readings still hold.
 
 ## Layout
 
