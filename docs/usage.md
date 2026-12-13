@@ -49,13 +49,13 @@ The list holds crashes and hangs of programs, system crashes, hardware errors, g
 ## Times and output
 
 - `--since` and `--until` take a date (`2026-03-01`), a date and time (`2026-03-01T20:00`) or how long ago (`90m`, `12h`, `7d`, `2w`).
-- Every command takes `--json`, with the same outer fields: `hostspire`, `schema`, `command`, `generated_at`, `data` and `notes`. Times in it are UTC.
+- Every command but `run` takes `--json`, and `export` only in its JSON format, with the same outer fields: `hostspire`, `schema`, `command`, `generated_at`, `data` and `notes`. Times in it are UTC.
 - Results go to standard output, everything else to standard error. Colours are left out of a pipe and with `NO_COLOR`.
 
 | Exit code | Meaning |
 |---|---|
 | 0 | Done |
-| 1 | Something failed, or what you named was not found |
+| 1 | Something failed, the database was busy for too long, or what you named was not found |
 | 2 | The command line is wrong |
 | 3 | The configuration cannot be used |
 | 4 | Another instance is already recording |

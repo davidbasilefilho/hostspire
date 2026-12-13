@@ -1,6 +1,12 @@
 //! The command line: every command and option, as the help shows them.
 
+use clap::builder::{NonEmptyStringValueParser, RangedU64ValueParser};
 use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
+
+/// A count of things to show: showing none would look as if there were none.
+fn at_least_one() -> RangedU64ValueParser<usize> {
+    RangedU64ValueParser::new().range(1..)
+}
 
 /// When the output uses colour.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -110,7 +116,7 @@ pub struct WatchArgs {
 #[derive(Debug, Args)]
 pub struct SessionsArgs {
     /// Follow one program through its whole history, by name or by key
-    #[arg(long, value_name = "NAME")]
+    #[arg(long, value_name = "NAME", value_parser = NonEmptyStringValueParser::new())]
     pub app: Option<String>,
     /// Read the data of another machine, as listed by `sync machines` and fetched by `sync pull`
     #[arg(long, value_name = "ID")]
@@ -122,7 +128,7 @@ pub struct SessionsArgs {
     #[arg(long, value_name = "METRIC")]
     pub metric: Option<String>,
     /// Show at most this many sessions, the newest; the default is 20, and all of them with --json
-    #[arg(long, value_name = "N")]
+    #[arg(long, value_name = "N", value_parser = at_least_one())]
     pub limit: Option<usize>,
 }
 
@@ -136,7 +142,7 @@ pub struct EventsArgs {
     #[command(flatten)]
     pub period: PeriodArgs,
     /// Show at most this many events, the newest; the default is 50, and all of them with --json
-    #[arg(long, value_name = "N")]
+    #[arg(long, value_name = "N", value_parser = at_least_one())]
     pub limit: Option<usize>,
 }
 
@@ -144,7 +150,7 @@ pub struct EventsArgs {
 #[derive(Debug, Args)]
 pub struct ReportArgs {
     /// Follow one program through its whole history, by name or by key
-    #[arg(long, value_name = "NAME")]
+    #[arg(long, value_name = "NAME", value_parser = NonEmptyStringValueParser::new())]
     pub app: Option<String>,
     /// Read the data of another machine, as listed by `sync machines` and fetched by `sync pull`
     #[arg(long, value_name = "ID")]
@@ -191,7 +197,7 @@ pub struct ExportArgs {
     #[command(flatten)]
     pub period: PeriodArgs,
     /// Only the sessions of one program, and the events that ended them, by name or by key
-    #[arg(long, value_name = "NAME")]
+    #[arg(long, value_name = "NAME", value_parser = NonEmptyStringValueParser::new())]
     pub app: Option<String>,
     /// Only one metric, such as cpu.temp: its readings and minutes, and the statistics and series of sessions
     #[arg(long, value_name = "METRIC")]

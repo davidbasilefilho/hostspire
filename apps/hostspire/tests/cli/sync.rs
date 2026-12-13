@@ -3,6 +3,10 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
+use std::time::{Duration, SystemTime};
+
+use hostspire::store::Lifecycle;
+use time::OffsetDateTime;
 
 use super::common::{Home, seed};
 
@@ -78,6 +82,40 @@ fn a_preview_lists_what_would_be_published_and_changes_nothing() {
             serde_json::from_str(file["content"].as_str().unwrap()).unwrap();
         assert!(content.is_object(), "a file is plain JSON: {file}");
     }
+}
+
+// Mistake caught: a preview that follows a configuration changed a moment ago without a word, while
+// the service goes on publishing with the settings it started with, so that a person believes that
+// something stays on the machine that does not.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn a_preview_says_when_the_service_still_uses_older_settings() {
+    let home = Home::empty();
+    seed(&home);
+    let now = OffsetDateTime::now_utc();
+    home.store().heartbeat(now).unwrap();
+    home.store().set_state(Lifecycle::Running, now).unwrap();
+    let instance = home.data_dir().join("hostspire.instance");
+    fs::write(&instance, "an instance").unwrap();
+    let configuration = home.config_file();
+    fs::create_dir_all(configuration.parent().unwrap()).unwrap();
+    fs::write(&configuration, "[sync]\ninclude_processes = false\n").unwrap();
+    let started = SystemTime::now() - Duration::from_secs(600);
+    let written = |file: &Path, at: SystemTime| {
+        let file = fs::File::options().write(true).open(file).unwrap();
+        file.set_modified(at).unwrap();
+    };
+    let warned = || {
+        let envelope = home.envelope(&["sync", "preview", "--list"]);
+        envelope["notes"].to_string().contains("service restart")
+    };
+
+    written(&instance, started);
+    written(&configuration, started + Duration::from_secs(60));
+    assert!(warned(), "the file changed after the service started");
+
+    written(&configuration, started - Duration::from_secs(60));
+    assert!(!warned(), "the service started with this file");
 }
 
 // Mistake caught: a command that publishes, fetches or writes before synchronisation was set up,

@@ -21,12 +21,12 @@ The address is `https://host/path`, `ssh://` or `user@host:path`. A repository t
 hostspire sync preview
 ```
 
-It prints exactly the files that the next synchronisation would publish, and sends nothing.
+It prints exactly the files that the next synchronisation would publish, and sends nothing. It follows the configuration file as it is now, while the service keeps the settings it started with: after a change, run `hostspire service restart`. The preview says when that is due.
 
 | Leaves the machine | Stays, unless you turn it on |
 |---|---|
 | Minute averages of the readings | Readings of single programs outside sessions (`include_processes`) |
-| Sessions, with the names of the programs | Names of the projects you build (`include_projects`) |
+| Sessions, with the names of the programs and the curve of each reading | Names of the projects you build (`include_projects`) |
 | Events and inventories | |
 
 Raw readings never leave. Files are plain JSON, so anyone who can read the repository can read them: keep it private.

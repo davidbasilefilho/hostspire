@@ -125,7 +125,7 @@ pub(super) fn build(wiring: Wiring) -> Built {
         )),
         Box::new(packing::Packing::new(database.clone(), &config)),
     ];
-    if !config.sync.remote.trim().is_empty() {
+    if !config.sync.remote.is_empty() {
         jobs.push(Box::new(synchronisation::Synchronisation::new(
             &paths,
             &config,

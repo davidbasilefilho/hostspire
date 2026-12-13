@@ -4,8 +4,10 @@ use std::fs;
 
 use super::common::{Home, ORBIT, seed};
 
-// Mistake caught: a mistake in the command line ending with the code of a failure, or leaving a
-// half-written result on stdout, so that a script cannot tell a typo from a broken machine.
+// Mistake caught: a mistake in the command line ending with the code of a failure, or with a panic
+// for a time that no calendar holds, or leaving a half-written result on stdout, so that a script
+// cannot tell a typo from a broken machine; or a count of none and an empty name being taken, which
+// look like an empty history and like every program.
 #[test]
 #[cfg_attr(miri, ignore)]
 fn a_mistake_in_the_command_line_ends_with_code_2_and_prints_nothing_on_stdout() {
@@ -13,6 +15,11 @@ fn a_mistake_in_the_command_line_ends_with_code_2_and_prints_nothing_on_stdout()
 
     for args in [
         &["sessions", "--since", "last tuesday-ish"][..],
+        &["sessions", "--since", "99999999d"],
+        &["events", "--since", "9999-12-31"],
+        &["report", "--around", "9998-12-31", "--window", "7d"],
+        &["sessions", "--limit", "0"],
+        &["sessions", "--app", ""],
         &["status", "--no-such-flag"],
         &["export", "--format", "csv", "--json"],
         &["export", "--metric", "no.such.metric"],
@@ -29,9 +36,10 @@ fn a_mistake_in_the_command_line_ends_with_code_2_and_prints_nothing_on_stdout()
             run.stdout
         );
         assert!(
-            !run.stderr.trim().is_empty(),
-            "`{}` says nothing",
-            args.join(" ")
+            !run.stderr.trim().is_empty() && !run.stderr.contains("panicked"),
+            "`{}` says: {}",
+            args.join(" "),
+            run.stderr
         );
     }
 }

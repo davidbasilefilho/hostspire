@@ -14,7 +14,7 @@ use crate::cli::error::CliError;
 use crate::cli::history::{self, Timed};
 use crate::cli::output::format::{self, Clock, name_of, series_name, utc};
 use crate::cli::output::{Cell, Column, Output, Page, Style, Table, Tone};
-use crate::cli::period::{parse_duration, parse_range, parse_when, whole};
+use crate::cli::period::{in_range, parse_duration, parse_range, parse_when, whole};
 use crate::cli::program::{self, Change, Overview};
 use crate::model::{EventKind, Metric, SeriesStats, SessionOutcome, Stats};
 use crate::store::{Period, PeriodSummary};
@@ -65,7 +65,9 @@ fn periods(
                 "give a length such as 3d or 12h",
             ));
         }
-        return Ok((Period::new(at - window, at)?, Period::new(at, at + window)?));
+        let start = in_range(at.checked_sub(window))?;
+        let end = in_range(at.checked_add(window))?;
+        return Ok((Period::new(start, at)?, Period::new(at, end)?));
     }
     match (&args.first, &args.second) {
         (Some(first), Some(second)) => Ok((

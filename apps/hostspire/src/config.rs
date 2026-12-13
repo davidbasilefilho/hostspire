@@ -554,9 +554,11 @@ impl Config {
         if let Some(error) = unknown_key(&table) {
             return Err(error);
         }
-        let config: Config = table
+        let mut config: Config = table
             .try_into()
             .map_err(|error: toml::de::Error| ConfigError::Type(error.message().to_owned()))?;
+        // Nothing but spaces is no address, for every reader of it.
+        config.sync.remote = config.sync.remote.trim().to_owned();
         config.validate()?;
         Ok(config)
     }

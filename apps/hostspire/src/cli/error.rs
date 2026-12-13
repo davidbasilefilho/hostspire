@@ -72,12 +72,17 @@ impl CliError {
             CliError::Store(
                 StoreError::InvalidPeriod | StoreError::InvalidBucket | StoreError::TimeOutOfRange,
             ) => Exit::Usage,
-            CliError::Store(_) => Exit::Storage,
+            CliError::Store(StoreError::Busy(_)) => Exit::Failure,
+            CliError::Store(_) | CliError::Paths(_) => Exit::Storage,
             CliError::Sync(SyncError::InvalidRemote(_)) => Exit::Usage,
-            CliError::Sync(SyncError::Source(source)) if source.is::<StoreError>() => Exit::Storage,
+            CliError::Sync(SyncError::Source(source)) => {
+                match source.downcast_ref::<StoreError>() {
+                    Some(StoreError::Busy(_)) | None => Exit::Failure,
+                    Some(_) => Exit::Storage,
+                }
+            }
             CliError::Closed => Exit::Success,
             CliError::Missing(_)
-            | CliError::Paths(_)
             | CliError::Sync(_)
             | CliError::Service(_)
             | CliError::Json(_)

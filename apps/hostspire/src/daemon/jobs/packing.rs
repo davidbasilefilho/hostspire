@@ -61,6 +61,12 @@ impl Job for Packing {
                 rollup_blocks = pruned.rollup_blocks,
                 "packed and pruned",
             );
+            if pruned.frozen_documents > 0 {
+                tracing::info!(
+                    documents = pruned.frozen_documents,
+                    "data that was never published became older than the days it is kept, and was deleted",
+                );
+            }
             Ok(())
         })
     }

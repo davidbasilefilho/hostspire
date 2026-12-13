@@ -155,11 +155,16 @@ pub fn run(ctx: &Context, args: &SessionsArgs, out: &mut Output) -> Result<(), C
                 ));
             }
             if let Some(metric) = column {
-                let mean = program::pick(&session.stats, metric)
-                    .and_then(|series| program::mean(series.stats));
-                missing |= mean.is_none();
-                cells.push(match mean {
-                    Some(mean) => Cell::plain(format::reading(&style, metric, mean)),
+                let reading = program::pick(&session.stats, metric)
+                    .and_then(|series| Some((program::mean(series.stats)?, series.label.as_ref())));
+                missing |= reading.is_none();
+                cells.push(match reading {
+                    Some((mean, None)) => Cell::plain(format::reading(&style, metric, mean)),
+                    // One core or one disk of several is not the metric of the machine.
+                    Some((mean, Some(label))) => Cell::plain(format!(
+                        "{} ({label})",
+                        format::reading(&style, metric, mean)
+                    )),
                     None => Cell::tone("-", Tone::Quiet),
                 });
             }

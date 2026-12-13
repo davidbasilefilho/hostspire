@@ -92,12 +92,28 @@ pub fn parse_duration(text: &str) -> Result<Duration, CliError> {
         .ok_or_else(bad)
 }
 
+/// `time`, when it is one that can be shown in every time zone: the years 1 to 9998.
+///
+/// # Errors
+///
+/// [`CliError::Usage`] for an absent time, which is one that could not be calculated, and for any
+/// other year.
+pub fn in_range(time: Option<OffsetDateTime>) -> Result<OffsetDateTime, CliError> {
+    time.filter(|time| (1..=9_998).contains(&time.year()))
+        .ok_or_else(|| {
+            CliError::usage(
+                "that time is too far away",
+                "give one between the years 1 and 9998",
+            )
+        })
+}
+
 /// A moment: `now`, how long ago (`7d`), a date (`2026-03-01`, midnight), a date and time
 /// (`2026-03-01T20:00` or with seconds), or a full time with an offset (`2026-03-01T20:00:00Z`).
 ///
 /// # Errors
 ///
-/// [`CliError::Usage`] when the text is none of these.
+/// [`CliError::Usage`] when the text is none of these, or the moment is too far away.
 pub fn parse_when(
     text: &str,
     now: OffsetDateTime,
@@ -114,10 +130,10 @@ pub fn parse_when(
         return Ok(now);
     }
     if let Ok(ago) = parse_duration(text) {
-        return Ok(now - ago);
+        return in_range(now.checked_sub(ago));
     }
     if let Ok(time) = OffsetDateTime::parse(text, &Rfc3339) {
-        return Ok(time);
+        return in_range(Some(time));
     }
     let local = if let Ok(date) = Date::parse(text, &format_description!("[year]-[month]-[day]")) {
         date.midnight()
@@ -134,7 +150,7 @@ pub fn parse_when(
         .map_err(|_| bad())?
     };
     // The offset of that day, which differs from today's across a change of summer time.
-    let offset = clock.offset_at(local.assume_utc());
+    let offset = clock.offset_at(in_range(Some(local.assume_utc()))?);
     Ok(local.assume_offset(offset))
 }
 
@@ -167,7 +183,7 @@ pub fn resolve(
     };
     let (start, whole) = match (&args.since, default) {
         (Some(text), _) => (parse_when(text, now, clock)?, false),
-        (None, Fallback::Days(days)) => (until - Duration::days(days), false),
+        (None, Fallback::Days(days)) => (in_range(until.checked_sub(Duration::days(days)))?, false),
         (None, Fallback::Whole) => (OffsetDateTime::UNIX_EPOCH, true),
     };
     // Time that has not come yet holds nothing, but a clock a little ahead must not hide data.

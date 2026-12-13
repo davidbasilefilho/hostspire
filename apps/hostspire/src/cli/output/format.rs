@@ -136,7 +136,9 @@ pub fn bytes(value: f64) -> String {
     let sign = if value < 0.0 { "-" } else { "" };
     let mut scaled = value.abs();
     let mut unit = 0;
-    while scaled >= 1024.0 && unit < UNITS.len() - 1 {
+    // What rounds to 1024 of a unit is one of the next.
+    let full = |unit: usize| if unit == 0 { 1023.5 } else { 1023.95 };
+    while scaled >= full(unit) && unit < UNITS.len() - 1 {
         scaled /= 1024.0;
         unit += 1;
     }

@@ -5,13 +5,14 @@
 //! that is what they are for, and only `setup --create` makes a repository, always a private one.
 //! The address of the repository is never printed, because an address can hold a credential.
 
+use std::fs;
 use std::path::Path;
 
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 
 use crate::cli::args::{PreviewArgs, PullArgs, SetupArgs, SyncArgs, SyncCommand};
-use crate::cli::context::Context;
+use crate::cli::context::{Context, Heartbeat};
 use crate::cli::error::CliError;
 use crate::cli::history::NOTHING_RECORDED;
 use crate::cli::output::format;
@@ -148,6 +149,19 @@ fn run_setup(ctx: &Context, args: &SetupArgs, out: &mut Output) -> Result<(), Cl
     out.result("sync setup", ctx.now, &data, &page, &notes)
 }
 
+/// Whether the configuration file was written after the instance of the service that runs started,
+/// which is when it read the file and said who it is in a file of its own.
+fn changed_since_the_start(paths: &Paths) -> bool {
+    let written = |file: &Path| fs::metadata(file).and_then(|file| file.modified()).ok();
+    match (
+        written(paths.config_file()),
+        written(&paths.instance_file()),
+    ) {
+        (Some(configuration), Some(start)) => configuration > start,
+        _ => false,
+    }
+}
+
 fn run_preview(ctx: &Context, args: &PreviewArgs, out: &mut Output) -> Result<(), CliError> {
     let config = ctx.config()?;
     let known = Identity::peek(ctx.paths.data_dir());
@@ -165,6 +179,12 @@ fn run_preview(ctx: &Context, args: &PreviewArgs, out: &mut Output) -> Result<()
     // Opened for reading, so that the service can go on writing and nothing here changes.
     let files = match ctx.read_store()? {
         Some(store) => {
+            if Heartbeat::read(&store)?.alive(ctx.now) && changed_since_the_start(&ctx.paths) {
+                notes.push(
+                    "The configuration changed after the service started, and the service still publishes with the settings it started with. These files follow the new ones: run `hostspire service restart` to use them."
+                        .to_owned(),
+                );
+            }
             let name = sync::display_name(&config.sync.machine_name, id);
             let mut source = StoreSource::new(store, name, options(&config));
             preview_files(&mut source, id, ctx.now)?
