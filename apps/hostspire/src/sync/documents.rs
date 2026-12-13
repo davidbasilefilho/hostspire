@@ -236,7 +236,6 @@ struct InventoryOut<'a> {
 /// field of an inventory has a default and so any object would read as one.
 #[derive(Deserialize)]
 struct InventoryIn {
-    format: u32,
     machine: Uuid,
     inventory: Value,
 }

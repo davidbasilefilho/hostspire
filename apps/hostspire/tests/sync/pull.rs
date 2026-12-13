@@ -211,9 +211,10 @@ fn an_inventory_file_must_name_this_machine_and_hold_an_inventory() {
             nothing_expected.as_bytes(),
         ),
     ];
+    let reader = Machine::reader(&world, &url, "reader", 1 << 20);
+    reader.setup().unwrap();
     let commit = world.commit(&remote, &files, &[]);
     world.point(&remote, &format!("machines/{hostile}"), &commit);
-    let reader = Machine::reader(&world, &url, "reader", 1 << 20);
     reader
         .sync
         .pull(&Selection::Machines(vec![hostile]))
@@ -291,9 +292,10 @@ fn a_file_with_names_of_a_newer_version_is_read_without_them_and_the_rest_is_kep
         ("machine.json", "100644", machine_json.as_slice()),
         ("hours/2026/03/02/10.json", "100644", newer.as_bytes()),
     ];
+    let reader = Machine::reader(&world, &url, "reader", 1 << 20);
+    reader.setup().unwrap();
     let commit = world.commit(&remote, &files, &[]);
     world.point(&remote, &format!("machines/{machine}"), &commit);
-    let reader = Machine::reader(&world, &url, "reader", 1 << 20);
     reader
         .sync
         .pull(&Selection::Machines(vec![machine]))
