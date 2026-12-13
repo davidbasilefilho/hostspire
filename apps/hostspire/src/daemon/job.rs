@@ -111,6 +111,14 @@ impl JobError {
             _ => false,
         }
     }
+
+    /// Whether a failure that [`JobError::is_fatal`] comes from the disk, see [`is_of_the_disk`].
+    pub(super) fn is_of_the_disk(&self) -> bool {
+        match self {
+            JobError::Storage(error) => is_of_the_disk(error),
+            _ => false,
+        }
+    }
 }
 
 /// Whether `error` says that the database cannot be used at all, whatever is tried again.
@@ -134,6 +142,24 @@ pub(super) fn unusable(error: &StoreError) -> bool {
     }
 }
 
+/// Whether `error`, which says that the database cannot be used, comes from the disk and not from
+/// the database or the program: it is full, fails or cannot be written. The previous version would
+/// meet it too, so it is no reason to take an update back.
+pub(super) fn is_of_the_disk(error: &StoreError) -> bool {
+    let StoreError::Database(source) = error else {
+        return false;
+    };
+    source
+        .downcast_ref::<rusqlite::Error>()
+        .and_then(rusqlite::Error::sqlite_error_code)
+        .is_some_and(|code| {
+            matches!(
+                code,
+                ErrorCode::DiskFull | ErrorCode::ReadOnly | ErrorCode::SystemIoFailure
+            )
+        })
+}
+
 /// One thing the service does continuously.
 pub trait Job: Send {
     /// How the job wants to be run.
@@ -147,5 +173,31 @@ pub trait Job: Send {
     /// Saves what the job holds when the service stops. The default has nothing to save.
     fn finish<'a>(&'a mut self, _context: &'a Context) -> BoxFuture<'a, Result<(), JobError>> {
         Box::pin(async { Ok(()) })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rusqlite::ffi;
+
+    use super::*;
+
+    fn sqlite(code: i32) -> StoreError {
+        rusqlite::Error::SqliteFailure(ffi::Error::new(code), None).into()
+    }
+
+    // Mistake caught: a full or failing disk taken for a fault of the new version, which takes a
+    // good update back and skips it for ever; or a database that only the new version cannot read
+    // left to it, because it was taken for the disk.
+    #[test]
+    fn a_fault_of_the_disk_is_told_from_one_that_the_previous_version_may_not_have() {
+        for code in [ffi::SQLITE_FULL, ffi::SQLITE_READONLY, ffi::SQLITE_IOERR] {
+            let error = sqlite(code);
+            assert!(unusable(&error) && is_of_the_disk(&error), "{error:?}");
+        }
+        for code in [ffi::SQLITE_NOTADB, ffi::SQLITE_CANTOPEN] {
+            let error = sqlite(code);
+            assert!(unusable(&error) && !is_of_the_disk(&error), "{error:?}");
+        }
     }
 }

@@ -51,7 +51,7 @@ pub use supervisor::{
 };
 
 use self::blocking::{Blocking, offload};
-use self::job::unusable;
+use self::job::{is_of_the_disk, unusable};
 use self::lock::{InstanceLock, LockError};
 use self::stop::{Cause, Limits, Stops};
 use self::update::{Start, UpdateError, Updater};
@@ -192,8 +192,12 @@ impl Beginning {
     }
 
     /// Puts the previous copy back, when this copy is on trial, because it met a failure that
-    /// another start would not cure. Returns whether the service must restart to run it.
+    /// another start would not cure. Returns whether the service must restart to run it, which is
+    /// also so when this start already put it back.
     fn give_up(&self) -> bool {
+        if matches!(self.start, Ok(Start::RolledBack { .. })) {
+            return true;
+        }
         let Some(updater) = &self.updater else {
             return false;
         };
@@ -357,7 +361,12 @@ enum Opened {
     /// A reason to stop came first.
     Stop(Cause),
     /// Storage cannot be used at all.
-    Unusable(String),
+    Unusable {
+        /// What is wrong with it.
+        error: String,
+        /// Whether the disk is the cause, so that another version would meet it too.
+        of_the_disk: bool,
+    },
     /// Storage could not be opened, for a reason that starting again may cure.
     Failed(String),
 }
@@ -415,7 +424,10 @@ async fn open_storage(
             Ok(Err(error)) => {
                 let text = sanitize(&error.to_string());
                 return if unusable(&error) {
-                    Opened::Unusable(text)
+                    Opened::Unusable {
+                        error: text,
+                        of_the_disk: is_of_the_disk(&error),
+                    }
                 } else {
                     Opened::Failed(text)
                 };
@@ -475,11 +487,11 @@ async fn lifecycle(
             );
             return Ended::of(Exit::Success);
         }
-        Opened::Unusable(error) => {
+        Opened::Unusable { error, of_the_disk } => {
             tracing::error!(%error, "storage cannot be used; the service does not start");
             return Ended {
                 exit: Exit::Storage,
-                restart: give_up_in_background(updater.as_ref()).await,
+                restart: !of_the_disk && give_up_in_background(updater.as_ref()).await,
             };
         }
         Opened::Failed(error) => {
@@ -591,7 +603,8 @@ async fn lifecycle(
         Reason::Fatal(fatal) => {
             tracing::error!(job = fatal.job, error = %fatal.error, "storage cannot be used; the service is stopping");
             // A new copy that meets this puts the previous one back: starting again will not cure it.
-            let rolled_back = give_up_in_background(updater.as_ref()).await;
+            // The previous one would meet a fault of the disk just the same.
+            let rolled_back = !fatal.of_the_disk && give_up_in_background(updater.as_ref()).await;
             (Exit::Storage, rolled_back, Limits::NORMAL)
         }
     };
@@ -676,5 +689,25 @@ async fn record_return(updater: &Arc<Updater>, store: &Blocking<Store>, clock: &
     let done = Arc::clone(updater);
     if !matches!(offload(move || done.return_reported()).await, Ok(Ok(()))) {
         tracing::warn!("the state of the update cannot be saved");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Mistake caught: a start that put the previous version back and then meets a configuration it
+    // cannot use ending without asking the system to start that version.
+    #[test]
+    fn a_start_that_already_went_back_still_asks_for_the_restart() {
+        let beginning = Beginning {
+            updater: None,
+            start: Ok(Start::RolledBack {
+                failed: "0.2.0".to_owned(),
+                restored: "0.1.0".to_owned(),
+            }),
+        };
+        assert!(beginning.give_up());
+        assert!(!Beginning::none().give_up());
     }
 }

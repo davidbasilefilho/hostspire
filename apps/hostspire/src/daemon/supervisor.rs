@@ -177,6 +177,8 @@ pub struct Fatal {
     pub job: &'static str,
     /// What went wrong, without paths or names.
     pub error: String,
+    /// Whether the disk is the cause, so that another version of the service would meet it too.
+    pub of_the_disk: bool,
 }
 
 /// A job whose steps keep exceeding their time limit. A step that is ended at its limit may leave
@@ -487,6 +489,7 @@ async fn run_job(mut job: Box<dyn Job>, context: Context, shared: Arc<Shared>) -
                     let _ = shared.fatal.send_replace(Some(Fatal {
                         job: name,
                         error: text,
+                        of_the_disk: error.is_of_the_disk(),
                     }));
                     break;
                 }
