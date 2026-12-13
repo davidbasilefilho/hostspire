@@ -1,0 +1,303 @@
+name: Stable
+
+# Merging the release pull request into protected main is the one act that releases everything:
+# validation (only when no run has validated this tree yet), then the archives of every supported
+# target, then the tag hostspire-<version> and its GitHub release, then a check that cargo binstall
+# installs that release for every target, and the crates on crates.io. A pushed tag never starts it.
+# A rerun after a failure completes only what is missing and fails when something that exists does
+# not match (see release.sh and crates.sh).
+#
+# Release builds restore no build cache and save none, so a poisoned cache can never reach a
+# published binary, and neither can it reach the crates that are published.
+#
+# Publishing to crates.io stays off until the repository variable CRATES_PUBLISH_ENABLED is true;
+# the archives and the cargo binstall check do not wait for it. Merging main back into dev depends
+# only on the push, so a failed release does not block it.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# A newer push queues behind a running one instead of cancelling a half-done release.
+concurrency:
+  group: stable-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  MISE_LOCKED: "1"
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # Looks for proof that this tree passed validation already, as the head of the merged release pull
+  # request or as the squash commit it came from. No proof, or none that can be read, means validating.
+  lookup:
+    if: ${{ github.ref == 'refs/heads/main' && github.ref_protected && github.repository == 'davidbasilefilho/hostspire' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read # lists the runs and the jobs of earlier validations
+      pull-requests: read # finds the pull request that the push merged
+    outputs:
+      validated: ${{ steps.lookup.outputs.validated }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Look for a validation of this tree
+        id: lookup
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/validated.sh "$GITHUB_SHA" | tee -a "$GITHUB_OUTPUT"
+
+  validation:
+    needs: lookup
+    if: ${{ !cancelled() && needs.lookup.result != 'skipped' && needs.lookup.outputs.validated != 'true' }}
+    uses: ./.github/workflows/validation.yml
+    # A called workflow cannot ask for more than its caller grants, even for jobs that a push skips.
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+
+  # Reads the version and what already exists, and decides what has to be built.
+  plan:
+    needs: [lookup, validation]
+    if: ${{ !cancelled() && needs.lookup.result != 'skipped' && (needs.validation.result == 'success' || (needs.validation.result == 'skipped' && needs.lookup.outputs.validated == 'true')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      build: ${{ steps.plan.outputs.build }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: List the release tags
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/hostspire-" --paginate \
+            --jq '.[] | (.ref | sub("refs/tags/"; "")) + " " + .object.sha' > "$RUNNER_TEMP/tags.txt"
+
+      # The manifest of main holds the version that is released, plain.
+      - name: Read the version
+        id: manifest
+        run: |
+          version=$(bash .github/scripts/version.sh plain Cargo.toml)
+          echo "version=$version" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Check the version
+        id: version
+        env:
+          VERSION: ${{ steps.manifest.outputs.version }}
+        run: bash .github/scripts/version.sh release stable "$VERSION" "$RUNNER_TEMP/tags.txt" "$GITHUB_SHA" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Plan the archives
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: bash .github/scripts/release.sh plan "$TAG" | tee -a "$GITHUB_OUTPUT"
+
+  # One archive and its checksum for each target, built from a clean checkout with no cache.
+  package:
+    name: package (${{ matrix.target }})
+    needs: plan
+    if: ${{ needs.plan.outputs.build == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust
+        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          version: 2026.11.14
+          install_args: rust
+          cache: false
+
+      - name: Add the target
+        env:
+          TARGET: ${{ matrix.target }}
+        run: rustup target add "$TARGET"
+
+      - name: Build and pack
+        env:
+          TARGET: ${{ matrix.target }}
+        run: bash .github/scripts/package.sh "$TARGET" dist
+
+      - name: Upload the archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: archive-${{ matrix.target }}
+          path: dist/*
+          retention-days: 7
+          if-no-files-found: error
+
+  # Build provenance for every archive. This job runs no project code, so the token that signs the
+  # attestations is never next to a build script.
+  attest:
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write # the signing identity of the attestation
+      attestations: write # stores the attestation
+      artifact-metadata: write # records the artifacts
+    steps:
+      - name: Download the archives
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: archive-*
+          merge-multiple: true
+          path: dist
+
+      - name: Verify the checksums
+        working-directory: dist
+        run: |
+          for file in *.sha256; do sha256sum --check "$file"; done
+
+      - name: Attest the build provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            dist/*.tar.gz
+            dist/*.zip
+
+  # The tag and the GitHub release, idempotently. Only this job writes to the repository.
+  release:
+    needs: [plan, package, attest]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.package.result == 'success' || needs.package.result == 'skipped') && (needs.attest.result == 'success' || needs.attest.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # creates the tag and the release
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the archives
+        if: ${{ needs.plan.outputs.build == 'true' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: archive-*
+          merge-multiple: true
+          path: dist
+
+      - name: Create the tag and the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: bash .github/scripts/release.sh publish "$TAG" "$GITHUB_SHA" false dist
+
+  # cargo binstall must install the release that was just created, for every target. The check
+  # reads the manifest of this checkout instead of crates.io and disables compiling and the
+  # third-party archives, so a missing or misnamed archive fails here.
+  binstall:
+    needs: [plan, release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up cargo binstall
+        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          version: 2026.11.14
+          install_args: cargo-binstall
+          cache: false
+
+      - name: Install the release for every target
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: bash .github/scripts/binstall.sh "$VERSION"
+
+  # The crates, in dependency order, through crates.io trusted publishing: the job asks crates.io
+  # for a token that lasts 30 minutes, with its OIDC identity. See docs/development.md for the
+  # one-time setup on crates.io and GitHub, and for the first release, which goes out by hand.
+  crates:
+    needs: [plan, release]
+    if: ${{ vars.CRATES_PUBLISH_ENABLED == 'true' }}
+    environment: crates-stable
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write # the identity that crates.io trusts for this workflow and environment
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust
+        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          version: 2026.11.14
+          install_args: rust
+          cache: false
+
+      - name: Get a short-lived crates.io token
+        id: auth
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+
+      - name: Publish the crates
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: bash .github/scripts/crates.sh publish
+
+  # After a release, main goes back into dev so that the next release never conflicts. It depends
+  # only on the push: a failed release must not block it. The job pushes with a deploy key that the
+  # dev ruleset lets bypass its pull request rule, and only this environment holds the key.
+  reconcile:
+    if: ${{ github.ref == 'refs/heads/main' && github.ref_protected && github.repository == 'davidbasilefilho/hostspire' }}
+    environment: reconcile
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write # opens the issue when the merge conflicts
+    steps:
+      # The key is the credential that the push uses, so it stays configured for the job.
+      - name: Check out with the deploy key
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          ssh-key: ${{ secrets.RECONCILE_DEPLOY_KEY }}
+
+      - name: Merge main into dev
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: bash .github/scripts/reconcile.sh "$GITHUB_SHA"

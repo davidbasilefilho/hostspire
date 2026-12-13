@@ -1,0 +1,118 @@
+# The source of commands and tool versions. The git hooks, CI and docs/development.md call these
+# tasks; nothing else spells out a cargo command line.
+#
+# Tools follow a release series that still receives fixes. mise.lock holds the exact versions and
+# checksums; `mise lock` refreshes it, and CI installs with MISE_LOCKED=1 so it never resolves
+# anything the lockfile does not name.
+
+[tools]
+rust = { version = "1.100", profile = "minimal", components = ["rustfmt", "clippy"] }
+hk = "2.16"
+jactionlint = "2.7"
+shellcheck = "0.11"
+cargo-deny = "0.22"
+cargo-binstall = "1.30"
+mr-boxington = "2.0"
+
+[env]
+# Only the `miri` and `asan` tasks and their CI jobs use this nightly (nightly.sh installs it with
+# rustup). It is dated so that a broken nightly never breaks a build; move it deliberately, after
+# checking that both tasks still pass.
+NIGHTLY_TOOLCHAIN = "nightly-2026-12-10"
+
+[vars]
+# The command that the tasks which compile run, so that Mr Boxington (mbx) caches their work. This
+# is the one place to switch it: "cargo" runs Cargo itself, and nothing depends on mbx for
+# correctness. Releases never use it: the scripts that package and publish call cargo directly.
+cargo = "mbx"
+
+[tasks.fmt]
+description = "Format the workspace in place"
+run = "cargo fmt --all"
+
+[tasks."fmt:check"]
+description = "Check formatting without writing"
+run = "cargo fmt --all --check"
+
+[tasks."lint:rust"]
+description = "Clippy over every package and target; any warning fails"
+run = "{{vars.cargo}} clippy --workspace --all-targets --locked -- -D warnings"
+
+# Configured in .github/jactionlint.yaml. It checks the correctness and security rules, that every
+# action is pinned to a commit with its version in a comment, and the inline scripts with shellcheck.
+[tasks."lint:workflows"]
+description = "Lint the workflows with jactionlint"
+run = "jactionlint"
+
+[tasks."lint:scripts"]
+description = "Lint the scripts that the workflows run with shellcheck"
+shell = "bash -c"
+run = "shellcheck --shell=bash --external-sources .github/scripts/*.sh"
+
+[tasks."lint:ci"]
+description = "Lint the workflows and the scripts they run"
+depends = ["lint:workflows", "lint:scripts"]
+
+[tasks.lint]
+description = "Every linter: clippy, jactionlint and shellcheck"
+depends = ["lint:rust", "lint:ci"]
+
+[tasks.test]
+description = "Run every test, doc tests included, on this system; arguments after -- go to the test harness"
+run = "{{vars.cargo}} test --workspace --locked --no-fail-fast --"
+
+# Compiles what `test` runs, without running it: the cache refresh on dev uses it.
+[tasks."test:compile"]
+description = "Compile every test without running it"
+run = "{{vars.cargo}} test --workspace --locked --no-run"
+
+# Registers a real per-user service on this machine, so it never runs by default. It selects the
+# packages the way `test` does, so it reuses that compilation.
+[tasks."test:service"]
+description = "Run the ignored service conformance suite of hostspire-platform against this system's real service mechanism"
+run = "{{vars.cargo}} test --workspace --locked --test service -- --ignored --test-threads=1"
+
+[tasks.doc]
+description = "Build the documentation; a broken link or a warning fails"
+env = { RUSTDOCFLAGS = "-D warnings" }
+run = "cargo doc --workspace --no-deps --locked"
+
+[tasks.build]
+description = "Build every package with the release profile that ships"
+run = "{{vars.cargo}} build --workspace --release --locked"
+
+# CI builds the release binaries of a system once, here, and uploads these very files.
+[tasks."install:check"]
+description = "Install hostspire from source the way cargo install --locked does, into target/install-check"
+run = "{{vars.cargo}} install --path apps/hostspire --locked --no-track --force --root target/install-check --target-dir target"
+
+[tasks.deny]
+description = "Check dependency advisories, licenses, bans and sources (needs the network for the advisory database)"
+run = "cargo deny --locked check"
+
+[tasks."publish:check"]
+description = "Package and verify the crates in publishing order without uploading"
+shell = "bash -c"
+run = "bash .github/scripts/crates.sh check"
+
+[tasks.verify]
+description = "Every read-only gate that needs no network: format check, lint, tests, documentation and the release build"
+depends = ["fmt:check", "lint", "test", "doc", "build"]
+
+[tasks.miri]
+description = "Run the tests that do not call the system under Miri (dated nightly, hostspire-platform)"
+shell = "bash -c"
+run = "bash .github/scripts/nightly.sh miri"
+
+[tasks.asan]
+description = "Run the tests, real system calls included, under AddressSanitizer (dated nightly, hostspire-platform)"
+shell = "bash -c"
+run = "bash .github/scripts/nightly.sh address"
+
+[tasks."hooks:install"]
+description = "Install the git hooks (pre-commit and commit-msg) with hk"
+run = "hk install"
+
+[tasks."hooks:validate"]
+description = "Validate hk.pkl"
+run = "hk validate"

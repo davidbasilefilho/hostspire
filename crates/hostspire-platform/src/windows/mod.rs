@@ -1,0 +1,138 @@
+//! Windows sources.
+
+pub(crate) mod adl;
+pub(crate) mod adlx;
+mod counters;
+mod displays;
+mod events;
+mod firmware;
+mod inventory;
+pub(crate) mod processes;
+pub(crate) mod service;
+pub(crate) mod session;
+pub(crate) mod system;
+mod versioninfo;
+
+use crate::fps::FrameRate;
+use crate::nvidia::NvidiaSource;
+use crate::source::{Context, ForegroundSource, Missing, Source};
+use crate::types::{Observation, Quantity, SourceStatus};
+
+/// Battery charge from the system power status.
+struct Battery;
+
+const BATTERY: &[Quantity] = &[Quantity::BatteryCharge];
+const BATTERY_FLAG_NONE: u8 = 128;
+const UNKNOWN: u8 = 255;
+
+impl Source for Battery {
+    fn read(&mut self, _context: &mut Context, out: &mut Vec<Observation>) -> SourceStatus {
+        const NAME: &str = "windows.battery";
+        let Some(status) = system::power_status() else {
+            return SourceStatus::unavailable(NAME, BATTERY, "the power status could not be read");
+        };
+        if status.battery_flag != UNKNOWN && status.battery_flag & BATTERY_FLAG_NONE != 0 {
+            return SourceStatus::unavailable(NAME, BATTERY, "this machine has no battery");
+        }
+        if status.battery_flag == UNKNOWN || status.battery_percent == UNKNOWN {
+            return SourceStatus::unavailable(NAME, BATTERY, "the battery state is unknown");
+        }
+        if status.battery_percent > 100 {
+            return SourceStatus::unavailable(NAME, BATTERY, "the battery charge is out of range");
+        }
+        out.extend(Observation::new(
+            Quantity::BatteryCharge,
+            None,
+            f64::from(status.battery_percent),
+        ));
+        SourceStatus::working(NAME, BATTERY)
+    }
+}
+
+struct Foreground;
+
+impl ForegroundSource for Foreground {
+    fn pid(&mut self) -> Result<Option<u32>, String> {
+        Ok(system::foreground_pid())
+    }
+}
+
+pub(crate) use events::events;
+pub(crate) use inventory::inventory;
+pub(crate) use session::wait_for_session_end;
+
+pub(crate) fn sources() -> Vec<Box<dyn Source>> {
+    vec![
+        Box::new(counters::ClockSource::new()),
+        Box::new(counters::PageFileSource::new()),
+        Box::new(adl::AmdSource::new()),
+        Box::new(NvidiaSource::new()),
+        Box::new(counters::GpuMemorySource::new()),
+        Box::new(Battery),
+        Box::new(Missing::new(
+            "windows.cpu-sensors",
+            &[Quantity::CpuTemp, Quantity::CpuPower, Quantity::CpuVoltage],
+            "Windows exposes CPU temperature, voltage and package power only to a kernel driver, which hostspire never installs",
+        )),
+        Box::new(Missing::new(
+            "windows.sensors",
+            &[
+                Quantity::SensorTemp,
+                Quantity::SensorFan,
+                Quantity::BatteryPower,
+            ],
+            "Windows has no sensor interface that works without a kernel driver or elevation",
+        )),
+    ]
+}
+
+pub(crate) fn foreground() -> Box<dyn ForegroundSource> {
+    Box::new(Foreground)
+}
+
+/// The frame rate, read from the AMD driver. Only the helper process calls this; see
+/// [`crate::FpsHelper`].
+pub(crate) fn frame_rate() -> Result<Box<dyn FrameRate>, String> {
+    adlx::reader()
+}
+
+/// Whether this machine has what [`frame_rate`] reads, and if not why.
+pub(crate) fn frame_rate_support() -> Result<(), String> {
+    adlx::installed()
+}
+
+/// The folder that the developer tools are run from: the system folder, where no project file
+/// chooses a version.
+pub(crate) fn probe_directory() -> Option<std::path::PathBuf> {
+    system::system_directory()
+}
+
+/// Number of handles this process holds open.
+pub(crate) fn open_handle_count() -> Option<usize> {
+    system::open_handle_count()
+}
+
+/// Product name and version from the executable's version resource.
+pub(crate) use versioninfo::executable_info;
+
+/// Steam from the registry, and the Epic manifests under `ProgramData`.
+pub(crate) fn game_roots() -> crate::games::GameRoots {
+    use std::path::PathBuf;
+    use winreg::RegKey;
+    use winreg::enums::{HKEY_CURRENT_USER, KEY_READ};
+
+    let registered = RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey_with_flags(r"Software\Valve\Steam", KEY_READ)
+        .and_then(|key| key.get_value::<String, _>("SteamPath"))
+        .ok()
+        .map(PathBuf::from);
+    let default =
+        std::env::var_os("ProgramFiles(x86)").map(|base| PathBuf::from(base).join("Steam"));
+    let epic = std::env::var_os("ProgramData")
+        .map(|base| PathBuf::from(base).join(r"Epic\EpicGamesLauncher\Data\Manifests"))
+        .filter(|path| path.is_dir());
+    crate::games::GameRoots {
+        steam: crate::games::first_steam(registered.into_iter().chain(default)),
+        epic_manifests: epic,
+    }
+}
