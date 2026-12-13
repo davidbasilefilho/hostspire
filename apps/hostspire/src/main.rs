@@ -1,3 +1,5 @@
-//! Host telemetry service and command line.
+//! Host telemetry command line.
 
-fn main() {}
+fn main() -> std::process::ExitCode {
+    hostspire::cli::main()
+}

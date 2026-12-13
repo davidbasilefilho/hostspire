@@ -8,9 +8,11 @@
 //! - [`store`]: the SQLite database, which is safe to read while the service writes.
 //! - [`sync`]: the Git repository that several machines share, one branch each.
 //!
-//! The `app` feature, on by default, adds the service and what it needs: [`daemon`], [`service`],
+//! The `app` feature, on by default, adds the service and the command line: [`daemon`], [`cli`], [`service`],
 //! [`config`], [`paths`], [`logging`] and [`exit`]. A program that only reads the data turns it off.
 
+#[cfg(feature = "app")]
+pub mod cli;
 pub mod collect;
 #[cfg(feature = "app")]
 pub mod config;

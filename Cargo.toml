@@ -13,7 +13,7 @@ repository = "https://github.com/davidbasilefilho/hostspire"
 hostspire-platform = { version = "0.1.0", path = "crates/hostspire-platform" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-time = { version = "0.3", features = ["serde", "formatting", "parsing", "macros"] }
+time = { version = "0.3", features = ["serde", "formatting", "parsing", "macros", "local-offset"] }
 uuid = { version = "1", features = ["serde", "v4"] }
 
 # Applies to this repository only; dependencies may use unsafe code.

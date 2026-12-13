@@ -1,0 +1,57 @@
+//! `hostspire config path` and `hostspire config show`.
+
+use serde_json::json;
+
+use crate::cli::args::{ConfigArgs, ConfigCommand};
+use crate::cli::context::Context;
+use crate::cli::error::CliError;
+use crate::cli::output::Output;
+
+/// Runs the command.
+///
+/// # Errors
+///
+/// [`CliError::Config`] when the file cannot be used, and the errors of writing the result.
+pub fn run(ctx: &Context, args: &ConfigArgs, out: &mut Output) -> Result<(), CliError> {
+    let file = ctx.paths.config_file();
+    let exists = file.is_file();
+    let mut page = out.page();
+    let mut notes = Vec::new();
+    match args.command {
+        ConfigCommand::Path => {
+            page.text(&file.display().to_string());
+            if !exists {
+                notes.push(
+                    "There is no configuration file there yet, so every key has its default. `hostspire config show` prints them; save that text in the file to change them."
+                        .to_owned(),
+                );
+            }
+            let data = json!({
+                "config_file": file.display().to_string(),
+                "exists": exists,
+                "data_dir": ctx.paths.data_dir().display().to_string(),
+                "log_dir": ctx.paths.log_dir().display().to_string(),
+                "database": ctx.paths.database().display().to_string(),
+            });
+            out.result("config path", ctx.now, &data, &page, &notes)
+        }
+        ConfigCommand::Show => {
+            let config = ctx.config()?;
+            for line in config.to_toml()?.lines() {
+                page.text(line);
+            }
+            if !exists {
+                notes.push(
+                    "There is no configuration file, so these are the defaults. `hostspire config path` says where to save a file."
+                        .to_owned(),
+                );
+            }
+            let data = json!({
+                "config_file": file.display().to_string(),
+                "exists": exists,
+                "config": serde_json::to_value(&config)?,
+            });
+            out.result("config show", ctx.now, &data, &page, &notes)
+        }
+    }
+}

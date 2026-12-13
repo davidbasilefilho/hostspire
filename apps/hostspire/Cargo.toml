@@ -11,6 +11,7 @@ repository.workspace = true
 default = ["app"]
 # The service and the command line. A program that only reads the data turns the default off.
 app = [
+    "dep:clap",
     "dep:semver",
     "dep:tokio",
     "dep:tokio-util",
@@ -23,6 +24,7 @@ app = [
 test-transport = []
 
 [dependencies]
+clap = { version = "4", features = ["derive"], optional = true }
 hostspire-platform.workspace = true
 rusqlite = { version = "0.44", features = ["bundled"] }
 semver = { version = "1", optional = true }
@@ -55,6 +57,11 @@ required-features = ["app"]
 [[bin]]
 name = "hostspired"
 path = "src/bin/hostspired.rs"
+required-features = ["app"]
+
+[[test]]
+name = "cli"
+path = "tests/cli/main.rs"
 required-features = ["app"]
 
 [[test]]
