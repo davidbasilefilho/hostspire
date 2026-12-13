@@ -1,0 +1,50 @@
+{
+  "id": "assignment-0mxl4u2ha-rd99",
+  "intentId": "intent-0mxkpvqig-iwz7",
+  "intentRevision": 2,
+  "roleTask": "Worker.implementation",
+  "slug": "finish-the-hostspire-command-line-that",
+  "objective": "Finish the hostspire command line that was interrupted: every command of docs/design.md, with readable terminal output and one --json envelope",
+  "state": "Running",
+  "scope": [
+    "The scope, constraints and criteria of the brief of the interrupted assignment stand unchanged; the files already written in apps/hostspire/src/cli are the starting point"
+  ],
+  "constraints": [
+    "Nothing of the project is compiled, linted or tested on this machine, and nothing that starts mise, npx, ctx7 or node runs here: CI does it and the root sends back its errors",
+    "No absolute path, user name, email, or real hardware or game of the owner's machine in any file or in the report"
+  ],
+  "criteria": [
+    {
+      "text": "Every command of the CLI section of docs/design.md works as that brief says, the daemon running or not",
+      "blocking": true,
+      "dimension": "behavior"
+    },
+    {
+      "text": "One --json envelope, documented exit codes, results on standard output and the rest on standard error, unavailable readings never shown as zero",
+      "blocking": true,
+      "dimension": "behavior"
+    },
+    {
+      "text": "Tests run the command against a temporary data folder and catch mistakes a user would notice, each with one line saying which",
+      "blocking": true,
+      "dimension": "tests"
+    }
+  ],
+  "evidence": [
+    "Files written, sample output of status, sessions, report and doctor as text, dependencies and module declarations needed, README claims checked"
+  ],
+  "ownershipPaths": [
+    "apps/hostspire/src/cli",
+    "apps/hostspire/src/main.rs",
+    "apps/hostspire/tests/cli"
+  ],
+  "dependencies": [],
+  "independentFrom": [],
+  "followUpOf": "assignment-0mxkv3a95-2o99",
+  "specialist": {
+    "model": "sonnet",
+    "effort": "xhigh",
+    "startedAt": "2026-12-13T00:55:38.255Z"
+  },
+  "createdAt": "2026-12-13T00:55:38.255Z"
+}
