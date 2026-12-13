@@ -7,8 +7,11 @@
 //! contain `unsafe`, and none of them exposes a raw pointer, handle or foreign type. This crate
 //! depends on no other hostspire crate: it returns plain types that the caller maps to its own.
 //!
-//! Everything here is passive. A function does one step when called; it starts no thread, timer,
-//! sleep or retry, because the caller's supervisor owns all of that.
+//! Everything here is passive. A function does one step when called; it starts no thread, timer
+//! or retry, because the caller's supervisor owns all of that. Two functions wait, and say so:
+//! [`wait_for_end`] blocks until the session ends, on a thread that the caller owns, and stopping
+//! the service on macOS waits up to 30 s for launchd to let go of the agent, because loading it
+//! again before then fails.
 
 mod boot;
 mod command;
@@ -28,6 +31,7 @@ mod macos;
 mod nvidia;
 mod sampler;
 mod service;
+mod session;
 // Only the Windows firmware table is read as SMBIOS, so only Windows and the tests compile it.
 #[cfg(any(windows, test))]
 mod smbios;
@@ -61,12 +65,12 @@ compile_error!("hostspire-platform supports Windows, Linux and macOS");
 
 pub use boot::boot_time;
 pub use events::{EventClass, EventRead, Level, RawEvent, read_events};
-pub use executable::{ExecutableInfo, executable_info};
+pub use executable::{ExecutableInfo, executable_info, is_wine_loader};
 pub use games::{GameRoots, game_roots};
 pub use handles::open_handle_count;
 pub use identity::{Identity, identity};
 pub use inventory::{
-    BoardInfo, CpuInfo, DiskInfo, DisplayInfo, GpuInfo, Inventory, InventoryReport,
+    BoardInfo, CpuInfo, DiskInfo, DisplayInfo, GpuInfo, Inventory, InventoryPart, InventoryReport,
     MemoryModuleInfo, OsInfo, SecurityInfo, SoftwareInfo, ToolchainInfo, collect_inventory,
 };
 pub use sampler::{Sampler, SamplerConfig};
@@ -74,6 +78,7 @@ pub use service::{
     InstallOutcome, Registration, RunState, ServiceError, ServiceSpec, ServiceStatus, install,
     restart, restart_self, start, status, stop, uninstall,
 };
+pub use session::{EndKind, SessionEnd, SessionError, wait_for_end};
 pub use types::{
     Diagnostic, Foreground, Observation, ProcessInfo, Quantity, SourceState, SourceStatus, Tick,
 };

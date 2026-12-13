@@ -17,7 +17,15 @@
 //! The task being enabled is the intent that the service runs. A new registration is disabled,
 //! so installing only registers. `start` enables the task and runs it, `stop` disables it and ends
 //! the instance, so a stopped service stays stopped even though the time trigger keeps firing,
-//! and installing again keeps whichever state the task has.
+//! and installing again keeps whichever state the task has. A task reports `Disabled` while an
+//! instance that was running when it was disabled still runs, so whether it runs is read from
+//! its instances, not from its state.
+//!
+//! # Revision
+//!
+//! The definition holds the revision of its template in `RegistrationInfo/Version`: a number
+//! that changes when the template does. A task registered by an older version of the service
+//! has another one (or none), is not current, and is registered again by the next install.
 
 use crate::service::{RunState, ServiceSpec, xml_escape, xml_unescape};
 
@@ -42,13 +50,44 @@ pub(crate) fn join_arguments(arguments: &[String]) -> String {
         .join(" ")
 }
 
-/// The task definition for `user`, written as `DOMAIN\name`, enabled or not.
+/// The task definition for `user`, written as `DOMAIN\name`, enabled or not. It carries the
+/// revision of its template, which tells a registration written by another version of the
+/// template from this one.
 pub(crate) fn render_task(spec: &ServiceSpec, user: &str, enabled: bool) -> String {
+    definition(spec, user, enabled, &template_revision())
+}
+
+/// A number that is the same for the same template and changes when the template does, whatever
+/// the program, the user or the state: the hash (FNV-1a, written here so that it is the same on
+/// every build) of the definition of a blank service. A task registered by an older version of
+/// the service has another number, or none, and is registered again at the next install, so a
+/// change to the definition (a trigger, a setting) reaches the machines that already have the
+/// service without anyone remembering to bump a counter.
+pub(crate) fn template_revision() -> String {
+    let blank = ServiceSpec {
+        name: String::new(),
+        program: std::path::PathBuf::new(),
+        arguments: Vec::new(),
+        description: String::new(),
+    };
+    let mut hash: u32 = 0x811c_9dc5;
+    for byte in definition(&blank, "", false, "").bytes() {
+        hash = (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193);
+    }
+    hash.to_string()
+}
+
+/// Whether a registered definition was written from this version's template.
+pub(crate) fn has_current_revision(xml: &str) -> bool {
+    element(xml, "Version").is_some_and(|revision| revision == template_revision())
+}
+
+fn definition(spec: &ServiceSpec, user: &str, enabled: bool, revision: &str) -> String {
     let user = xml_escape(user);
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n\
 <Task version=\"1.4\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\n\
-  <RegistrationInfo><Description>{description}</Description></RegistrationInfo>\n\
+  <RegistrationInfo><Version>{revision}</Version><Description>{description}</Description></RegistrationInfo>\n\
   <Triggers>\n\
     <LogonTrigger><Enabled>true</Enabled><UserId>{user}</UserId></LogonTrigger>\n\
     <TimeTrigger><Repetition><Interval>PT1M</Interval><StopAtDurationEnd>false</StopAtDurationEnd></Repetition><StartBoundary>{REPETITION_START}</StartBoundary><Enabled>true</Enabled></TimeTrigger>\n\
@@ -97,15 +136,18 @@ pub(crate) fn is_enabled(xml: &str) -> bool {
     element(&settings, "Enabled").is_none_or(|text| !text.trim().eq_ignore_ascii_case("false"))
 }
 
-/// Reads `<State> <LastTaskResult>` as printed by the status script.
+/// Reads `<State> <LastTaskResult> <running instances>` as printed by the status script.
 pub(crate) fn parse_state(text: &str) -> RunState {
     let mut words = text.split_whitespace();
     let state = words.next().unwrap_or_default();
     let result: i64 = words.next().and_then(|word| word.parse().ok()).unwrap_or(0);
-    if state.eq_ignore_ascii_case("Running") {
+    let running: u32 = words.next().and_then(|word| word.parse().ok()).unwrap_or(0);
+    // A disabled task reports `Disabled` whether or not an instance still runs, and the instance
+    // of a task that was just disabled does run until it is ended: the instances are what say.
+    if state.eq_ignore_ascii_case("Running") || running > 0 {
         return RunState::Running;
     }
-    // A disabled task was stopped on purpose, whatever its last run said.
+    // A disabled task with no instance was stopped on purpose, whatever its last run said.
     if state.eq_ignore_ascii_case("Disabled") {
         return RunState::Stopped;
     }
@@ -148,6 +190,44 @@ mod tests {
         // Stopped on purpose, whatever the last run said; and never run is not a failure.
         assert_eq!(parse_state("Disabled 1"), RunState::Stopped);
         assert_eq!(parse_state("Disabled 267011"), RunState::Stopped);
+        assert_eq!(parse_state("Disabled 267011 0"), RunState::Stopped);
+    }
+
+    // Mistake caught: a task that was disabled while its instance still runs read as stopped,
+    // so that `stop` skipped ending it and `start` ran a second one.
+    #[test]
+    fn a_disabled_task_whose_instance_still_runs_is_running() {
+        assert_eq!(parse_state("Disabled 267009 1"), RunState::Running);
+        assert_eq!(parse_state("Ready 0 1"), RunState::Running);
+    }
+
+    // Mistake caught: a registration written by an older template kept for ever because its
+    // program and arguments are the same, so that a change to the triggers or the settings never
+    // reached a machine that had the service already.
+    #[test]
+    fn a_registration_from_another_template_is_not_current() {
+        let current = render_task(&spec(), "u", true);
+        assert!(has_current_revision(&current));
+        let revision = template_revision();
+        assert!(revision.chars().all(|c| c.is_ascii_digit()));
+        // Written before there was a revision.
+        let before = current.replace(&format!("<Version>{revision}</Version>"), "");
+        assert!(!has_current_revision(&before));
+        // Written by a template that was not this one.
+        let other = current.replace(
+            &format!("<Version>{revision}</Version>"),
+            "<Version>1</Version>",
+        );
+        assert!(!has_current_revision(&other));
+        // The revision does not depend on who the task is for or whether it is enabled.
+        assert_eq!(
+            template_revision(),
+            render_task(&spec(), "someone else", false)
+                .split("<Version>")
+                .nth(1)
+                .and_then(|rest| rest.split("</Version>").next())
+                .expect("a revision")
+        );
     }
 
     // Mistake caught: the program or its arguments changing on the way through the registration,

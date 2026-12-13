@@ -6,16 +6,16 @@
 //!
 //! * pid, parent, start time, CPU time, memory and disk totals of every process come from one
 //!   system-wide query that opens no process (`crate::winproc` parses it);
-//! * the image path is read once per process with `PROCESS_QUERY_LIMITED_INFORMATION`, and a
-//!   refusal is remembered, not retried;
+//! * the image path is read once per process with `PROCESS_QUERY_LIMITED_INFORMATION`; a refusal
+//!   is tried again on the next ticks, up to three attempts in all, because a process that has
+//!   just started can refuse for a moment, and is then remembered (`crate::winproc::PathCache`);
 //! * GPU use comes from the performance counters, which read no process;
 //! * the working directory is not read at all, because Windows gives it only by reading the
 //!   memory of the process. It is `None`.
 
 mod ffi;
 
-use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::collections::HashMap;
 use std::time::Instant;
 
 use ffi::ProcessQuery;
@@ -23,7 +23,7 @@ use ffi::ProcessQuery;
 use super::counters::ProcessGpu;
 use crate::types::{ProcessInfo, SourceStatus};
 use crate::winproc::{
-    CpuTracker, RawProcess, file_time_to_date, now_as_file_time, recognises_layout,
+    CpuTracker, PathCache, RawProcess, file_time_to_date, now_as_file_time, recognises_layout,
 };
 
 const PROCESSES: &str = "processes";
@@ -35,9 +35,9 @@ pub(crate) struct Processes {
     gpu: ProcessGpu,
     tracker: CpuTracker,
     last: Option<Instant>,
-    /// Image paths by process id and creation time. A process the system refuses to describe
-    /// stays `None` and is not asked again.
-    paths: HashMap<(u32, u64), Option<PathBuf>>,
+    /// Image paths by process id and creation time. A process the system refuses to describe is
+    /// asked about a few times and then left without one.
+    paths: PathCache,
     layout_known: bool,
 }
 
@@ -49,7 +49,7 @@ impl Processes {
             gpu: ProcessGpu::new(),
             tracker: CpuTracker::default(),
             last: None,
-            paths: HashMap::new(),
+            paths: PathCache::default(),
             layout_known: false,
         }
     }
@@ -73,16 +73,12 @@ impl Processes {
         self.last = Some(now);
         let cpu = self.tracker.update(&raw, elapsed, cores);
 
-        let live: HashSet<(u32, u64)> = raw
+        let live: Vec<(u32, u64)> = raw
             .iter()
+            .filter(|process| process.pid != 0)
             .map(|process| (process.pid, process.created))
             .collect();
-        self.paths.retain(|key, _| live.contains(key));
-        for process in raw.iter().filter(|process| process.pid != 0) {
-            self.paths
-                .entry((process.pid, process.created))
-                .or_insert_with(|| ffi::image_path(process.pid));
-        }
+        self.paths.refresh(&live, ffi::image_path);
 
         let gpu = match self.gpu.read() {
             Ok(usage) => {
@@ -99,11 +95,7 @@ impl Processes {
             .into_iter()
             .filter(|process| process.pid != 0)
             .map(|process| {
-                let exe = self
-                    .paths
-                    .get(&(process.pid, process.created))
-                    .cloned()
-                    .flatten();
+                let exe = self.paths.get((process.pid, process.created));
                 ProcessInfo {
                     pid: process.pid,
                     parent: (process.parent != 0).then_some(process.parent),

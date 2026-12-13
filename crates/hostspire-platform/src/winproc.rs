@@ -15,7 +15,8 @@
 //! the check makes the source unavailable instead of producing wrong numbers. Only the 64-bit
 //! layout is read.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use time::OffsetDateTime;
@@ -253,6 +254,52 @@ pub(crate) fn gpu_by_process(instances: &[(String, Option<f64>)]) -> HashMap<u32
     by_process
 }
 
+/// How many times the image path of a process is asked for before the refusal is believed.
+///
+/// A process that has just started can refuse because the system has not finished setting it up,
+/// so one refusal says little. A few more tries on the next ticks find the path of those, and the
+/// cap keeps a process that really refuses (one of another user, one that is protected) from
+/// being opened on every tick for as long as it runs: a program that guards itself can take
+/// repeated opens for an attack.
+const PATH_ATTEMPTS: u8 = 3;
+
+#[derive(Default)]
+struct PathEntry {
+    path: Option<PathBuf>,
+    attempts: u8,
+}
+
+/// The image path of each process, by process id and creation time.
+#[derive(Default)]
+pub(crate) struct PathCache {
+    entries: HashMap<(u32, u64), PathEntry>,
+}
+
+impl PathCache {
+    /// Forgets the processes that ended, and asks `lookup` (with the process id) for the path of
+    /// those that have none and have been asked for fewer than [`PATH_ATTEMPTS`] times.
+    pub(crate) fn refresh(
+        &mut self,
+        processes: &[(u32, u64)],
+        mut lookup: impl FnMut(u32) -> Option<PathBuf>,
+    ) {
+        let live: HashSet<(u32, u64)> = processes.iter().copied().collect();
+        self.entries.retain(|key, _| live.contains(key));
+        for &(pid, created) in processes {
+            let entry = self.entries.entry((pid, created)).or_default();
+            if entry.path.is_none() && entry.attempts < PATH_ATTEMPTS {
+                entry.attempts += 1;
+                entry.path = lookup(pid);
+            }
+        }
+    }
+
+    /// The path found for the process, when there is one.
+    pub(crate) fn get(&self, key: (u32, u64)) -> Option<PathBuf> {
+        self.entries.get(&key)?.path.clone()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -471,5 +518,42 @@ mod tests {
         let date = file_time_to_date(UNIX_EPOCH_AS_FILETIME + 86_400 * TICKS_PER_SECOND);
         assert_eq!(date.map(OffsetDateTime::unix_timestamp), Some(86_400));
         assert_eq!(file_time_to_date(0), None);
+    }
+
+    // Mistake caught: a process that refused once, only because it had just started, left
+    // without a path for as long as it runs (so it is never told apart from the programs the
+    // person runs); or the opposite, a process that really refuses opened on every tick.
+    #[test]
+    fn a_refused_path_is_asked_for_again_a_few_times_and_then_believed() {
+        let mut cache = PathCache::default();
+        let process = [(7_u32, 100_u64)];
+        let mut asked = 0;
+        // Refuses twice, then answers.
+        for _ in 0..3 {
+            cache.refresh(&process, |_| {
+                asked += 1;
+                (asked == 3).then(|| PathBuf::from("a/program"))
+            });
+        }
+        assert_eq!(cache.get((7, 100)), Some(PathBuf::from("a/program")));
+        cache.refresh(&process, |_| {
+            panic!("a path that is known is not asked for")
+        });
+
+        // Refuses for ever: asked three times and no more.
+        let mut refused = PathCache::default();
+        let mut asked = 0;
+        for _ in 0..10 {
+            refused.refresh(&process, |_| {
+                asked += 1;
+                None
+            });
+        }
+        assert_eq!(asked, 3);
+        assert_eq!(refused.get((7, 100)), None);
+
+        // A process that ended is forgotten, and the same id with another start is another one.
+        refused.refresh(&[(7, 200)], |_| None);
+        assert_eq!(refused.get((7, 100)), None);
     }
 }

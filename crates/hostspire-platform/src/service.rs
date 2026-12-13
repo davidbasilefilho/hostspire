@@ -3,8 +3,9 @@
 //!
 //! The functions, states and errors are the same everywhere. The service starts at login, runs
 //! as the person with limited rights and without a window, restarts after a failure and runs at
-//! low priority. Nothing here starts a thread, sleeps or retries: each call performs one step and
-//! the supervisor of the daemon owns time.
+//! low priority. Nothing here starts a thread or retries, and each call performs one step, with
+//! one wait: on macOS, unloading an agent waits (up to 30 s) until launchd has let go of it,
+//! because loading it again before then fails. The supervisor of the daemon owns time otherwise.
 
 use std::path::{Path, PathBuf};
 

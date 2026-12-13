@@ -9,7 +9,8 @@ use wmi::{Variant, WMIConnection};
 
 use super::{displays, firmware};
 use crate::inventory::{
-    DiskInfo, DisplayInfo, InventoryReport, MemoryModuleInfo, SoftwareInfo, tidy_software,
+    DiskInfo, DisplayInfo, InventoryPart, InventoryReport, MemoryModuleInfo, SoftwareInfo,
+    tidy_software,
 };
 
 const CURRENT_VERSION: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
@@ -77,7 +78,7 @@ fn firmware_parts(report: &mut InventoryReport) {
                 report.note("memory", "the firmware lists no installed memory module");
             }
         }
-        Err(reason) => report.note("firmware", reason),
+        Err(reason) => report.note_unreadable(InventoryPart::Memory, "firmware", reason),
     }
 }
 
@@ -151,7 +152,11 @@ fn disks(report: &mut InventoryReport) {
                 })
                 .collect();
         }
-        Err(error) => report.note("disks", format!("the disk list could not be read: {error}")),
+        Err(error) => report.note_unreadable(
+            InventoryPart::Disks,
+            "disks",
+            format!("the disk list could not be read: {error}"),
+        ),
     }
 }
 
@@ -246,7 +251,11 @@ fn software(report: &mut InventoryReport) -> Vec<SoftwareInfo> {
         }
     }
     if !readable {
-        report.note("software", "the installed program list is not readable");
+        report.note_unreadable(
+            InventoryPart::Software,
+            "software",
+            "the installed program list is not readable",
+        );
     }
     tidy_software(found)
 }

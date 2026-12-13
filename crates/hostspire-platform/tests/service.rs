@@ -295,16 +295,32 @@ fn the_real_mechanism_follows_the_registration_contract() {
         !now.is_empty() && now.iter().all(|pid| !before.contains(pid))
     });
 
+    // A scheduled task that is disabled while its instance runs says `Disabled` and still runs
+    // the program: the status goes by the instances, and the stop that follows ends it.
+    #[cfg(windows)]
+    {
+        let disabled = Command::new("schtasks.exe")
+            .args(["/Change", "/TN", NAME, "/DISABLE"])
+            .output()
+            .expect("schtasks starts");
+        assert!(disabled.status.success(), "the task is disabled");
+        assert_eq!(
+            run_state(&spec),
+            RunState::Running,
+            "a disabled task whose instance runs is running"
+        );
+    }
+
     // Stop cleanly and stay stopped.
     stop(NAME).expect("stop");
     wait_until("the program to stop", PATIENCE, || {
         run_state(&spec) != RunState::Running
     });
     std::thread::sleep(Duration::from_secs(5));
-    assert_ne!(
+    assert_eq!(
         run_state(&spec),
-        RunState::Running,
-        "a stopped service must stay stopped"
+        RunState::Stopped,
+        "a stopped service stays stopped, and a stop on purpose is not a failure"
     );
     assert!(sleepers(&mut sampler).is_empty());
 

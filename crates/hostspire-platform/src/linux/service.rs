@@ -193,7 +193,15 @@ impl Mechanism for System {
         if !unit_path(name)?.is_file() {
             return Err(ServiceError::NotInstalled);
         }
-        checked("stopping the unit", &["stop", &format!("{name}.service")])
+        checked("stopping the unit", &["stop", &format!("{name}.service")])?;
+        // A unit that had failed before it was stopped can keep the `failed` state and its
+        // result, which the status would then report as a failure of a service that was stopped
+        // on purpose. Nothing to clear is not an error.
+        let _ = systemctl(
+            "clearing the failed state",
+            &["reset-failed", &format!("{name}.service")],
+        );
+        Ok(())
     }
 
     fn status(spec: &ServiceSpec) -> Result<ServiceStatus, ServiceError> {

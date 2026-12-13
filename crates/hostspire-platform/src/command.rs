@@ -35,14 +35,36 @@ fn drain<R: Read + Send + 'static>(stream: Option<R>) -> thread::JoinHandle<(Str
     })
 }
 
+/// The process creation flag that gives a console program a console without a window. The service
+/// has no console of its own, so Windows would open a window for every program it runs.
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// A command that runs `program`, with no window. Every program this crate starts is started
+/// from here, so the flag is set once.
+#[cfg(windows)]
+fn command(program: &Path) -> Command {
+    use std::os::windows::process::CommandExt;
+    let mut command = Command::new(program);
+    command.creation_flags(CREATE_NO_WINDOW);
+    command
+}
+
+/// A command that runs `program`.
+#[cfg(not(windows))]
+fn command(program: &Path) -> Command {
+    Command::new(program)
+}
+
 /// Runs `program` with `arguments` and waits at most `timeout`. The program is never run
-/// through a shell, so the arguments cannot be interpreted as commands.
+/// through a shell, so the arguments cannot be interpreted as commands. On Windows it gets no
+/// window.
 pub(crate) fn run(
     program: &Path,
     arguments: &[&str],
     timeout: Duration,
 ) -> Result<Captured, String> {
-    let mut child = Command::new(program)
+    let mut child = command(program)
         .args(arguments)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

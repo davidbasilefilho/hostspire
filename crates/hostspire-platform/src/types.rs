@@ -157,13 +157,17 @@ pub struct ProcessInfo {
     pub pid: u32,
     /// Identifier of its parent, when the system reports one.
     pub parent: Option<u32>,
-    /// File name of the executable without its directory.
+    /// File name of the executable without its directory. For a Windows program that runs under
+    /// Wine or Proton (see [`is_wine_loader`](crate::is_wine_loader)) it is the name the system
+    /// gives the process, the Windows program's own, which the system may cut short.
     pub name: String,
-    /// Full path of the executable, when readable.
+    /// Full path of the executable, when readable. It is read again on every tick, so a process
+    /// that executes another program changes it.
     pub exe: Option<PathBuf>,
     /// Working directory. Always `None` on Windows, which cannot give it without reading the
     /// memory of the process, and on Linux and macOS read only for the programs that
-    /// [`SamplerConfig::working_directory_of`](crate::SamplerConfig::working_directory_of) names.
+    /// [`SamplerConfig::working_directory_of`](crate::SamplerConfig::working_directory_of) names
+    /// and for those that run under Wine or Proton.
     pub cwd: Option<PathBuf>,
     /// When the process started, when the system says.
     pub started_at: Option<OffsetDateTime>,

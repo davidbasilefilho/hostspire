@@ -3,7 +3,9 @@
 //! The driver offers no frame rate for windowed or borderless applications (vendor header
 //! `IPerformanceMonitoring.h`), so even while this source works it usually has no reading. The
 //! driver samples only while tracking is on, and that leaks handles inside the vendor library, so
-//! tracking is off until the caller asks for it with [`crate::Sampler::set_fps_tracking`].
+//! tracking is off until the caller asks for it with [`crate::Sampler::set_fps_tracking`]; the
+//! collector of hostspire does while a game that has a session open is in the foreground, and at
+//! most once every ten seconds, because the library leaks handles at each change.
 
 mod ffi;
 
@@ -56,7 +58,7 @@ impl Source for FpsSource {
             return SourceStatus::unavailable(
                 NAME,
                 PROVIDES,
-                "frame rate tracking is off; it runs only while a game is in the foreground",
+                "frame rate tracking is turned on while a game that has a session open is in the foreground, and off now",
             );
         }
         let Ok(adlx) = shared.lock() else {

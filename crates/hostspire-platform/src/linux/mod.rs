@@ -12,8 +12,11 @@ use time::OffsetDateTime;
 
 use crate::command;
 use crate::events::{EventClass, EventRead, Level, RawEvent};
-use crate::inventory::{DiskInfo, DisplayInfo, InventoryReport, SoftwareInfo, tidy_software};
+use crate::inventory::{
+    DiskInfo, DisplayInfo, InventoryPart, InventoryReport, SoftwareInfo, tidy_software,
+};
 use crate::nvidia::NvidiaSource;
+use crate::session::{SessionEnd, SessionError};
 use crate::source::{Context, ForegroundSource, GpuLabels, Missing, NoForeground, Source};
 use crate::types::{Diagnostic, Observation, Quantity, SourceStatus};
 
@@ -46,10 +49,27 @@ pub(crate) struct HwmonReading {
     pub value: f64,
 }
 
+/// How well a sensor stands for the processor's temperature, higher being better, or `None` when
+/// it is not the processor's. `Tdie` is the die itself, `Tctl` is the control value AMD adds an
+/// offset to on some models, and Intel gives the package.
+fn cpu_temperature_rank(name: &str, label: Option<&str>) -> Option<u8> {
+    match (name, label) {
+        ("k10temp" | "zenpower", Some("Tdie")) => Some(3),
+        ("k10temp" | "zenpower", Some("Tctl")) => Some(2),
+        ("coretemp", Some("Package id 0")) => Some(1),
+        _ => None,
+    }
+}
+
 /// Reads every sensor under `<root>/sys/class/hwmon`. A sensor that cannot be read or has an
-/// implausible value is skipped.
+/// implausible value is skipped. The processor has one temperature and one power in the result,
+/// from the best sensor for it, because a machine can list several (`Tdie` and `Tctl` of one
+/// chip, or an Intel and an AMD driver on one board) and two readings under one name would be
+/// two values at one instant.
 pub(crate) fn read_hwmon(root: &Path) -> Vec<HwmonReading> {
     let mut readings = Vec::new();
+    let mut cpu_temperature: Option<(u8, f64)> = None;
+    let mut cpu_power: Option<f64> = None;
     let Ok(entries) = fs::read_dir(root.join("sys/class/hwmon")) else {
         return readings;
     };
@@ -70,12 +90,16 @@ pub(crate) fn read_hwmon(root: &Path) -> Vec<HwmonReading> {
             else {
                 continue;
             };
+            if let Some(rank) = cpu_temperature_rank(&name, label.as_deref()) {
+                if cpu_temperature.is_none_or(|(best, _)| rank > best) {
+                    cpu_temperature = Some((rank, celsius));
+                }
+                continue;
+            }
             let (quantity, label) = match (name.as_str(), label.as_deref()) {
                 ("amdgpu", Some("edge")) => (Quantity::GpuTemp, None),
                 ("amdgpu", Some("junction")) => (Quantity::GpuHotspotTemp, None),
                 ("amdgpu", Some("mem")) => (Quantity::GpuMemTemp, None),
-                ("k10temp" | "zenpower", Some("Tctl" | "Tdie"))
-                | ("coretemp", Some("Package id 0")) => (Quantity::CpuTemp, None),
                 _ => (
                     Quantity::SensorTemp,
                     Some(format!(
@@ -114,18 +138,17 @@ pub(crate) fn read_hwmon(root: &Path) -> Vec<HwmonReading> {
             .map(|micro| micro / 1_000_000.0)
             .filter(|watts| (0.0..=2_000.0).contains(watts));
         if let Some(watts) = power {
-            let quantity = match name.as_str() {
-                "amdgpu" => Some(Quantity::GpuPower),
-                "k10temp" | "zenpower" | "coretemp" => Some(Quantity::CpuPower),
-                _ => None,
-            };
-            if let Some(quantity) = quantity {
-                readings.push(HwmonReading {
-                    quantity,
+            match name.as_str() {
+                "amdgpu" => readings.push(HwmonReading {
+                    quantity: Quantity::GpuPower,
                     label: None,
                     gpu_bus,
                     value: watts,
-                });
+                }),
+                "k10temp" | "zenpower" | "coretemp" => {
+                    cpu_power.get_or_insert(watts);
+                }
+                _ => {}
             }
         }
         if name == "amdgpu" {
@@ -142,6 +165,22 @@ pub(crate) fn read_hwmon(root: &Path) -> Vec<HwmonReading> {
                     });
                 }
             }
+        }
+    }
+    for (quantity, value) in [
+        (
+            Quantity::CpuTemp,
+            cpu_temperature.map(|(_, celsius)| celsius),
+        ),
+        (Quantity::CpuPower, cpu_power),
+    ] {
+        if let Some(value) = value {
+            readings.push(HwmonReading {
+                quantity,
+                label: None,
+                gpu_bus: None,
+                value,
+            });
         }
     }
     readings
@@ -216,8 +255,10 @@ impl Battery {
 
 const BATTERY: &[Quantity] = &[Quantity::BatteryCharge, Quantity::BatteryPower];
 
-/// Reads the first battery under `<root>/sys/class/power_supply`: its charge in percent and its
-/// power in watts, positive while charging.
+/// Reads the first battery of the machine under `<root>/sys/class/power_supply`: its charge in
+/// percent and its power in watts, positive while charging. A battery whose `scope` is `Device`
+/// belongs to something plugged in or paired with the machine (a mouse, a headset, a phone), not
+/// to the machine; one without a `scope` is the machine's.
 pub(crate) fn read_battery(root: &Path) -> Option<(f64, Option<f64>)> {
     let mut supplies: Vec<PathBuf> = fs::read_dir(root.join("sys/class/power_supply"))
         .ok()?
@@ -225,9 +266,10 @@ pub(crate) fn read_battery(root: &Path) -> Option<(f64, Option<f64>)> {
         .map(|entry| entry.path())
         .collect();
     supplies.sort();
-    let battery = supplies
-        .into_iter()
-        .find(|path| read_trimmed(&path.join("type")).as_deref() == Some("Battery"))?;
+    let battery = supplies.into_iter().find(|path| {
+        read_trimmed(&path.join("type")).as_deref() == Some("Battery")
+            && read_trimmed(&path.join("scope")).is_none_or(|scope| scope == "System")
+    })?;
     let charge = read_number(&battery.join("capacity")).filter(|c| (0.0..=100.0).contains(c))?;
     let watts = read_number(&battery.join("power_now"))
         .map(|micro| micro / 1_000_000.0)
@@ -283,6 +325,12 @@ pub(crate) fn foreground() -> Box<dyn ForegroundSource> {
     ))
 }
 
+/// Linux ends a process with a signal, which the caller handles already: there is nothing to
+/// wait for.
+pub(crate) fn wait_for_session_end(_reason: &str) -> Result<SessionEnd, SessionError> {
+    Err(SessionError::NotNeeded)
+}
+
 /// Fills the parts of the inventory that Linux answers through files and commands.
 pub(crate) fn inventory(report: &mut InventoryReport) {
     inventory_from(report, Path::new("/"));
@@ -300,20 +348,39 @@ pub(crate) fn inventory_from(report: &mut InventoryReport, root: &Path) {
     if board.model.is_none() {
         board.model = read_trimmed(&dmi.join("board_name"));
     }
-    report.note(
+    report.note_unreadable(
+        InventoryPart::Memory,
         "memory",
         "memory module details come from the firmware table, which Linux lets only root read",
     );
     report.inventory.disks = disks(root);
     if report.inventory.disks.is_empty() {
-        report.note("disks", "no physical disk is listed under /sys/block");
+        // A folder that cannot be read says nothing about the disks; one that is read and lists
+        // none is an answer.
+        if fs::read_dir(root.join("sys/block")).is_err() {
+            report.note_unreadable(
+                InventoryPart::Disks,
+                "disks",
+                "the disks could not be listed: /sys/block is not readable",
+            );
+        } else {
+            report.note("disks", "no physical disk is listed under /sys/block");
+        }
     }
     report.inventory.displays = displays(root);
     if report.inventory.displays.is_empty() {
-        report.note(
-            "displays",
-            "no connected display is listed under /sys/class/drm",
-        );
+        if fs::read_dir(root.join("sys/class/drm")).is_err() {
+            report.note_unreadable(
+                InventoryPart::Displays,
+                "displays",
+                "the displays could not be listed: /sys/class/drm is not readable",
+            );
+        } else {
+            report.note(
+                "displays",
+                "no connected display is listed under /sys/class/drm",
+            );
+        }
     }
     report.inventory.security.secure_boot = secure_boot(root);
     if report.inventory.security.secure_boot.is_none() {
@@ -323,9 +390,23 @@ pub(crate) fn inventory_from(report: &mut InventoryReport, root: &Path) {
         );
     }
     report.note("security", "memory integrity is a Windows feature");
-    for gpu in &mut report.inventory.gpus {
-        gpu.driver_version = nvidia_driver_version(root);
+    // The version file belongs to the NVIDIA driver, so it describes the NVIDIA cards only: an
+    // integrated or AMD card does not run it.
+    let driver = nvidia_driver_version(root);
+    for gpu in report
+        .inventory
+        .gpus
+        .iter_mut()
+        .filter(|gpu| is_nvidia(&gpu.name))
+    {
+        gpu.driver_version.clone_from(&driver);
     }
+}
+
+/// Whether the name a GPU is listed under is an NVIDIA card's.
+pub(crate) fn is_nvidia(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.contains("nvidia") || lower.contains("geforce")
 }
 
 /// `SecureBoot-<guid>` holds four attribute bytes and then the value.
@@ -456,9 +537,11 @@ fn software(report: &mut InventoryReport) {
             Ok(_) | Err(_) => report.note("software", "the package manager did not answer"),
         }
     }
-    report.note(
+    // Reaching here, no manager gave a list.
+    report.note_unreadable(
+        InventoryPart::Software,
         "software",
-        "no supported package manager (dpkg, rpm, pacman) was found",
+        "no supported package manager (dpkg, rpm, pacman) answered",
     );
 }
 
@@ -490,6 +573,32 @@ const JOURNAL_TIMEOUT: Duration = Duration::from_secs(30);
 /// `MESSAGE_ID` of systemd-coredump's "Process dumped core" entries.
 const COREDUMP_MESSAGE_ID: &str = "fc2e22bc6ee647b6b90729ab34a250b1";
 
+/// The arguments of the two journal queries: the kernel's warnings and worse, and the core dumps.
+///
+/// Both cover every boot, not only the current one as `-k` would, because the entries that
+/// explain a crash are in the boot that ended with it. Neither asks for a number of lines:
+/// `journalctl` counts those from the end, so a limit would keep the newest and drop the oldest,
+/// and the events are read oldest first with the rest left for the next read.
+pub(crate) fn journal_arguments(since: OffsetDateTime) -> [Vec<String>; 2] {
+    let common = |query: &[&str]| {
+        let mut arguments: Vec<String> = [
+            "--output=json",
+            "--output-fields=MESSAGE,MESSAGE_ID,COREDUMP_COMM,COREDUMP_EXE,COREDUMP_SIGNAL_NAME",
+            "--no-pager",
+        ]
+        .iter()
+        .map(|argument| (*argument).to_owned())
+        .collect();
+        arguments.push(format!("--since=@{}", since.unix_timestamp()));
+        arguments.extend(query.iter().map(|argument| (*argument).to_owned()));
+        arguments
+    };
+    [
+        common(&["--priority=warning", "_TRANSPORT=kernel"]),
+        common(&[&format!("MESSAGE_ID={COREDUMP_MESSAGE_ID}")]),
+    ]
+}
+
 pub(crate) fn events(since: OffsetDateTime, limit: usize) -> EventRead {
     let mut read = EventRead::default();
     let program = Path::new("/usr/bin/journalctl");
@@ -500,22 +609,8 @@ pub(crate) fn events(since: OffsetDateTime, limit: usize) -> EventRead {
         });
         return read;
     }
-    let since_argument = format!("--since=@{}", since.unix_timestamp());
-    // Both queries cover every boot, not only the current one as `-k` would, because the entries
-    // that explain a crash are in the boot that ended with it. Neither asks for a number of
-    // lines: journalctl counts those from the end, and the oldest must come first.
-    let queries: [&[&str]; 2] = [
-        &["--priority=warning", "_TRANSPORT=kernel"],
-        &["MESSAGE_ID=fc2e22bc6ee647b6b90729ab34a250b1"],
-    ];
-    for query in queries {
-        let mut arguments = vec![
-            "--output=json",
-            "--output-fields=MESSAGE,MESSAGE_ID,COREDUMP_COMM,COREDUMP_EXE,COREDUMP_SIGNAL_NAME",
-            "--no-pager",
-            &since_argument,
-        ];
-        arguments.extend(query);
+    for arguments in journal_arguments(since) {
+        let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
         match command::run(program, &arguments, JOURNAL_TIMEOUT) {
             Ok(output) if output.success || output.cut => {
                 read.events.extend(parse_journal(&output.stdout, since));
@@ -583,6 +678,24 @@ fn field<'a>(entry: &'a serde_json::Value, name: &str) -> Option<&'a str> {
     entry.get(name)?.as_str()
 }
 
+/// The longest process name the kernel keeps (`comm`), in bytes.
+const COMM_LENGTH: usize = 15;
+
+/// The name of the program a core dump belongs to. The kernel cuts `comm` at fifteen bytes, so a
+/// long name is read from the executable's file name, which has all of it; a `comm` that is not
+/// a cut (a Windows program under Wine has the loader as its executable and its own name as `comm`)
+/// is the name.
+fn dumped_program(comm: Option<&str>, executable_name: Option<&str>) -> Option<String> {
+    match (comm, executable_name) {
+        (Some(comm), Some(name)) if comm.len() >= COMM_LENGTH && name.starts_with(comm) => {
+            Some(name.to_owned())
+        }
+        (Some(comm), _) => Some(comm.to_owned()),
+        (None, Some(name)) => Some(name.to_owned()),
+        (None, None) => None,
+    }
+}
+
 /// A journal entry as a stable id: the journal's own cursor, which holds the boot, the
 /// monotonic time and the realtime of the entry.
 fn classify_journal(entry: &serde_json::Value) -> Option<RawEvent> {
@@ -591,9 +704,10 @@ fn classify_journal(entry: &serde_json::Value) -> Option<RawEvent> {
     let message = field(entry, "MESSAGE").unwrap_or_default();
 
     if field(entry, "MESSAGE_ID") == Some(COREDUMP_MESSAGE_ID) {
-        let executable = field(entry, "COREDUMP_COMM")
-            .or_else(|| field(entry, "COREDUMP_EXE"))
-            .map(|name| name.rsplit('/').next().unwrap_or(name).to_owned());
+        let executable = dumped_program(
+            field(entry, "COREDUMP_COMM"),
+            field(entry, "COREDUMP_EXE").map(|path| path.rsplit('/').next().unwrap_or(path)),
+        );
         let signal = field(entry, "COREDUMP_SIGNAL_NAME").unwrap_or("a signal");
         return Some(RawEvent {
             id: cursor,
@@ -790,6 +904,75 @@ mod tests {
         assert_eq!(find(&out, Quantity::BatteryPower, None), Some(-18.0));
     }
 
+    // Mistake caught: the battery of a wireless mouse or headset, which the kernel lists next to
+    // the machine's own, taken for the machine's charge.
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn the_battery_of_a_device_is_not_the_machines() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path();
+        // The device's folder sorts before the machine's, so it is the one found first without
+        // the scope.
+        write(root, "sys/class/power_supply/BAT0/type", "Battery\n");
+        write(root, "sys/class/power_supply/BAT0/scope", "System\n");
+        write(root, "sys/class/power_supply/BAT0/capacity", "87\n");
+        write(root, "sys/class/power_supply/AAA-mouse/type", "Battery\n");
+        write(root, "sys/class/power_supply/AAA-mouse/scope", "Device\n");
+        write(root, "sys/class/power_supply/AAA-mouse/capacity", "12\n");
+        assert_eq!(read_battery(root).map(|(charge, _)| charge), Some(87.0));
+
+        let only_a_mouse = tempfile::tempdir().expect("temp dir");
+        write(
+            only_a_mouse.path(),
+            "sys/class/power_supply/AAA-mouse/type",
+            "Battery\n",
+        );
+        write(
+            only_a_mouse.path(),
+            "sys/class/power_supply/AAA-mouse/scope",
+            "Device\n",
+        );
+        write(
+            only_a_mouse.path(),
+            "sys/class/power_supply/AAA-mouse/capacity",
+            "12\n",
+        );
+        assert_eq!(read_battery(only_a_mouse.path()), None);
+    }
+
+    // Mistake caught: `Tdie` and `Tctl` (and an Intel package sensor) of one machine all sent as
+    // the processor's temperature, so that one tick holds several values of one quantity and the
+    // one kept is the first listed, which is the offset `Tctl`.
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn the_processor_has_one_temperature_the_die_before_the_control_value() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path();
+        write(root, "sys/class/hwmon/hwmon0/name", "k10temp\n");
+        write(root, "sys/class/hwmon/hwmon0/temp1_input", "80000\n");
+        write(root, "sys/class/hwmon/hwmon0/temp1_label", "Tctl\n");
+        write(root, "sys/class/hwmon/hwmon0/temp2_input", "60000\n");
+        write(root, "sys/class/hwmon/hwmon0/temp2_label", "Tdie\n");
+        write(root, "sys/class/hwmon/hwmon0/power1_input", "30000000\n");
+        write(root, "sys/class/hwmon/hwmon1/name", "coretemp\n");
+        write(root, "sys/class/hwmon/hwmon1/temp1_input", "50000\n");
+        write(root, "sys/class/hwmon/hwmon1/temp1_label", "Package id 0\n");
+        write(root, "sys/class/hwmon/hwmon1/power1_input", "10000000\n");
+        let readings = read_hwmon(root);
+        let temperatures: Vec<f64> = readings
+            .iter()
+            .filter(|reading| reading.quantity == Quantity::CpuTemp)
+            .map(|reading| reading.value)
+            .collect();
+        assert_eq!(temperatures, vec![60.0]);
+        let powers: Vec<f64> = readings
+            .iter()
+            .filter(|reading| reading.quantity == Quantity::CpuPower)
+            .map(|reading| reading.value)
+            .collect();
+        assert_eq!(powers, vec![30.0]);
+    }
+
     fn journal_line(cursor: &str, micros: u64, message: &str, extra: &str) -> String {
         format!(
             "{{\"__CURSOR\":\"{cursor}\",\"__REALTIME_TIMESTAMP\":\"{micros}\",\"MESSAGE\":\"{message}\"{extra}}}\n"
@@ -829,6 +1012,53 @@ mod tests {
             last_journal_time(&cut),
             Some(since + time::Duration::seconds(400))
         );
+    }
+
+    // Mistake caught: a limit on lines (`--lines`, which counts from the end and so drops the
+    // oldest entries of a long window) or `-k` (the current boot only, which loses the entries of
+    // the boot that crashed) put back in the queries; the events after the first cut would be
+    // lost or skipped.
+    #[test]
+    fn the_journal_is_asked_for_every_boot_and_for_no_number_of_lines() {
+        let since = OffsetDateTime::from_unix_timestamp(1_765_000_000).expect("valid time");
+        for arguments in journal_arguments(since) {
+            assert!(arguments.contains(&"--since=@1765000000".to_owned()));
+            assert!(arguments.contains(&"--output=json".to_owned()));
+            for forbidden in [
+                "-k",
+                "--dmesg",
+                "-n",
+                "--lines",
+                "-b",
+                "--boot",
+                "--reverse",
+                "-r",
+            ] {
+                assert!(
+                    arguments.iter().all(|argument| {
+                        argument != forbidden && !argument.starts_with(&format!("{forbidden}="))
+                    }),
+                    "{forbidden} in {arguments:?}"
+                );
+            }
+        }
+    }
+
+    // Mistake caught: the name of a long-named program cut at fifteen bytes in the event, so that
+    // it matches neither the program's own sessions nor the events written another way; or the
+    // name of a program under Wine replaced by its loader's.
+    #[test]
+    fn a_core_dump_names_the_whole_program_when_the_kernel_cut_the_name() {
+        // `verylongprogram` is fifteen bytes, the most `comm` holds.
+        let cut = dumped_program(Some("verylongprogram"), Some("verylongprogram1"));
+        assert_eq!(cut.as_deref(), Some("verylongprogram1"));
+        let whole = dumped_program(Some("game"), Some("game"));
+        assert_eq!(whole.as_deref(), Some("game"));
+        // Not a cut: the name of a program under Wine is not the loader's.
+        let wine = dumped_program(Some("Game.exe"), Some("wine64-preloader"));
+        assert_eq!(wine.as_deref(), Some("Game.exe"));
+        assert_eq!(dumped_program(None, Some("tool")).as_deref(), Some("tool"));
+        assert_eq!(dumped_program(None, None), None);
     }
 
     #[test]
@@ -887,6 +1117,61 @@ mod tests {
         for serial in ["BOARD-SERIAL-9", "PRODUCT-SERIAL-1", "WD-SERIAL-5"] {
             assert!(!all.contains(serial), "{serial} leaked");
         }
+    }
+
+    // Mistake caught: a list that could not be read told apart from none by nothing, so that a
+    // machine whose disks could not be listed is taken to have lost them; or a machine that
+    // really has none (read, and empty) taken to be unreadable for ever.
+    #[test]
+    fn a_list_that_cannot_be_read_is_not_a_list_that_is_empty() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path();
+        // The folders of the disks and the displays exist and are empty.
+        fs::create_dir_all(root.join("sys/block")).expect("create");
+        fs::create_dir_all(root.join("sys/class/drm")).expect("create");
+        let mut readable = InventoryReport::default();
+        inventory_from(&mut readable, root);
+        assert!(!readable.unreadable.contains(&InventoryPart::Disks));
+        assert!(!readable.unreadable.contains(&InventoryPart::Displays));
+
+        let nothing = tempfile::tempdir().expect("temp dir");
+        let mut unreadable = InventoryReport::default();
+        inventory_from(&mut unreadable, nothing.path());
+        assert!(unreadable.unreadable.contains(&InventoryPart::Disks));
+        assert!(unreadable.unreadable.contains(&InventoryPart::Displays));
+        assert!(
+            unreadable.unreadable.contains(&InventoryPart::Memory),
+            "the firmware table is not readable without root"
+        );
+    }
+
+    // Mistake caught: the version of the NVIDIA driver given to a card that does not run it, which
+    // the session context then takes as the driver of the machine.
+    #[test]
+    fn the_nvidia_driver_version_goes_to_nvidia_cards_only() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path();
+        write(
+            root,
+            "proc/driver/nvidia/version",
+            "NVRM version: NVIDIA UNIX x86_64 Kernel Module  550.54.14  Sun Mar 3 2024\n",
+        );
+        let card = |name: &str| crate::inventory::GpuInfo {
+            name: name.to_owned(),
+            vram_bytes: None,
+            driver_version: None,
+        };
+        let mut report = InventoryReport::default();
+        report.inventory.gpus = vec![
+            card("Example Integrated Graphics"),
+            card("NVIDIA GeForce Example 4080"),
+        ];
+        inventory_from(&mut report, root);
+        assert_eq!(report.inventory.gpus[0].driver_version, None);
+        assert_eq!(
+            report.inventory.gpus[1].driver_version.as_deref(),
+            Some("550.54.14")
+        );
     }
 
     #[test]

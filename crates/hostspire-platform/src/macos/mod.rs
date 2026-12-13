@@ -14,8 +14,9 @@ use time::OffsetDateTime;
 use crate::command;
 use crate::events::{EventClass, EventRead, Level, RawEvent};
 use crate::inventory::{
-    DiskInfo, DisplayInfo, GpuInfo, InventoryReport, SoftwareInfo, tidy_software,
+    DiskInfo, DisplayInfo, GpuInfo, InventoryPart, InventoryReport, SoftwareInfo, tidy_software,
 };
+use crate::session::{SessionEnd, SessionError};
 use crate::source::{Context, ForegroundSource, Missing, Source};
 use crate::types::{Diagnostic, Observation, Quantity, SourceStatus};
 
@@ -122,28 +123,73 @@ pub(crate) fn parse_pmset(text: &str) -> Option<f64> {
         .filter(|charge| (0.0..=100.0).contains(charge))
 }
 
-/// Battery charge.
-pub(crate) struct Battery;
+/// Battery charge. Each reading starts `pmset`, so the charge is read once in a slow interval, not
+/// on every tick; and a machine that has no battery is asked once, because that does not change.
+pub(crate) struct Battery {
+    /// What the last reading said, said again between readings.
+    last: Option<SourceStatus>,
+    /// Whether `pmset` listed no battery.
+    absent: bool,
+}
 
 const BATTERY: &[Quantity] = &[Quantity::BatteryCharge];
 
-impl Source for Battery {
-    fn read(&mut self, _context: &mut Context, out: &mut Vec<Observation>) -> SourceStatus {
-        match command::run(Path::new("/usr/bin/pmset"), &["-g", "batt"], TIMEOUT) {
-            Ok(output) if output.success => match parse_pmset(&output.stdout) {
+impl Battery {
+    pub(crate) fn new() -> Battery {
+        Battery {
+            last: None,
+            absent: false,
+        }
+    }
+
+    /// Reads the charge with `ask`, which gives what `pmset -g batt` printed, when one is due.
+    fn read_with(
+        &mut self,
+        slow_due: bool,
+        ask: impl FnOnce() -> Result<String, String>,
+        out: &mut Vec<Observation>,
+    ) -> SourceStatus {
+        if let Some(last) = &self.last
+            && (self.absent || !slow_due)
+        {
+            return last.clone();
+        }
+        let status = match ask() {
+            Ok(text) => match parse_pmset(&text) {
                 Some(charge) => {
                     out.extend(Observation::new(Quantity::BatteryCharge, None, charge));
                     SourceStatus::working("macos.battery", BATTERY)
                 }
-                None => SourceStatus::unavailable(
-                    "macos.battery",
-                    BATTERY,
-                    "this machine has no battery",
-                ),
+                None => {
+                    self.absent = true;
+                    SourceStatus::unavailable(
+                        "macos.battery",
+                        BATTERY,
+                        "this machine has no battery",
+                    )
+                }
             },
-            Ok(_) => SourceStatus::unavailable("macos.battery", BATTERY, "pmset did not answer"),
             Err(reason) => SourceStatus::unavailable("macos.battery", BATTERY, reason),
-        }
+        };
+        self.last = Some(status.clone());
+        status
+    }
+}
+
+impl Source for Battery {
+    fn read(&mut self, context: &mut Context, out: &mut Vec<Observation>) -> SourceStatus {
+        self.read_with(
+            context.slow_due,
+            || {
+                let output = command::run(Path::new("/usr/bin/pmset"), &["-g", "batt"], TIMEOUT)?;
+                if output.success {
+                    Ok(output.stdout)
+                } else {
+                    Err("pmset did not answer".to_owned())
+                }
+            },
+            out,
+        )
     }
 }
 
@@ -167,7 +213,28 @@ pub(crate) fn parse_lsappinfo_front(text: &str) -> Option<String> {
     .then(|| asn.to_owned())
 }
 
-struct Foreground;
+/// The foreground application, one `lsappinfo front` per tick. The process of an application
+/// serial number does not change while the application runs, so it is asked for once for each
+/// number and kept; a second program is started only when the application in front changes.
+struct Foreground {
+    known: Option<(String, u32)>,
+}
+
+/// The process of `asn`: the one kept for it, or what `lookup` finds, which is then kept.
+fn process_of(
+    known: &mut Option<(String, u32)>,
+    asn: &str,
+    lookup: impl FnOnce() -> Result<Option<u32>, String>,
+) -> Result<Option<u32>, String> {
+    if let Some((kept, pid)) = known
+        && kept == asn
+    {
+        return Ok(Some(*pid));
+    }
+    let pid = lookup()?;
+    *known = pid.map(|pid| (asn.to_owned(), pid));
+    Ok(pid)
+}
 
 impl ForegroundSource for Foreground {
     fn pid(&mut self) -> Result<Option<u32>, String> {
@@ -176,15 +243,17 @@ impl ForegroundSource for Foreground {
         let Some(asn) = parse_lsappinfo_front(&front.stdout) else {
             return Ok(None);
         };
-        let info = command::run(program, &["info", "-only", "pid", &asn], TIMEOUT)?;
-        Ok(parse_lsappinfo_pid(&info.stdout))
+        process_of(&mut self.known, &asn, || {
+            let info = command::run(program, &["info", "-only", "pid", &asn], TIMEOUT)?;
+            Ok(parse_lsappinfo_pid(&info.stdout))
+        })
     }
 }
 
 pub(crate) fn sources() -> Vec<Box<dyn Source>> {
     vec![
         Box::new(Sensors::new()),
-        Box::new(Battery),
+        Box::new(Battery::new()),
         Box::new(Missing::new(
             "macos.gpu",
             &[
@@ -201,7 +270,13 @@ pub(crate) fn sources() -> Vec<Box<dyn Source>> {
 }
 
 pub(crate) fn foreground() -> Box<dyn ForegroundSource> {
-    Box::new(Foreground)
+    Box::new(Foreground { known: None })
+}
+
+/// macOS ends a process with a signal, which the caller handles already: there is nothing to
+/// wait for.
+pub(crate) fn wait_for_session_end(_reason: &str) -> Result<SessionEnd, SessionError> {
+    Err(SessionError::NotNeeded)
 }
 
 /// Value of `key:` in `sw_vers` output.
@@ -358,15 +433,22 @@ pub(crate) fn inventory(report: &mut InventoryReport) {
         report.inventory.board.model = Some(model);
         report.inventory.board.bios_version = rom;
     }
+    // `profiler` has said why when it gives nothing; the lists it fills are then unreadable.
     if let Some(json) = profiler(report, "SPDisplaysDataType") {
         let (gpus, displays) = parse_displays(&json);
         report.inventory.gpus = gpus;
         report.inventory.displays = displays;
+    } else {
+        report.mark_unreadable(InventoryPart::Gpus);
+        report.mark_unreadable(InventoryPart::Displays);
     }
     if let Some(json) = profiler(report, "SPNVMeDataType") {
         report.inventory.disks = parse_storage(&json);
+    } else {
+        report.mark_unreadable(InventoryPart::Disks);
     }
-    report.note(
+    report.note_unreadable(
+        InventoryPart::Memory,
         "memory",
         "macOS does not list memory modules; the total comes from the system",
     );
@@ -374,15 +456,20 @@ pub(crate) fn inventory(report: &mut InventoryReport) {
         "security",
         "Secure Boot and memory integrity are not read on macOS",
     );
-    report.inventory.software = software();
+    match software() {
+        Some(found) => report.inventory.software = found,
+        None => report.note_unreadable(
+            InventoryPart::Software,
+            "software",
+            "the applications folder could not be read",
+        ),
+    }
 }
 
-/// Application bundle names in `/Applications`; their versions need the bundle metadata, which
-/// is not read.
-fn software() -> Vec<SoftwareInfo> {
-    let Ok(entries) = fs::read_dir("/Applications") else {
-        return Vec::new();
-    };
+/// Application bundle names in `/Applications`, or `None` when the folder cannot be read; their
+/// versions need the bundle metadata, which is not read.
+fn software() -> Option<Vec<SoftwareInfo>> {
+    let entries = fs::read_dir("/Applications").ok()?;
     let found = entries
         .flatten()
         .filter_map(|entry| {
@@ -393,7 +480,7 @@ fn software() -> Vec<SoftwareInfo> {
             })
         })
         .collect();
-    tidy_software(found)
+    Some(tidy_software(found))
 }
 
 /// What a report's file name says: the program, the minute and the kind, without the host name.
@@ -571,6 +658,70 @@ mod tests {
             Some(33.0)
         );
         assert_eq!(out.len(), 3);
+    }
+
+    // Mistake caught: `pmset` started on every tick (two or three times a second), and again and
+    // again on a machine that has no battery.
+    #[test]
+    fn the_battery_is_asked_once_in_a_slow_interval_and_a_missing_one_once() {
+        let pmset = "-InternalBattery-0 (id=1)\t97%; discharging; 5:12 remaining present: true\n";
+        let mut asked = 0;
+        let mut battery = Battery::new();
+        let mut out = Vec::new();
+        let mut read = |battery: &mut Battery, slow_due: bool, text: &str| {
+            let status = battery.read_with(
+                slow_due,
+                || {
+                    asked += 1;
+                    Ok(text.to_owned())
+                },
+                &mut out,
+            );
+            status.state
+        };
+        assert_eq!(
+            read(&mut battery, true, pmset),
+            crate::types::SourceState::Working
+        );
+        assert_eq!(
+            read(&mut battery, false, pmset),
+            crate::types::SourceState::Working
+        );
+        assert_eq!(
+            read(&mut battery, false, pmset),
+            crate::types::SourceState::Working
+        );
+        assert_eq!(
+            read(&mut battery, true, pmset),
+            crate::types::SourceState::Working
+        );
+
+        let mut without = Battery::new();
+        read(&mut without, false, "Now drawing from 'AC Power'\n");
+        read(&mut without, true, "Now drawing from 'AC Power'\n");
+        read(&mut without, true, "Now drawing from 'AC Power'\n");
+        // Two readings of a machine with a battery, one of one without.
+        assert_eq!(asked, 3);
+        assert_eq!(out.len(), 2);
+    }
+
+    // Mistake caught: a second program started on every tick to find the process of an
+    // application whose serial number is the one that was asked about the tick before.
+    #[test]
+    fn the_process_of_the_front_application_is_asked_once_for_each_application() {
+        let mut known = None;
+        let mut lookups = 0;
+        let mut ask = |known: &mut Option<(String, u32)>, asn: &str, pid: u32| {
+            process_of(known, asn, || {
+                lookups += 1;
+                Ok(Some(pid))
+            })
+        };
+        assert_eq!(ask(&mut known, "ASN:0x0-0x1:", 100), Ok(Some(100)));
+        assert_eq!(ask(&mut known, "ASN:0x0-0x1:", 999), Ok(Some(100)));
+        assert_eq!(ask(&mut known, "ASN:0x0-0x2:", 200), Ok(Some(200)));
+        assert_eq!(ask(&mut known, "ASN:0x0-0x1:", 100), Ok(Some(100)));
+        assert_eq!(lookups, 3);
     }
 
     #[test]

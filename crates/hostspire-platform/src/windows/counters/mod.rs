@@ -97,27 +97,34 @@ fn core_of(name: &str) -> Option<(u32, u32)> {
     Some((group.parse().ok()?, index.parse().ok()?))
 }
 
-/// Combines the two counters into one clock per logical core, in megahertz.
-pub(crate) fn clocks(performance: &[Item], frequency: &[Item]) -> Vec<f64> {
-    let mut cores: Vec<((u32, u32), f64)> = Vec::new();
+/// Combines the two counters into one clock per logical core, in megahertz, each with the number
+/// of its core. A core whose counters are invalid leaves a gap in the numbers, so that the cores
+/// after it keep their own and the clock of one is never labelled as that of another.
+pub(crate) fn clocks(performance: &[Item], frequency: &[Item]) -> Vec<(usize, f64)> {
+    let mut cores: Vec<((u32, u32), Option<f64>)> = Vec::new();
     for item in performance {
-        let (Some(core), Some(percent)) = (core_of(&item.name), item.value) else {
+        let Some(core) = core_of(&item.name) else {
             continue;
         };
         let base = frequency
             .iter()
             .find(|candidate| candidate.name == item.name)
-            .and_then(|candidate| candidate.value);
-        if let Some(base) = base.filter(|base| *base > 0.0) {
-            let clock = base * percent / 100.0;
+            .and_then(|candidate| candidate.value)
+            .filter(|base| *base > 0.0);
+        let clock = item
+            .value
+            .zip(base)
+            .map(|(percent, base)| base * percent / 100.0)
             // Anything beyond what a CPU can run at is a counter glitch, not a reading.
-            if clock.is_finite() && (0.0..=10_000.0).contains(&clock) {
-                cores.push((core, clock));
-            }
-        }
+            .filter(|clock| clock.is_finite() && (0.0..=10_000.0).contains(clock));
+        cores.push((core, clock));
     }
     cores.sort_by_key(|(core, _)| *core);
-    cores.into_iter().map(|(_, clock)| clock).collect()
+    cores
+        .into_iter()
+        .enumerate()
+        .filter_map(|(number, (_, clock))| Some((number, clock?)))
+        .collect()
 }
 
 /// CPU clocks from the performance counters.
@@ -150,16 +157,20 @@ impl Source for ClockSource {
         });
         match result {
             Ok(clocks) => {
-                for (index, clock) in clocks.iter().enumerate() {
+                for (core, clock) in &clocks {
                     out.extend(Observation::new(
                         Quantity::CpuCoreClock,
-                        Some(index.to_string()),
+                        Some(core.to_string()),
                         *clock,
                     ));
                 }
                 if !clocks.is_empty() {
-                    let mean = clocks.iter().sum::<f64>() / clocks.len() as f64;
-                    out.extend(Observation::new(Quantity::CpuClock, None, mean));
+                    let sum: f64 = clocks.iter().map(|(_, clock)| clock).sum();
+                    out.extend(Observation::new(
+                        Quantity::CpuClock,
+                        None,
+                        sum / clocks.len() as f64,
+                    ));
                 }
                 SourceStatus::working(NAME, PROVIDES)
             }
@@ -216,9 +227,15 @@ impl Source for PageFileSource {
                 ));
                 SourceStatus::working(PAGE_FILE_NAME, PAGE_FILE)
             }
-            Ok(_) => {
+            Ok(Some(_)) => {
                 SourceStatus::unavailable(PAGE_FILE_NAME, PAGE_FILE, "no page file is configured")
             }
+            // The counter answered with nothing usable, which says nothing about the page file.
+            Ok(None) => SourceStatus::unavailable(
+                PAGE_FILE_NAME,
+                PAGE_FILE,
+                "the counter reports no valid page file usage",
+            ),
             Err(reason) => SourceStatus::unavailable(PAGE_FILE_NAME, PAGE_FILE, reason),
         }
     }
@@ -385,13 +402,15 @@ mod tests {
         assert!(parse_array(&bytes, 0x1000, usize::MAX).is_empty());
     }
 
+    // Mistake caught: the clock of the core after a glitched one labelled as the glitched core's,
+    // so that every core after it shows another core's clock.
     #[test]
-    fn clocks_scale_the_base_frequency_per_core_in_core_order_and_drop_glitches() {
+    fn clocks_scale_the_base_frequency_per_core_in_core_order_and_keep_the_numbers_of_the_rest() {
         let performance = [
-            item("0,1", 100.0),
+            item("0,1", 5000.0),
             item("0,0", 120.0),
             item("_Total", 99.0),
-            item("0,2", 5000.0),
+            item("0,2", 100.0),
         ];
         let frequency = [
             item("0,0", 3400.0),
@@ -399,7 +418,10 @@ mod tests {
             item("_Total", 3400.0),
             item("0,2", 3400.0),
         ];
-        assert_eq!(clocks(&performance, &frequency), vec![4080.0, 3400.0]);
+        assert_eq!(
+            clocks(&performance, &frequency),
+            vec![(0, 4080.0), (2, 3400.0)]
+        );
     }
 
     proptest! {

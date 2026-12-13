@@ -158,6 +158,23 @@ pub struct Inventory {
     pub software: Vec<SoftwareInfo>,
 }
 
+/// A list of the inventory, for saying which ones could not be read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InventoryPart {
+    /// [`Inventory::memory`].
+    Memory,
+    /// [`Inventory::gpus`].
+    Gpus,
+    /// [`Inventory::disks`].
+    Disks,
+    /// [`Inventory::displays`].
+    Displays,
+    /// [`Inventory::software`].
+    Software,
+    /// [`Inventory::toolchains`].
+    Toolchains,
+}
+
 /// An inventory and the reasons parts of it are missing.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct InventoryReport {
@@ -165,6 +182,10 @@ pub struct InventoryReport {
     pub inventory: Inventory,
     /// Why the rest could not.
     pub diagnostics: Vec<Diagnostic>,
+    /// The lists that could not be read, so that they are empty without the machine having none:
+    /// a list that is empty and not in here is empty because there is nothing in it. A caller that
+    /// compares two inventories leaves these lists out of the comparison.
+    pub unreadable: Vec<InventoryPart>,
 }
 
 impl InventoryReport {
@@ -173,6 +194,24 @@ impl InventoryReport {
             source,
             reason: reason.into(),
         });
+    }
+
+    /// Notes why `part` could not be read, and that its list is empty for that reason.
+    pub(crate) fn note_unreadable(
+        &mut self,
+        part: InventoryPart,
+        source: &'static str,
+        reason: impl Into<String>,
+    ) {
+        self.note(source, reason);
+        self.mark_unreadable(part);
+    }
+
+    /// Says that `part` could not be read, when a diagnostic has been given already.
+    pub(crate) fn mark_unreadable(&mut self, part: InventoryPart) {
+        if !self.unreadable.contains(&part) {
+            self.unreadable.push(part);
+        }
     }
 }
 
@@ -254,7 +293,11 @@ fn common(report: &mut InventoryReport) {
                 })
                 .collect();
         }
-        Err(error) => report.note("gpu", format!("the GPUs could not be listed: {error}")),
+        Err(error) => report.note_unreadable(
+            InventoryPart::Gpus,
+            "gpu",
+            format!("the GPUs could not be listed: {error}"),
+        ),
     }
 }
 
@@ -286,26 +329,55 @@ const TOOL_TIMEOUT: Duration = Duration::from_secs(5);
 /// runs in is not searched, and a tool is run only by its full path.
 fn toolchains(report: &mut InventoryReport) -> Vec<ToolchainInfo> {
     let Some(path) = std::env::var_os("PATH") else {
-        report.note("toolchains", "the search path is not set");
+        report.note_unreadable(
+            InventoryPart::Toolchains,
+            "toolchains",
+            "the search path is not set",
+        );
         return Vec::new();
     };
     let directories: Vec<PathBuf> = std::env::split_paths(&path)
         .filter(|directory| directory.is_absolute() && !is_store_alias_directory(directory))
         .collect();
+    let directories = without_shims(directories, Path::new("/"), cfg!(target_os = "macos"));
     let mut found = Vec::new();
     for (name, arguments) in TOOLCHAINS {
         let Some(executable) = find_executable(&directories, name) else {
             continue;
         };
-        if let Some(version) = run_for_version(&executable, arguments) {
-            found.push(ToolchainInfo {
+        match run_for_version(&executable, arguments) {
+            Ok(Some(version)) => found.push(ToolchainInfo {
                 name: (*name).to_owned(),
                 version,
-            });
+            }),
+            Ok(None) => {}
+            // A tool that is there and does not say its version is a finding, not an absence.
+            Err(reason) => report.note("toolchains", format!("{name}: {reason}")),
         }
     }
     found.sort();
     found
+}
+
+/// Without the developer tools, the programs of macOS's `/usr/bin` that belong to them (`git`,
+/// `clang`, `python3`, `java` and others) are stubs, and running one opens a window that offers
+/// to install them. So the folder is left out of the search until they are installed, under
+/// `root`, the root of the file system.
+fn without_shims(directories: Vec<PathBuf>, root: &Path, on_macos: bool) -> Vec<PathBuf> {
+    let installed = root
+        .join("Library/Developer/CommandLineTools/usr/bin")
+        .is_dir()
+        || root
+            .join("Applications/Xcode.app/Contents/Developer")
+            .is_dir();
+    if !on_macos || installed {
+        return directories;
+    }
+    let shims = root.join("usr/bin");
+    directories
+        .into_iter()
+        .filter(|directory| *directory != shims)
+        .collect()
 }
 
 /// Windows puts placeholder launchers for store apps in this directory; running one can open
@@ -336,15 +408,22 @@ fn find_executable(directories: &[PathBuf], name: &str) -> Option<PathBuf> {
     None
 }
 
-fn run_for_version(executable: &Path, arguments: &[&str]) -> Option<String> {
-    let output = command::run(executable, arguments, TOOL_TIMEOUT).ok()?;
+/// The version a tool prints, `Ok(None)` when what it prints holds none, and the reason when it
+/// could not be started, did not answer in time or exited with an error: what it printed then is
+/// not a version.
+fn run_for_version(executable: &Path, arguments: &[&str]) -> Result<Option<String>, String> {
+    let output = command::run(executable, arguments, TOOL_TIMEOUT)?;
+    if !output.success {
+        return Err("it exited with an error".to_owned());
+    }
     let first_line = |text: &str| {
         text.lines()
             .find(|line| !line.trim().is_empty())
             .map(str::to_owned)
     };
-    let line = first_line(&output.stdout).or_else(|| first_line(&output.stderr))?;
-    parse_version(&line)
+    Ok(first_line(&output.stdout)
+        .or_else(|| first_line(&output.stderr))
+        .and_then(|line| parse_version(&line)))
 }
 
 /// The first dotted number in a line, such as `1.100.1` in `rustc 1.100.1 (20ddd0171 2026-11-25)`.
@@ -407,6 +486,37 @@ mod tests {
             assert_eq!(parse_version(line).as_deref(), Some(version), "{line}");
         }
         assert_eq!(parse_version("no digits here"), None);
+    }
+
+    // Mistake caught: the error text of a tool that failed read as its version, or a tool that
+    // failed left out as if it were not installed.
+    #[test]
+    #[cfg(unix)]
+    #[cfg_attr(miri, ignore)]
+    fn a_tool_that_exits_with_an_error_has_no_version_and_gives_its_reason() {
+        let says = run_for_version(Path::new("/bin/echo"), &["tool 1.2.3"]);
+        assert_eq!(says, Ok(Some("1.2.3".to_owned())));
+        let fails = run_for_version(Path::new("/bin/false"), &[]);
+        assert!(fails.is_err());
+    }
+
+    // Mistake caught: the stubs of macOS's `/usr/bin` run without the developer tools, which opens
+    // a window offering to install them each time the inventory is read.
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn the_stubs_of_a_machine_without_developer_tools_are_not_run() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path();
+        let search = vec![root.join("usr/bin"), root.join("opt/homebrew/bin")];
+        assert_eq!(
+            without_shims(search.clone(), root, true),
+            vec![root.join("opt/homebrew/bin")]
+        );
+        assert_eq!(without_shims(search.clone(), root, false), search);
+
+        std::fs::create_dir_all(root.join("Library/Developer/CommandLineTools/usr/bin"))
+            .expect("create");
+        assert_eq!(without_shims(search.clone(), root, true), search);
     }
 
     #[test]

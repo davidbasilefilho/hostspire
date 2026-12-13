@@ -1,5 +1,6 @@
 //! The stateful sampler: one [`Tick`] of readings and processes each time it is called.
 
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -52,9 +53,12 @@ pub struct Sampler {
     last_tick: Option<Instant>,
     last_cpu_refresh: Instant,
     last_slow: Option<Instant>,
-    previous_disk: Option<(u64, u64)>,
-    previous_network: Option<(u64, u64)>,
+    previous_disk: Totals,
+    previous_network: Totals,
     logical_cores: usize,
+    /// The processes the last list had, so that a new one has no CPU reading yet.
+    #[cfg(not(windows))]
+    known_processes: crate::sysinfo_processes::Known,
     #[cfg(windows)]
     processes: os::processes::Processes,
 }
@@ -107,6 +111,12 @@ impl Sampler {
         let networks = Networks::new_with_refreshed_list();
         let gpus = Gpus::new_with_refreshed_list();
         let logical_cores = system.as_ref().map_or(0, |system| system.cpus().len());
+        // The processes of the baseline taken above are measured by the first tick.
+        #[cfg(not(windows))]
+        let known_processes = system
+            .as_ref()
+            .map(crate::sysinfo_processes::remember)
+            .unwrap_or_default();
         Sampler {
             config,
             system: system.map_err(|error| error.to_string()),
@@ -119,9 +129,11 @@ impl Sampler {
             last_tick: None,
             last_cpu_refresh: Instant::now(),
             last_slow: None,
-            previous_disk: None,
-            previous_network: None,
+            previous_disk: Totals::new(),
+            previous_network: Totals::new(),
             logical_cores,
+            #[cfg(not(windows))]
+            known_processes,
             #[cfg(windows)]
             processes: os::processes::Processes::new(),
         }
@@ -154,6 +166,7 @@ impl Sampler {
         if slow_due {
             self.last_slow = Some(now);
         }
+        self.context.slow_due = slow_due;
         for source in &mut self.extra {
             sources.push(source.read(&mut self.context, &mut out));
         }
@@ -344,6 +357,7 @@ impl Sampler {
                 cpu_ready,
                 self.logical_cores,
                 &self.config.working_directory_of,
+                &mut self.known_processes,
             )
         }
         #[cfg(windows)]
@@ -384,32 +398,32 @@ impl Sampler {
         }
         disks.refresh_specifics(true, refresh);
 
-        let (mut read, mut written) = (0u64, 0u64);
+        // One set of counters per device, however many times it is mounted, and per device so that
+        // one that appears (a drive plugged in) or goes away does not bend the rate of the others.
+        let mut current = Totals::new();
         for disk in disks.iter() {
-            let usage = disk.usage();
-            read = read.saturating_add(usage.total_read_bytes);
-            written = written.saturating_add(usage.total_written_bytes);
+            if let Some(device) = disk_key(disk.name(), disk.mount_point()) {
+                let usage = disk.usage();
+                current.insert(device, (usage.total_read_bytes, usage.total_written_bytes));
+            }
         }
-        let current = (read, written);
-        // A total that went down means a disk disappeared; that tick has no rate.
-        if let (Some(previous), Some(elapsed)) = (self.previous_disk, elapsed)
-            && current.0 >= previous.0
-            && current.1 >= previous.1
+        if let Some(elapsed) = elapsed
             && !elapsed.is_zero()
+            && let Some((read, written)) = moved_since(&self.previous_disk, &current)
         {
             let seconds = elapsed.as_secs_f64();
             out.extend(Observation::new(
                 Quantity::DiskRead,
                 None,
-                (current.0 - previous.0) as f64 / seconds,
+                read as f64 / seconds,
             ));
             out.extend(Observation::new(
                 Quantity::DiskWrite,
                 None,
-                (current.1 - previous.1) as f64 / seconds,
+                written as f64 / seconds,
             ));
         }
-        self.previous_disk = Some(current);
+        self.previous_disk = current;
         sources.push(SourceStatus::working("disk.io", DISK_IO));
 
         if slow_due {
@@ -441,33 +455,35 @@ impl Sampler {
             }
         };
         networks.refresh(true);
-        let (mut received, mut sent) = (0u64, 0u64);
+        // Physical interfaces only: a container bridge, its virtual ends, a tunnel and a VPN
+        // carry the traffic of a physical interface again, so adding them counts it twice.
+        let mut current = Totals::new();
         for (name, data) in networks.iter() {
-            if is_loopback(name) {
-                continue;
+            let name = name.to_string_lossy();
+            if !is_virtual_interface(&name) {
+                current.insert(
+                    name.into_owned(),
+                    (data.total_received(), data.total_transmitted()),
+                );
             }
-            received = received.saturating_add(data.total_received());
-            sent = sent.saturating_add(data.total_transmitted());
         }
-        let current = (received, sent);
-        if let (Some(previous), Some(elapsed)) = (self.previous_network, elapsed)
-            && current.0 >= previous.0
-            && current.1 >= previous.1
+        if let Some(elapsed) = elapsed
             && !elapsed.is_zero()
+            && let Some((received, sent)) = moved_since(&self.previous_network, &current)
         {
             let seconds = elapsed.as_secs_f64();
             out.extend(Observation::new(
                 Quantity::NetReceive,
                 None,
-                (current.0 - previous.0) as f64 / seconds,
+                received as f64 / seconds,
             ));
             out.extend(Observation::new(
                 Quantity::NetSend,
                 None,
-                (current.1 - previous.1) as f64 / seconds,
+                sent as f64 / seconds,
             ));
         }
-        self.previous_network = Some(current);
+        self.previous_network = current;
         sources.push(SourceStatus::working("net", NETWORK));
     }
 
@@ -526,9 +542,123 @@ pub(crate) fn volume_label(mount_point: &Path) -> String {
     }
 }
 
-fn is_loopback(name: &OsStr) -> bool {
-    let name = name.to_string_lossy().to_ascii_lowercase();
-    name == "lo" || name.starts_with("lo0") || name.contains("loopback")
+/// What a device or an interface has moved so far, by name: the bytes in and out, or read and
+/// written.
+type Totals = HashMap<String, (u64, u64)>;
+
+/// What moved between two readings, summed over the names in both. A name that is only in
+/// `current` (a device or an interface that appeared) has no earlier reading, so it adds
+/// nothing in its first tick instead of its whole history in one; a name whose counter went down
+/// (the device was reset) adds nothing either. `None` when no name is in both.
+fn moved_since(previous: &Totals, current: &Totals) -> Option<(u64, u64)> {
+    let mut seen = false;
+    let (mut first, mut second) = (0u64, 0u64);
+    for (name, now) in current {
+        let Some(before) = previous.get(name) else {
+            continue;
+        };
+        seen = true;
+        if now.0 >= before.0 && now.1 >= before.1 {
+            first = first.saturating_add(now.0 - before.0);
+            second = second.saturating_add(now.1 - before.1);
+        }
+    }
+    seen.then_some((first, second))
+}
+
+/// The key of a disk's counters: the device, so that a device mounted more than once (bind
+/// mounts, subvolumes) counts once; or `None` for a device that is a file or memory
+/// (a loop device of a snap or an image, a RAM disk) whose traffic is already in the device
+/// that holds it. Windows has the volume's mount point, because the name there is a label that
+/// two volumes can share.
+fn disk_key(name: &OsStr, mount_point: &Path) -> Option<String> {
+    if cfg!(windows) {
+        return Some(mount_point.to_string_lossy().into_owned());
+    }
+    let name = name.to_string_lossy();
+    if ["/dev/loop", "/dev/ram", "/dev/zram"]
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
+    {
+        return None;
+    }
+    Some(if name.is_empty() {
+        mount_point.to_string_lossy().into_owned()
+    } else {
+        name.into_owned()
+    })
+}
+
+/// Whether an interface is not a physical one: the loopback, a container or virtual machine
+/// bridge, a pair of virtual ends, a tunnel, a VPN or a Hyper-V switch. On Linux the kernel
+/// itself says so (`/sys/devices/virtual/net`); elsewhere the names do.
+fn is_virtual_interface(name: &str) -> bool {
+    is_virtual_name(name) || listed_by_the_system_as_virtual(name)
+}
+
+#[cfg(target_os = "linux")]
+fn listed_by_the_system_as_virtual(name: &str) -> bool {
+    Path::new("/sys/devices/virtual/net").join(name).exists()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn listed_by_the_system_as_virtual(_name: &str) -> bool {
+    false
+}
+
+/// Names that are numbered (`tun0`, `lo0`): the number follows at once, so that `tunnelbear`
+/// is not one.
+const NUMBERED_VIRTUAL: &[&str] = &[
+    "lo", "tun", "tap", "wg", "utun", "gif", "stf", "ap", "anpi", "llw", "awdl", "bridge", "dummy",
+    "ifb", "sit", "gre",
+];
+/// Names that begin so, whatever follows.
+const PREFIXED_VIRTUAL: &[&str] = &[
+    "docker",
+    "veth",
+    "br-",
+    "virbr",
+    "vboxnet",
+    "vmnet",
+    "vnet",
+    "tailscale",
+    "zt",
+    "cni",
+    "flannel",
+    "cali",
+    "podman",
+    "lxc",
+    "lxd",
+    "macvtap",
+];
+/// Names that hold these words: the friendly names Windows gives.
+const NAMED_VIRTUAL: &[&str] = &[
+    "loopback",
+    "vethernet",
+    "virtual",
+    "vpn",
+    "tunnel",
+    "hyper-v",
+    "vmware",
+    "virtualbox",
+    "wireguard",
+    "tailscale",
+    "tap-windows",
+    "teredo",
+    "isatap",
+    "wsl",
+    "docker",
+];
+
+fn is_virtual_name(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    NUMBERED_VIRTUAL.iter().any(|prefix| {
+        name.strip_prefix(prefix)
+            .is_some_and(|rest| rest.chars().all(|c| c.is_ascii_digit()))
+    }) || PREFIXED_VIRTUAL
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
+        || NAMED_VIRTUAL.iter().any(|word| name.contains(word))
 }
 
 #[cfg(test)]
@@ -546,5 +676,99 @@ mod tests {
         assert!(!is_named(&wanted, "cargo-watch"));
         assert!(!is_named(&wanted, "mycargo.exe"));
         assert!(!is_named(&[], "cargo"));
+    }
+
+    fn totals(entries: &[(&str, u64, u64)]) -> Totals {
+        entries
+            .iter()
+            .map(|(name, first, second)| ((*name).to_owned(), (*first, *second)))
+            .collect()
+    }
+
+    // Mistake caught: a device that appears (a drive plugged in, an interface that comes up)
+    // adding its whole history to the rate of one tick, a device that goes away or is reset
+    // making the rate of the others vanish, and nothing at all measured on the first tick.
+    #[test]
+    fn a_device_that_appears_or_goes_away_does_not_bend_the_rate_of_the_others() {
+        let before = totals(&[("a", 100, 10), ("b", 500, 50)]);
+        let now = totals(&[("a", 160, 30), ("b", 500, 50)]);
+        assert_eq!(moved_since(&before, &now), Some((60, 20)));
+
+        let plugged = totals(&[
+            ("a", 160, 30),
+            ("b", 500, 50),
+            ("new", 9_000_000, 9_000_000),
+        ]);
+        assert_eq!(moved_since(&before, &plugged), Some((60, 20)));
+
+        let unplugged = totals(&[("a", 160, 30)]);
+        assert_eq!(moved_since(&before, &unplugged), Some((60, 20)));
+
+        let reset = totals(&[("a", 160, 30), ("b", 1, 1)]);
+        assert_eq!(moved_since(&before, &reset), Some((60, 20)));
+
+        assert_eq!(moved_since(&Totals::new(), &now), None);
+        assert_eq!(moved_since(&before, &totals(&[("c", 1, 1)])), None);
+    }
+
+    // Mistake caught: the traffic of a container bridge, a tunnel or a VPN added to that of the
+    // physical interface it travels over, doubling the rate.
+    #[test]
+    fn only_physical_interfaces_are_counted() {
+        for virtual_name in [
+            "lo",
+            "lo0",
+            "Loopback Pseudo-Interface 1",
+            "docker0",
+            "veth1a2b3c",
+            "br-0f9e8d7c",
+            "virbr0",
+            "tun0",
+            "wg0",
+            "tailscale0",
+            "utun3",
+            "awdl0",
+            "bridge0",
+            "vEthernet (Default Switch)",
+            "Wi-Fi Direct Virtual Adapter",
+            "Local Area Connection* 2 VPN",
+        ] {
+            assert!(is_virtual_name(virtual_name), "{virtual_name} is virtual");
+        }
+        for physical_name in [
+            "eth0",
+            "eno1",
+            "enp3s0",
+            "wlan0",
+            "wlp2s0",
+            "en0",
+            "Ethernet",
+            "Ethernet 2",
+            "Wi-Fi",
+            "lomond0",
+        ] {
+            assert!(!is_virtual_name(physical_name), "{physical_name} is not");
+        }
+    }
+
+    // Mistake caught: a disk mounted twice, or a snap's loop device, counted as traffic of the
+    // machine twice over.
+    #[test]
+    #[cfg(not(windows))]
+    fn a_device_is_one_key_and_a_loop_device_is_none() {
+        let mount = Path::new("/mnt/data");
+        assert_eq!(
+            disk_key(OsStr::new("/dev/nvme0n1p2"), mount).as_deref(),
+            Some("/dev/nvme0n1p2")
+        );
+        assert_eq!(
+            disk_key(OsStr::new("/dev/loop3"), Path::new("/snap/x")),
+            None
+        );
+        assert_eq!(disk_key(OsStr::new("/dev/zram0"), Path::new("/")), None);
+        assert_eq!(
+            disk_key(OsStr::new(""), mount).as_deref(),
+            Some("/mnt/data")
+        );
     }
 }

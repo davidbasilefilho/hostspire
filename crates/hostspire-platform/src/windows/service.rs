@@ -12,7 +12,9 @@ use crate::service::{
     registered_program_exists,
 };
 use crate::update::by_renaming;
-use crate::wintask::{is_enabled, join_arguments, parse_action, parse_state, render_task};
+use crate::wintask::{
+    has_current_revision, is_enabled, join_arguments, parse_action, parse_state, render_task,
+};
 
 const TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -66,10 +68,16 @@ fn query_registration(name: &str) -> Result<Option<String>, ServiceError> {
     Ok(output.success.then_some(output.stdout))
 }
 
+/// Reads the state, the last result and the number of running instances of the task. The state
+/// of a task that was disabled while it ran stays `Disabled` until its instance ends, so the
+/// instances are counted through the scheduler's own interface, `IRegisteredTask::GetInstances`.
 fn run_state(name: &str) -> Result<RunState, ServiceError> {
     let script = format!(
         "$t = Get-ScheduledTask -TaskName '{name}' -ErrorAction Stop; \
-         $i = Get-ScheduledTaskInfo -TaskName '{name}'; \"$($t.State) $($i.LastTaskResult)\""
+         $i = Get-ScheduledTaskInfo -TaskName '{name}'; \
+         $s = New-Object -ComObject Schedule.Service; $s.Connect(); \
+         $n = $s.GetFolder('\\').GetTask('{name}').GetInstances(0).Count; \
+         \"$($t.State) $($i.LastTaskResult) $n\""
     );
     let output = run(
         "reading the task state",
@@ -137,7 +145,11 @@ impl Mechanism for System {
             spec.program.to_string_lossy().into_owned(),
             join_arguments(&spec.arguments),
         );
-        if previous.as_deref().and_then(parse_action).as_ref() == Some(&wanted) {
+        // Current when it runs the program with the arguments and was written from this
+        // version's template: a task registered by an older one is registered again.
+        if previous.as_deref().is_some_and(|xml| {
+            parse_action(xml).as_ref() == Some(&wanted) && has_current_revision(xml)
+        }) {
             return Ok(InstallOutcome::Unchanged);
         }
         // A new registration is disabled until `start`; an updated one keeps its state, so a
@@ -210,7 +222,8 @@ impl Mechanism for System {
 
     fn stop(name: &str) -> Result<(), ServiceError> {
         require_installed(name)?;
-        // Whether it runs is read first: a disabled task reports `Disabled` whatever it does.
+        // Whether it runs is read first, from its instances: a disabled task reports `Disabled`
+        // while one that was running when it was disabled still runs.
         let running = run_state(name)? == RunState::Running;
         // Disabled before it is ended, or the trigger that fires every minute would start it
         // again. It stays disabled until `start`.
@@ -234,7 +247,7 @@ impl Mechanism for System {
             join_arguments(&spec.arguments),
         );
         let registration = match parse_action(&xml) {
-            Some(action) if action == wanted => Registration::Current,
+            Some(action) if action == wanted && has_current_revision(&xml) => Registration::Current,
             Some((program, _)) => Registration::Stale {
                 registered_program: Some(program),
             },

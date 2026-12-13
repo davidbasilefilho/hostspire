@@ -9,6 +9,7 @@ mod firmware;
 mod inventory;
 pub(crate) mod processes;
 pub(crate) mod service;
+pub(crate) mod session;
 pub(crate) mod system;
 mod versioninfo;
 
@@ -57,6 +58,7 @@ impl ForegroundSource for Foreground {
 
 pub(crate) use events::events;
 pub(crate) use inventory::inventory;
+pub(crate) use session::wait_for_session_end;
 
 pub(crate) fn sources() -> Vec<Box<dyn Source>> {
     vec![

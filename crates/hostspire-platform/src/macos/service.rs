@@ -133,11 +133,14 @@ fn checked(step: &'static str, arguments: &[&str]) -> Result<(), ServiceError> {
 }
 
 /// Unloads the agent, which stops it, and waits until launchd has let go of it: `bootout` may
-/// answer before that, and loading the agent again would then fail.
+/// answer before that, and loading the agent again would then fail. This is the one place of the
+/// crate that waits (up to [`TIMEOUT`], one `launchctl print` every 200 ms), because launchd
+/// offers nothing to wait on.
 fn unload(step: &'static str, name: &str) -> Result<(), ServiceError> {
-    let outcome = checked(step, &["bootout", &format!("{}/{name}", domain()?)]);
+    let domain = domain()?;
+    let outcome = checked(step, &["bootout", &format!("{domain}/{name}")]);
     let started = Instant::now();
-    while loaded(name)?.is_some() {
+    while loaded_in(&domain, name)?.is_some() {
         if started.elapsed() >= TIMEOUT {
             return outcome.and(Err(ServiceError::Tool {
                 step,
@@ -151,7 +154,13 @@ fn unload(step: &'static str, name: &str) -> Result<(), ServiceError> {
 
 /// The output of `launchctl print` when the agent is loaded.
 fn loaded(name: &str) -> Result<Option<String>, ServiceError> {
-    let target = format!("{}/{name}", domain()?);
+    loaded_in(&domain()?, name)
+}
+
+/// As [`loaded`], in a domain that is known already, so that a wait does not start `id` again on
+/// every look.
+fn loaded_in(domain: &str, name: &str) -> Result<Option<String>, ServiceError> {
+    let target = format!("{domain}/{name}");
     let output = launchctl("reading the agent state", &["print", &target])?;
     Ok(output.success.then_some(output.stdout))
 }
