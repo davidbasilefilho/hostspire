@@ -40,6 +40,9 @@ defaults:
   run:
     shell: bash
 
+# A job whose `if` calls no status function, or that has none, is skipped when any job before it was
+# skipped, however far back, and `validation` is skipped whenever the tree already passed. So every
+# job with `needs` starts its `if` with `!cancelled()` and names the results that it depends on.
 jobs:
   # Decides whether the push has anything to do, whether its tree needs validating, and whether the
   # build cache of dev is out of date. No proof, or none that can be read, means validating, and a
@@ -183,7 +186,7 @@ jobs:
   package:
     name: package (${{ matrix.target }})
     needs: plan
-    if: ${{ needs.plan.outputs.build == 'true' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.build == 'true' }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
@@ -232,6 +235,7 @@ jobs:
   # attestations is never next to a build script.
   attest:
     needs: package
+    if: ${{ !cancelled() && needs.package.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -262,7 +266,7 @@ jobs:
   # The tag and the GitHub pre-release, idempotently. Only this job writes to the repository.
   release:
     needs: [plan, package, attest]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.package.result == 'success' || needs.package.result == 'skipped') && (needs.attest.result == 'success' || needs.attest.result == 'skipped') }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.attest.result == 'success' || needs.plan.outputs.build != 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -292,6 +296,7 @@ jobs:
   # third-party archives, so a missing or misnamed archive fails here.
   binstall:
     needs: [plan, release]
+    if: ${{ !cancelled() && needs.release.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -319,7 +324,7 @@ jobs:
   # one-time setup on crates.io and GitHub, and for the first release, which goes out by hand.
   crates:
     needs: [plan, release]
-    if: ${{ vars.CRATES_PUBLISH_ENABLED == 'true' }}
+    if: ${{ !cancelled() && needs.release.result == 'success' && vars.CRATES_PUBLISH_ENABLED == 'true' }}
     environment: crates-dev
     runs-on: ubuntu-latest
     timeout-minutes: 20
