@@ -303,10 +303,9 @@ jobs:
       - name: Run the tests under AddressSanitizer
         run: mise run asan
 
-  # The one check that rulesets require for everything above. It runs for every run except an edit,
-  # fails when any job it waits for failed or was cancelled, and records the proof that
-  # validated.sh looks for only when the checks of the tree really ran. On an edit it is skipped
-  # under another name, so it can never stand in for the result of a build on the same commit.
+  # The one check that rulesets require for everything above. It runs for every run, fails when any
+  # job it waits for failed or was cancelled, and records the proof that validated.sh looks for only
+  # when the checks of the tree really ran.
   validation:
     needs: [changes, check, build, miri, asan]
     if: ${{ always() }}

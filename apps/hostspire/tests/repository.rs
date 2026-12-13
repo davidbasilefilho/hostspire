@@ -605,6 +605,35 @@ esac
         String::from_utf8_lossy(&output.stdout).trim().to_string()
     }
 
+    // Mistake caught: a job of a release that GitHub skips on its own, because `validation` was skipped
+    // on purpose before it: the release then finds no archives, or the crates are never published.
+    #[test]
+    fn no_job_of_a_release_is_skipped_because_the_validation_was() {
+        for workflow in ["dev.yml", "stable.yml"] {
+            let text = read(&format!(".github/workflows/{workflow}"));
+            let (_, jobs) = text.split_once("\njobs:\n").expect("the jobs");
+            let keys = |job: &str, key: &str| {
+                let start = format!("    {key}: ");
+                job.lines()
+                    .find_map(|line| line.strip_prefix(&start).map(str::to_owned))
+            };
+            let mut dependent = 0;
+            // A blank line separates the jobs, and the keys of a job stand before its first step.
+            for job in jobs.split("\n\n") {
+                if keys(job, "needs").is_none() {
+                    continue;
+                }
+                dependent += 1;
+                let condition = keys(job, "if").unwrap_or_default();
+                assert!(
+                    condition.contains("!cancelled() && needs.") && condition.contains(".result "),
+                    "{workflow}: a job with `needs` has the condition \"{condition}\""
+                );
+            }
+            assert!(dependent >= 6, "{workflow}: {dependent} jobs were found");
+        }
+    }
+
     /// Catches: a reconcile that force-pushes dev or rewrites its history, a merge that loses a
     /// commit of dev, and a conflict that is swallowed: it must leave dev as it was, open an issue
     /// and fail.
