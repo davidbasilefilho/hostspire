@@ -1,0 +1,41 @@
+{
+  "id": "assignment-0mxlat78p-g2i0",
+  "intentId": "intent-0mxkpvqig-iwz7",
+  "intentRevision": 2,
+  "roleTask": "Reviewer.code",
+  "slug": "final-correctness-and-privacy-review-of",
+  "objective": "Final correctness and privacy review of the command line and of what changed in storage and synchronisation since the last review",
+  "state": "Running",
+  "scope": [
+    "All of apps/hostspire/src/cli and tests/cli, which no one reviewed yet, and git diff b117045..ec71064 of apps/hostspire/src/{store,sync,model} and their tests; README.md and docs/{usage,data,sync}.md against the code",
+    "Above all: wrong numbers shown to a person, a private name leaving the machine, data lost or published twice, an export or preview that does not tell the truth, and documentation that promises what the code does not do"
+  ],
+  "constraints": [
+    "Read the files at commit ec71064 with git show or in the tree, which is clean",
+    "Nothing of the project is compiled, linted or tested on this machine, and nothing that starts mise, npx or node runs here; CI does it on Windows, Linux and macOS",
+    "No absolute path, user name, email, or real hardware or game of the owner's machine in the report"
+  ],
+  "criteria": [
+    {
+      "text": "Each finding names file and line, the concrete input or state that triggers it, the wrong result and its severity, and is verified in the source; a suspicion that could not be verified is marked as such. Findings of taste are left out",
+      "blocking": true,
+      "dimension": "behavior"
+    }
+  ],
+  "evidence": [
+    "Findings ordered by severity, the areas read completely, and the areas not covered"
+  ],
+  "ownershipPaths": [],
+  "dependencies": [],
+  "independentFrom": [
+    "assignment-0mxl4u2ha-rd99",
+    "assignment-0mxl6mhhk-pfzj"
+  ],
+  "followUpOf": "assignment-0mxl4u6ov-iyzl",
+  "specialist": {
+    "model": "sonnet",
+    "effort": "xhigh",
+    "startedAt": "2026-12-13T03:42:55.466Z"
+  },
+  "createdAt": "2026-12-13T03:42:55.466Z"
+}
