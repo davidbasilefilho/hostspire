@@ -61,7 +61,31 @@ fn redact_line(line: &str) -> String {
     if let Some(at) = line.to_ascii_lowercase().find("authorization:") {
         return format!("{}authorization: ***", &line[..at]);
     }
-    mask_tokens(&mask_assignments(&mask_urls(line)))
+    mask_tokens(&mask_assignments(&mask_scp(&mask_urls(line))))
+}
+
+/// `user@host:path`, the form of an address that has no scheme, becomes `<url>`.
+fn mask_scp(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut word = String::new();
+    for c in text.chars() {
+        if c.is_whitespace() || matches!(c, '\'' | '"' | '(' | ')' | '<' | '>' | ',' | ';') {
+            flush_scp(&mut word, &mut out);
+            out.push(c);
+        } else {
+            word.push(c);
+        }
+    }
+    flush_scp(&mut word, &mut out);
+    out
+}
+
+fn flush_scp(word: &mut String, out: &mut String) {
+    let address = word
+        .split_once('@')
+        .is_some_and(|(user, rest)| !user.is_empty() && rest.contains(':'));
+    out.push_str(if address { "<url>" } else { word.as_str() });
+    word.clear();
 }
 
 /// `scheme://anything` becomes `<url>`, up to the next space, quote or bracket.
@@ -184,6 +208,15 @@ mod tests {
                 "fatal: unable to access 'https://alice:canary@example.com/x.git/': Could not resolve host"
             ),
             "fatal: unable to access '<url>': Could not resolve host"
+        );
+        // An address without a scheme names its host just the same.
+        assert_eq!(
+            redact("fatal: could not read from 'git@example.org:owner/data.git'"),
+            "fatal: could not read from '<url>'"
+        );
+        assert_eq!(
+            redact("git@example.org: Permission denied (publickey)."),
+            "<url> Permission denied (publickey)."
         );
         assert!(redact(&"x".repeat(100_000)).len() < 2 * MAX_LEN);
     }

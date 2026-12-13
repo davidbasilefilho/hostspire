@@ -1,14 +1,15 @@
 //! Runs `git` and `gh` as child processes: hardened, without prompts, and cancellable.
 //!
-//! Nothing here sleeps, retries or starts a thread. Network limits are git's own (`http.lowSpeed*`,
-//! the ssh connect timeout and keep-alive), and a [`Cancel`] token lets the daemon's supervisor end a
-//! call that does not finish within the time limit it owns.
+//! Nothing here sleeps or retries. The only thread is a helper that feeds the input of one command
+//! and ends with it, so a large input cannot wait forever on a full pipe. Nothing is written to
+//! disk to feed a command. Network limits are git's own (`http.lowSpeed*`, the ssh connect timeout
+//! and keep-alive), and a [`Cancel`] token lets the daemon's supervisor end a call that does not
+//! finish within the time limit it owns.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::fs::{self, File};
 use std::io::{ErrorKind, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -162,10 +163,9 @@ impl Output {
 pub(super) enum Input<'a> {
     /// Nothing: the command can never wait for a person.
     None,
-    /// Bytes written before the command is waited for. For commands that print little.
+    /// Bytes of any size, written from memory while the command's output is read, so neither side
+    /// can wait for the other on a full pipe. Nothing is left on disk.
     Bytes(&'a [u8]),
-    /// The content of a file, which cannot fill a pipe.
-    File(&'a Path),
 }
 
 /// Runs a prepared command to its end, or until the token is cancelled.
@@ -185,10 +185,6 @@ pub(super) fn exec(
         Input::Bytes(_) => {
             command.stdin(Stdio::piped());
         }
-        Input::File(path) => {
-            let file = File::open(path).map_err(io("a command input could not be opened"))?;
-            command.stdin(Stdio::from(file));
-        }
     }
     let mut child = command.spawn().map_err(|error| {
         if error.kind() == ErrorKind::NotFound {
@@ -203,13 +199,22 @@ pub(super) fn exec(
         let _ = child.wait();
         return Err(SyncError::Cancelled);
     }
-    if let Input::Bytes(bytes) = input
-        && let Some(mut stdin) = child.stdin.take()
-    {
-        // A command that stops reading closes the pipe; how it ended says why.
-        let _ = stdin.write_all(bytes);
-    }
-    let output = child.wait_with_output();
+    let output = std::thread::scope(|scope| {
+        if let Input::Bytes(bytes) = input
+            && let Some(mut stdin) = child.stdin.take()
+        {
+            let feeder = std::thread::Builder::new().spawn_scoped(scope, move || {
+                // A command that stops reading closes the pipe; how it ended says why.
+                let _ = stdin.write_all(bytes);
+            });
+            if let Err(error) = feeder {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(error);
+            }
+        }
+        child.wait_with_output()
+    });
     cancel.finished();
     let output = output.map_err(io("waiting for a program failed"))?;
     if cancel.is_cancelled() {
@@ -279,14 +284,24 @@ pub(super) fn classify(stderr: &str) -> Failure {
     }
 }
 
-/// The error for a command that failed, without address or credential.
+/// The error for a command of the local repository that failed, without address or credential.
+///
+/// It is never an authentication error: a command that talks to no remote has no credential to
+/// refuse, and words such as "permission denied" in the message of a local command mean a folder
+/// or file the person's system protects, which signing in cannot fix.
 pub(super) fn failure(command: &'static str, output: &Output) -> SyncError {
+    SyncError::Git {
+        command,
+        detail: redact(&output.stderr),
+    }
+}
+
+/// The error for a command that talks to the remote and failed, without address or credential.
+/// A refused credential is told apart, because the person can fix it.
+pub(super) fn remote_failure(command: &'static str, output: &Output) -> SyncError {
     match classify(&output.stderr) {
         Failure::Authentication => SyncError::Authentication,
-        Failure::Offline | Failure::Other => SyncError::Git {
-            command,
-            detail: redact(&output.stderr),
-        },
+        Failure::Offline | Failure::Other => failure(command, output),
     }
 }
 
@@ -530,12 +545,10 @@ impl Git {
             list.push_str(oid);
             list.push('\n');
         }
-        let scratch = self.scratch();
-        fs::write(&scratch, list).map_err(io("a list of files could not be written"))?;
         let output = self.ok_with(
             "cat-file",
             &["cat-file", "--batch"],
-            Input::File(scratch.as_path()),
+            Input::Bytes(list.as_bytes()),
         )?;
         let data = output.stdout;
         let mut blobs = Vec::with_capacity(oids.len());
@@ -564,19 +577,15 @@ impl Git {
         Ok(blobs)
     }
 
-    /// A file the repository's commands read their input from. Only one command uses it at a time,
-    /// because the folder is locked.
-    fn scratch(&self) -> PathBuf {
-        self.dir.join("hostspire-input")
-    }
-
     /// Lists the branches of the remote.
     pub(super) fn ls_remote(&self) -> Result<Listing, SyncError> {
         let output = self.run(&["ls-remote", "--heads", "--refs", "origin"], Input::None)?;
         if !output.success() {
             return match classify(&output.stderr) {
                 Failure::Offline => Ok(Listing::Offline),
-                Failure::Authentication | Failure::Other => Err(failure("ls-remote", &output)),
+                Failure::Authentication | Failure::Other => {
+                    Err(remote_failure("ls-remote", &output))
+                }
             };
         }
         let text = String::from_utf8_lossy(&output.stdout).into_owned();
@@ -618,7 +627,7 @@ impl Git {
         }
         match classify(&output.stderr) {
             Failure::Offline => Ok(Fetched::Offline),
-            Failure::Authentication | Failure::Other => Err(failure("fetch", &output)),
+            Failure::Authentication | Failure::Other => Err(remote_failure("fetch", &output)),
         }
     }
 
@@ -683,12 +692,10 @@ impl Git {
             list.push_str(path);
             list.push('\n');
         }
-        let scratch = self.scratch();
-        fs::write(&scratch, list).map_err(io("a list of files could not be written"))?;
         let output = self.ok_with(
             "cat-file",
             &["cat-file", "--batch-check"],
-            Input::File(scratch.as_path()),
+            Input::Bytes(list.as_bytes()),
         )?;
         let text = String::from_utf8_lossy(&output.stdout).into_owned();
         for (path, line) in paths.iter().zip(text.lines()) {
@@ -743,12 +750,10 @@ impl Git {
             stream.push(b'\n');
         }
         put(&mut stream, "\ndone\n");
-        let scratch = self.scratch();
-        fs::write(&scratch, &stream).map_err(io("a commit could not be prepared"))?;
         self.ok_with(
             "fast-import",
             &["fast-import", "--quiet", "--done"],
-            Input::File(scratch.as_path()),
+            Input::Bytes(&stream),
         )
         .map(|_| ())
     }
@@ -817,7 +822,7 @@ impl Git {
         }
         match classify(&output.stderr) {
             Failure::Offline => Ok(Pushed::Offline),
-            Failure::Authentication | Failure::Other => Err(failure("push", &output)),
+            Failure::Authentication | Failure::Other => Err(remote_failure("push", &output)),
         }
     }
 }
@@ -859,5 +864,24 @@ mod tests {
         ] {
             assert_eq!(classify(message), expected, "{message}");
         }
+    }
+
+    /// Catches a local command that fails with a protected folder reported as a refused credential,
+    /// which sends the person to sign in again while nothing is wrong with the remote.
+    #[test]
+    fn only_a_command_of_the_remote_can_fail_with_a_refused_credential() {
+        let output = Output {
+            code: Some(128),
+            stdout: Vec::new(),
+            stderr: "fatal: could not create file: Permission denied".to_owned(),
+        };
+        assert!(matches!(
+            failure("update-ref", &output),
+            SyncError::Git { .. }
+        ));
+        assert!(matches!(
+            remote_failure("push", &output),
+            SyncError::Authentication
+        ));
     }
 }

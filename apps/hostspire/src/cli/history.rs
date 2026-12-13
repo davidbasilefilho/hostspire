@@ -8,14 +8,13 @@ use std::ops::ControlFlow;
 
 use crate::cli::context::{Context, Heartbeat};
 use crate::cli::error::CliError;
-use crate::cli::machine;
 use crate::cli::output::format::{ago, name_of};
 use crate::model::{Event, Metric, OffsetDateTime, SeriesStats, SessionOutcome, Stats, Uuid};
 use crate::store::{
     EventTotals, Period, PeriodSummary, SessionDetail, SessionExtras, SessionRecord, SessionTotals,
     Store,
 };
-use crate::sync::{Config as SyncConfig, Document, HourFile, Synchroniser};
+use crate::sync::{Config as SyncConfig, Document, HourFile, Identity, Synchroniser};
 
 /// What a command says when the database does not exist: the next step to take.
 pub const NOTHING_RECORDED: &str = "Nothing has been recorded yet. Run `hostspire service install` to record at every login, or `hostspire run` to record in this terminal.";
@@ -68,7 +67,7 @@ pub fn open(ctx: &Context, requested: Option<&str>) -> Result<Source, CliError> 
             "use an id that `hostspire sync machines` lists",
         )
     })?;
-    if machine::peek(&ctx.paths) == Some(id) {
+    if Identity::peek(ctx.paths.data_dir()) == Some(id) {
         return own(ctx);
     }
     let config = ctx.config()?;

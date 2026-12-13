@@ -11,6 +11,23 @@ use super::{Event, EventKind, OffsetDateTime, Severity, Store, StoreError};
 /// Boot times are derived from the uptime and differ by a little between readings of the same boot.
 const SAME_BOOT: Duration = Duration::minutes(2);
 
+/// The source of the events that the store writes about its own runs.
+const OWN_SOURCE: &str = "hostspire";
+
+/// What a key of the event for a machine that went down starts with; it ends with the last heartbeat.
+const MACHINE_DOWN_KEY: &str = "hostspire:unclean-shutdown:";
+
+/// What a key of the event for a killed service starts with; it ends with the last heartbeat. It is
+/// not a shutdown of the machine, so it never stands for one.
+const SERVICE_KILLED_KEY: &str = "hostspire:service-killed:";
+
+/// How long after the last heartbeat the system log may report the shutdown that stopped it.
+const REPORT_WINDOW: Duration = Duration::hours(24);
+
+/// How long after the boot an entry about the previous shutdown may still be dated: the log of the
+/// system writes it while the machine starts.
+const BOOT_SLACK: Duration = Duration::minutes(5);
+
 /// How the previous run of the service ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -56,12 +73,83 @@ pub(super) fn get_ms(tx: &Connection, key: &str) -> Result<Option<i64>, StoreErr
         .transpose()
 }
 
+/// Whether the system log already reported the shutdown after the heartbeat at `last_heartbeat`: an
+/// `unclean_shutdown` event that is not the store's own, dated after the heartbeat and no later than
+/// a day after it or a few minutes after `boot`.
+fn reported_by_system(
+    tx: &Connection,
+    last_heartbeat: OffsetDateTime,
+    boot: OffsetDateTime,
+) -> Result<bool, StoreError> {
+    let latest = (last_heartbeat + REPORT_WINDOW).min(boot + BOOT_SLACK);
+    let found: Option<i64> = tx
+        .query_row(
+            "SELECT 1 FROM event WHERE kind = ?1 AND source <> ?2 AND at >= ?3 AND at <= ?4 LIMIT 1",
+            (
+                to_text(&EventKind::UncleanShutdown)?,
+                OWN_SOURCE,
+                to_ms(last_heartbeat)?,
+                to_ms(latest)?,
+            ),
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(found.is_some())
+}
+
+/// Decides whether an event may be stored, for the one shutdown that two sources can report: the
+/// store writes an `unclean_shutdown` event itself when a run did not end cleanly and the machine
+/// went down, and the log of the system reports the same shutdown, with more to say about it.
+///
+/// The event of the system replaces the store's own while that was not published yet, and is left
+/// out when it was, so one event stands for the shutdown, whichever was stored first. Any other event
+/// may be stored. An event of the system stands for the shutdown of the present boot when it is dated
+/// after the last heartbeat of the store's own event, at most a day later and a few minutes after the
+/// boot at most. A killed service is no shutdown of the machine and never takes part.
+pub(super) fn settle_shutdown(tx: &Connection, event: &Event) -> Result<bool, StoreError> {
+    if event.kind != EventKind::UncleanShutdown || event.source == OWN_SOURCE {
+        return Ok(true);
+    }
+    let Some(boot) = get_ms(tx, "boot")?.map(from_ms).transpose()? else {
+        return Ok(true);
+    };
+    if event.at > boot + BOOT_SLACK {
+        return Ok(true);
+    }
+    let own: Option<(String, bool)> = tx
+        .query_row(
+            "SELECT key, exported FROM event WHERE key LIKE ?1 AND at <= ?2 AND at >= ?3
+             ORDER BY at DESC LIMIT 1",
+            (
+                format!("{MACHINE_DOWN_KEY}%"),
+                to_ms(event.at)?,
+                to_ms(event.at - REPORT_WINDOW)?,
+            ),
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    match own {
+        None => Ok(true),
+        Some((_, true)) => Ok(false),
+        Some((key, false)) => {
+            tx.execute("DELETE FROM event WHERE key = ?1", [key])?;
+            Ok(true)
+        }
+    }
+}
+
 impl Store {
     /// Records that the service starts and reports how the previous run ended.
     ///
     /// In one transaction it also stores an `unclean_shutdown` event for the previous run when it did not
     /// shut down cleanly, keyed by its last heartbeat so it is stored once, and closes the sessions that
     /// were still open as interrupted at that heartbeat. `boot` is when the machine booted.
+    ///
+    /// This is the only place that detects a shutdown that was not clean. When the log of the system
+    /// reports the same shutdown, in an event that [`Store::record_events`] stores before or after, one
+    /// event stands for it: the system's, which knows more, unless the store's own was published already.
+    /// A killed service is told apart, has its own event, and is never taken for the shutdown of the
+    /// machine.
     ///
     /// # Errors
     ///
@@ -100,7 +188,15 @@ impl Store {
         {
             let machine_down = matches!(previous, PreviousRun::MachineWentDown { .. });
             let event = Event {
-                key: format!("hostspire:unclean-shutdown:{}", to_ms(last_heartbeat)?),
+                key: format!(
+                    "{}{}",
+                    if machine_down {
+                        MACHINE_DOWN_KEY
+                    } else {
+                        SERVICE_KILLED_KEY
+                    },
+                    to_ms(last_heartbeat)?
+                ),
                 at: last_heartbeat,
                 kind: EventKind::UncleanShutdown,
                 severity: if machine_down {
@@ -108,7 +204,7 @@ impl Store {
                 } else {
                     Severity::Warning
                 },
-                source: "hostspire".to_owned(),
+                source: OWN_SOURCE.to_owned(),
                 summary: if machine_down {
                     "The machine went down without a clean shutdown".to_owned()
                 } else {
@@ -117,18 +213,23 @@ impl Store {
                 executable: None,
                 session: None,
             };
-            tx.execute(
-                "INSERT INTO event (key, at, kind, severity, source, summary) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-                 ON CONFLICT (key) DO NOTHING",
-                (
-                    &event.key,
-                    to_ms(event.at)?,
-                    to_text(&event.kind)?,
-                    to_text(&event.severity)?,
-                    &event.source,
-                    &event.summary,
-                ),
-            )?;
+            // The log of the system may have reported the shutdown of the machine already, with more
+            // to say about it; one event stands for it.
+            let reported = machine_down && reported_by_system(&tx, last_heartbeat, boot)?;
+            if !reported {
+                tx.execute(
+                    "INSERT INTO event (key, at, kind, severity, source, summary) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                     ON CONFLICT (key) DO NOTHING",
+                    (
+                        &event.key,
+                        to_ms(event.at)?,
+                        to_text(&event.kind)?,
+                        to_text(&event.severity)?,
+                        &event.source,
+                        &event.summary,
+                    ),
+                )?;
+            }
             tx.execute(
                 "UPDATE session SET ended_at = max(started_at, ?1), outcome = 'interrupted' WHERE outcome = 'open'",
                 [to_ms(last_heartbeat)?],

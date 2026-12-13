@@ -1,10 +1,15 @@
 //! How long raw samples and rollups are kept.
 
-use rusqlite::TransactionBehavior;
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 use time::Duration;
 
-use super::instant::{DAY_MS, HOUR_MS, to_ms};
+use super::instant::{DAY_MS, HOUR_MS, from_ms, to_ms};
 use super::{OffsetDateTime, Store, StoreError};
+
+/// How many different hours of readings the store needs before it believes the clock enough to delete
+/// anything by it. A clock that jumps ahead writes a few hours at most before someone notices; a day
+/// of readings is what shows that the new time is the real one.
+const TRUSTED_HOURS: i64 = 24;
 
 /// How long data is kept. Sessions, events and inventory are always kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,6 +37,23 @@ pub struct PruneReport {
     pub sample_blocks: u64,
     /// Rollup blocks deleted, each one series over one UTC day.
     pub rollup_blocks: u64,
+    /// Hour documents deleted that were frozen for synchronisation and never confirmed as published.
+    pub frozen_documents: u64,
+}
+
+/// The start of the hour that is the `TRUSTED_HOURS`th newest of those that hold readings, which is the
+/// latest moment the store has seen a whole day of readings up to. `None` while there are fewer hours.
+fn believed_now(conn: &Connection) -> Result<Option<i64>, StoreError> {
+    Ok(conn
+        .query_row(
+            "SELECT h FROM (
+                 SELECT hour AS h FROM packed_hour
+                 UNION SELECT at / ?1 * ?1 FROM tick
+             ) ORDER BY h DESC LIMIT 1 OFFSET ?2",
+            (HOUR_MS, TRUSTED_HOURS - 1),
+            |row| row.get(0),
+        )
+        .optional()?)
 }
 
 impl Store {
@@ -39,9 +61,17 @@ impl Store {
     /// `now`. A sample block spans an hour and a rollup block a day, so data is kept for up to that much
     /// longer than the policy says, never shorter.
     ///
+    /// `now` is not taken on trust, because a clock that jumps ahead, from a flat battery or a wrong
+    /// time zone setting, would otherwise delete the whole history in one pass. Age is measured from the
+    /// start of the 24th newest hour that holds readings, or from `now` when that is earlier. So a clock
+    /// that jumps ahead deletes nothing until a day of readings was stored at the new time, and a
+    /// machine that was off for months prunes again after it has run for a day. With fewer than 24
+    /// hours of readings, nothing is deleted.
+    ///
     /// Readings still in recent ticks are not touched; [`Store::pack`] turns them into blocks first.
-    /// Rollups that were never handed to synchronisation are deleted with the rest once they are
-    /// older than the policy.
+    /// Rollups and hour documents that were never handed to synchronisation, or never confirmed, are
+    /// deleted with the rest once they are older than the policy, so the database stays bounded when
+    /// synchronisation is off or stuck.
     ///
     /// # Errors
     ///
@@ -51,10 +81,14 @@ impl Store {
         now: OffsetDateTime,
         policy: &RetentionPolicy,
     ) -> Result<PruneReport, StoreError> {
-        let (raw_before, rollups_before) = (to_ms(now - policy.raw)?, to_ms(now - policy.rollups)?);
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let Some(believed) = believed_now(&tx)? else {
+            return Ok(PruneReport::default());
+        };
+        let now = now.min(from_ms(believed)?);
+        let (raw_before, rollups_before) = (to_ms(now - policy.raw)?, to_ms(now - policy.rollups)?);
         let sample_blocks = tx.execute(
             "DELETE FROM sample_block WHERE hour <= ?1",
             [raw_before.saturating_sub(HOUR_MS)],
@@ -68,14 +102,16 @@ impl Store {
             [rollups_before.saturating_sub(DAY_MS)],
         )?;
         // Without synchronisation nothing else ever takes these away.
-        tx.execute(
-            "DELETE FROM rollup_pending WHERE hour <= ?1",
-            [rollups_before.saturating_sub(HOUR_MS)],
-        )?;
+        let old_hours = rollups_before.saturating_sub(HOUR_MS);
+        tx.execute("DELETE FROM rollup_pending WHERE hour <= ?1", [old_hours])?;
+        let frozen_documents =
+            tx.execute("DELETE FROM export_batch WHERE hour <= ?1", [old_hours])?;
+        tx.execute("DELETE FROM export_hour WHERE hour <= ?1", [old_hours])?;
         tx.commit()?;
         Ok(PruneReport {
             sample_blocks: sample_blocks as u64,
             rollup_blocks: rollup_blocks as u64,
+            frozen_documents: frozen_documents as u64,
         })
     }
 }

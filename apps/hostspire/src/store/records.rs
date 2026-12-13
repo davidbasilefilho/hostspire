@@ -5,7 +5,11 @@ use serde::{Serialize, de::DeserializeOwned};
 use uuid::Uuid;
 
 use super::instant::{from_ms, to_ms};
-use super::{Event, EventKind, Inventory, OffsetDateTime, Severity, Store, StoreError};
+use super::run::settle_shutdown;
+use super::{
+    Event, EventKind, Inventory, OffsetDateTime, SeriesStats, Severity, Store, StoreError,
+};
+use crate::model::lenient::{retain_known_metrics, typed};
 
 /// What storing an inventory did.
 #[derive(Debug, Clone, PartialEq)]
@@ -36,15 +40,39 @@ pub(super) fn from_text<T: DeserializeOwned>(text: &str) -> Result<T, StoreError
     ))?)
 }
 
-pub(super) fn event_from_row(row: &Row<'_>) -> Result<Event, StoreError> {
+/// Like [`from_text`], for a name that a newer version may have added and this one cannot know.
+pub(super) fn known_text<T: DeserializeOwned>(text: &str) -> Option<T> {
+    from_text(text).ok()
+}
+
+/// Says in the log how much a read left out because it holds names that a newer version added, for
+/// the questions whose answer has no room for a count.
+pub(super) fn warn_skipped(skipped: usize) {
+    if skipped > 0 {
+        tracing::warn!(
+            skipped,
+            "stored entries written by a newer version were left out of an answer"
+        );
+    }
+}
+
+/// The event of a row, or `None` when its kind or severity is a name a newer version added, so
+/// the caller skips and counts it instead of failing the whole read.
+pub(super) fn event_from_row(row: &Row<'_>) -> Result<Option<Event>, StoreError> {
     let kind: String = row.get("kind")?;
     let severity: String = row.get("severity")?;
+    let (Some(kind), Some(severity)) = (
+        known_text::<EventKind>(&kind),
+        known_text::<Severity>(&severity),
+    ) else {
+        return Ok(None);
+    };
     let session: Option<String> = row.get("session")?;
-    Ok(Event {
+    Ok(Some(Event {
         key: row.get("key")?,
         at: from_ms(row.get("at")?)?,
-        kind: from_text::<EventKind>(&kind)?,
-        severity: from_text::<Severity>(&severity)?,
+        kind,
+        severity,
         source: row.get("source")?,
         summary: row.get("summary")?,
         executable: row.get("executable")?,
@@ -53,7 +81,21 @@ pub(super) fn event_from_row(row: &Row<'_>) -> Result<Event, StoreError> {
                 Uuid::parse_str(&text).map_err(|error| StoreError::Corrupt(error.to_string()))
             })
             .transpose()?,
-    })
+    }))
+}
+
+/// The statistics a row stores for a session. A metric that a newer version added is left out and
+/// counted in `skipped`, so one unknown name does not hide the rest.
+pub(super) fn stats_from_text(
+    text: &str,
+    skipped: &mut usize,
+) -> Result<Vec<SeriesStats>, StoreError> {
+    if let Ok(stats) = serde_json::from_str::<Vec<SeriesStats>>(text) {
+        return Ok(stats);
+    }
+    let mut entries: Vec<serde_json::Value> = serde_json::from_str(text)?;
+    *skipped += retain_known_metrics(&mut entries);
+    Ok(typed(entries)?)
 }
 
 impl Store {
@@ -62,6 +104,10 @@ impl Store {
     /// stored. Returns how many events were new.
     ///
     /// `cursor` is the collector name and its new position.
+    ///
+    /// An `unclean_shutdown` event from the system log that reports the shutdown [`Store::start_run`]
+    /// already noted stands for it alone: it replaces the store's own event, or is left out when that
+    /// was published already.
     ///
     /// # Errors
     ///
@@ -81,6 +127,9 @@ impl Store {
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) ON CONFLICT (key) DO NOTHING",
             )?;
             for event in events {
+                if !settle_shutdown(&tx, event)? {
+                    continue;
+                }
                 added += insert.execute((
                     &event.key,
                     to_ms(event.at)?,
@@ -127,8 +176,9 @@ impl Store {
 
     /// Stores the inventory when it differs from the latest one, so the history holds only changes.
     ///
-    /// Inventories closer than a second apart are not told apart by the data repository, so record at most
-    /// one per second.
+    /// The latest one is the one stored last, whatever its time says, so a clock that stepped back does not
+    /// make an old inventory the one to compare with. The data repository names inventories to the second;
+    /// of two that differ within one second, the later is published under the next free second.
     ///
     /// # Errors
     ///
@@ -143,7 +193,7 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let latest: Option<String> = tx
             .query_row(
-                "SELECT document FROM inventory ORDER BY at DESC, id DESC LIMIT 1",
+                "SELECT document FROM inventory ORDER BY id DESC LIMIT 1",
                 [],
                 |row| row.get(0),
             )
@@ -168,7 +218,8 @@ impl Store {
         Ok(outcome)
     }
 
-    /// The latest inventory and when it was recorded.
+    /// The latest inventory and when it was recorded. Latest is the last one recorded, even when a
+    /// clock that stepped back dated it before an earlier one.
     ///
     /// # Errors
     ///
@@ -177,7 +228,7 @@ impl Store {
         let row: Option<(i64, String)> = self
             .conn
             .query_row(
-                "SELECT at, document FROM inventory ORDER BY at DESC, id DESC LIMIT 1",
+                "SELECT at, document FROM inventory ORDER BY id DESC LIMIT 1",
                 [],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
@@ -186,7 +237,7 @@ impl Store {
             .transpose()
     }
 
-    /// Every recorded inventory, oldest first.
+    /// Every recorded inventory, in the order they were recorded.
     ///
     /// # Errors
     ///
@@ -194,7 +245,7 @@ impl Store {
     pub fn inventory_history(&self) -> Result<Vec<(OffsetDateTime, Inventory)>, StoreError> {
         let mut statement = self
             .conn
-            .prepare("SELECT at, document FROM inventory ORDER BY at, id")?;
+            .prepare("SELECT at, document FROM inventory ORDER BY id")?;
         let rows = statement.query_map([], |row| {
             Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
         })?;

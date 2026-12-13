@@ -13,6 +13,8 @@ pub struct StoreSource {
     store: Store,
     display_name: String,
     options: ExportOptions,
+    /// What the last hand-over left in the store for the next one.
+    remaining: usize,
 }
 
 impl StoreSource {
@@ -28,6 +30,7 @@ impl StoreSource {
             store,
             display_name: display_name.into(),
             options,
+            remaining: 0,
         }
     }
 
@@ -74,7 +77,18 @@ impl Source for StoreSource {
 
     fn pending(&mut self, machine: Uuid, now: OffsetDateTime) -> Result<Pending, StoreError> {
         let exports = self.store.take_exports(machine, now, self.options)?;
+        self.remaining = exports.remaining;
+        if exports.skipped > 0 {
+            tracing::warn!(
+                skipped = exports.skipped,
+                "entries that a newer version wrote were left out of what is published"
+            );
+        }
         self.assemble(machine, exports)
+    }
+
+    fn remaining(&self) -> usize {
+        self.remaining
     }
 
     fn preview(&mut self, machine: Uuid, now: OffsetDateTime) -> Result<Pending, StoreError> {

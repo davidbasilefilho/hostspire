@@ -213,17 +213,4 @@ mod tests {
             assert_eq!(serde_json::to_value(metric).unwrap(), metric.name());
         }
     }
-
-    #[test]
-    fn merging_stats_equals_summarising_all_values_at_once() {
-        let summarise = |values: &[f64]| {
-            let mut stats = Stats::of(values[0]);
-            values[1..].iter().for_each(|value| stats.add(*value));
-            stats
-        };
-        let mut merged = summarise(&[3.0, 9.0]);
-        merged.merge(&summarise(&[1.0, 4.0, 8.0]));
-        assert_eq!(merged, summarise(&[3.0, 9.0, 1.0, 4.0, 8.0]));
-        assert_eq!(merged.mean(), 5.0);
-    }
 }

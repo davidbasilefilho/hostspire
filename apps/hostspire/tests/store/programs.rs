@@ -1,6 +1,8 @@
 //! The history of one program: its time, its sessions, the trend of a metric and the comparison of sessions.
 
-use super::common::{TempDir, at, open};
+use time::Duration;
+
+use super::common::{TempDir, at, open, reading, sample};
 use super::model::{
     Activity, ActivityKind, Metric, OffsetDateTime, SeriesStats, Session, SessionOutcome, Stats,
     Uuid,
@@ -400,11 +402,25 @@ fn the_series_of_a_session_outlives_progress_updates_and_retention() {
     play.detail.series = Some(series_of(1080, 10.0));
     store.record_session(&play).unwrap();
 
-    // Raw samples and rollups are pruned by age; a session and its series are kept.
+    // Raw samples and rollups are pruned by age; a session and its series are kept. Pruning goes by
+    // the readings, so a day of them stands for the time that has passed since the session.
     let years_later = at(24 * 800, 0, 0);
-    store
+    let mut readings = vec![sample(
+        at(24, 0, 0),
+        vec![reading(Metric::CpuUtil, None, 1.0)],
+    )];
+    readings.extend((1..=24).map(|hour| {
+        sample(
+            years_later - Duration::hours(hour),
+            vec![reading(Metric::CpuUtil, None, 1.0)],
+        )
+    }));
+    store.record_samples(&readings).unwrap();
+    store.pack(years_later).unwrap();
+    let pruned = store
         .prune(years_later, &RetentionPolicy::default())
         .unwrap();
+    assert_eq!(pruned.sample_blocks, 1, "the old reading went");
 
     let series = store.session_series(Uuid::from_u128(1)).unwrap().unwrap();
     assert_eq!(series, series_of(1080, 10.0));

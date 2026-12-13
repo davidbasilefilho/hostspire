@@ -317,9 +317,10 @@ pub fn run(ctx: &Context, args: &ExportArgs, out: &mut Output) -> Result<(), Cli
         out.begin_array("export", ctx.now)?;
     }
     let mut written = 0_u64;
+    let mut skipped = 0;
     let mut failure: Option<CliError> = None;
     if let Some(store) = &store {
-        store.read(span.period, &filter, |item| {
+        skipped = store.read(span.period, &filter, |item| {
             let result = if csv {
                 write_csv(out, &item)
             } else {
@@ -341,11 +342,15 @@ pub fn run(ctx: &Context, args: &ExportArgs, out: &mut Output) -> Result<(), Cli
         return Err(error);
     }
 
-    let notes: Vec<String> = if store.is_none() {
-        vec![NOTHING_RECORDED.to_owned()]
-    } else {
-        Vec::new()
-    };
+    let mut notes: Vec<String> = Vec::new();
+    if store.is_none() {
+        notes.push(NOTHING_RECORDED.to_owned());
+    }
+    if skipped > 0 {
+        notes.push(format!(
+            "{skipped} entries were written by a newer version of hostspire and are left out."
+        ));
+    }
     if csv {
         out.flush()?;
         for note in &notes {

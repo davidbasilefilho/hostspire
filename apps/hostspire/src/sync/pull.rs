@@ -70,6 +70,10 @@ pub struct ReadReport {
     /// How many entries of the branch were ignored without being read: links, folders that hostspire
     /// does not write, and paths it never uses.
     pub ignored: usize,
+    /// How many entries of the files that were read were left out because they hold a name this
+    /// version does not know: a metric, an event kind or severity, an activity kind or a session
+    /// outcome that a newer version added. The rest of those files was read.
+    pub unknown: usize,
 }
 
 /// A file of a pulled branch that will be read.
@@ -232,7 +236,9 @@ impl Synchroniser {
     ///
     /// Only paths that hostspire writes are read, as regular files and up to the size limit of the
     /// configuration. Everything else is ignored, and a file of an unknown format, a damaged file or a
-    /// file about another machine or hour is skipped and reported in the result. This needs no
+    /// file about another machine or hour is skipped and reported in the result. An entry that holds
+    /// a name a newer version added is left out of its file, which is read otherwise, and counted in
+    /// [`ReadReport::unknown`]. This needs no
     /// network and does not take the lock, so it can run while a synchronisation does.
     ///
     /// # Errors
@@ -290,7 +296,8 @@ impl Synchroniser {
             let contents = self.git.blobs(&oids)?;
             for (file, content) in chunk.iter().zip(contents) {
                 match Document::decode(machine, file.kind, &content) {
-                    Ok(document) => {
+                    Ok((document, unknown)) => {
+                        read.unknown += unknown;
                         if visit(document).is_break() {
                             return Ok(read);
                         }
@@ -303,11 +310,12 @@ impl Synchroniser {
             }
             start = end;
         }
-        if !read.skipped.is_empty() {
+        if !read.skipped.is_empty() || read.unknown > 0 {
             tracing::warn!(
                 machine = %machine,
                 skipped = read.skipped.len(),
-                "files of a machine were left out"
+                unknown = read.unknown,
+                "files or entries of a machine were left out"
             );
         }
         Ok(read)

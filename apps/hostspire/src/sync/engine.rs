@@ -5,19 +5,22 @@
 //! never forced, so there is nothing to merge and nothing to conflict. Reading the other machines is
 //! in the `pull` module.
 //!
-//! A step is passive. It does one pass of work and returns; it starts no thread, sleeps and does not
-//! schedule anything. The daemon's supervisor decides when to call it again, with what delay, and
-//! when to give up on a call that takes too long (see [`Cancel`]).
+//! A step is passive. It does one pass of work and returns; it starts no thread that outlives it,
+//! sleeps and does not schedule anything. The daemon's supervisor decides when to call it again, with
+//! what delay, and when to give up on a call that takes too long (see [`Cancel`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions, TryLockError};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use time::Duration as Span;
+
 use super::documents::{
-    DEFAULT_MAX_FILE_BYTES, MACHINE_FILE, MARKER, README, README_TEXT, branch_name, hour_path,
-    inventory_bytes, inventory_path, machine_bytes, marker_bytes, marker_format,
+    DEFAULT_MAX_FILE_BYTES, MACHINE_FILE, MARKER, MOST_REVISION, README, README_TEXT, branch_name,
+    hour_path, inventory_bytes, inventory_path, machine_bytes, marker_bytes, marker_format,
 };
 use super::error::io;
 use super::git::{Cancel, Fetched, Git, Listing, Pushed};
@@ -40,6 +43,13 @@ const MAX_MARKER_BYTES: u64 = 4096;
 /// How many bytes of hour files one step writes at most, so catching up after weeks offline takes
 /// several steps and each stays small. The first file past the limit finishes the batch.
 const BATCH_BYTES: usize = 16 * 1024 * 1024;
+
+/// How many paths are looked up in one command when a document has to move to a free one.
+const LOOKAHEAD: usize = 8;
+
+/// How many times that is done for one document, so a branch full of taken paths ends in an error
+/// and not in a long loop.
+const MOST_LOOKUPS: usize = 8;
 
 /// Where the data repository is and how to reach it.
 #[derive(Debug, Clone)]
@@ -125,8 +135,9 @@ pub enum Outcome {
     Synchronised {
         /// How many hour and inventory files this step added to the branch of the machine.
         files: usize,
-        /// How many closed hours wait for a later step, because a step publishes a limited amount.
-        /// Call again without delay while it is above zero.
+        /// How many closed hours wait for a later step, because a step publishes a limited amount
+        /// and the store hands over a limited amount too. Call again without delay while it is
+        /// above zero.
         remaining: usize,
     },
     /// The remote could not be reached. Offline is normal: what was exported stays pending and the
@@ -161,8 +172,6 @@ enum Verified {
 /// The commit a publication continues from.
 struct Base {
     tip: Option<String>,
-    /// Whether the tip came from the remote and not from this machine's own commits.
-    adopted: bool,
 }
 
 /// What a publication writes, and what it can tell the store afterwards.
@@ -171,6 +180,14 @@ struct Plan {
     published: Published,
     added: usize,
     remaining: usize,
+}
+
+/// Where a document goes on the branch.
+enum Place {
+    /// Exactly this content is already on the branch, so nothing is written.
+    Present,
+    /// A path that nothing holds and nothing in this step takes.
+    Free(String),
 }
 
 /// Holds the lock of the folder while a command runs.
@@ -228,6 +245,67 @@ pub(super) fn prepare(git: &Git, config: &Config) -> Result<(), SyncError> {
     Ok(())
 }
 
+/// Removes the lock files and half-written packs that a git command leaves behind when it is
+/// ended, as [`Cancel`] does to a call that takes too long.
+///
+/// The caller holds the lock of the folder, so no git command of the folder is running and every
+/// such file is stale. Git never removes them by itself, and one of them stops every later update
+/// of the ref it guards. Failing to remove one costs nothing more than the next step failing as
+/// before, so failures are only logged.
+fn clear_stale(repository: &Path) {
+    for name in [
+        "shallow.lock",
+        "packed-refs.lock",
+        "config.lock",
+        "HEAD.lock",
+    ] {
+        remove_stale(&repository.join(name));
+    }
+    remove_locks(&repository.join("refs"), 0);
+    if let Ok(entries) = fs::read_dir(repository.join("objects").join("pack")) {
+        for entry in entries.flatten() {
+            if entry.file_name().to_string_lossy().starts_with("tmp_pack_") {
+                remove_stale(&entry.path());
+            }
+        }
+    }
+}
+
+/// Removes the `.lock` files under a folder of refs, at most a few folders deep.
+fn remove_locks(folder: &Path, depth: usize) {
+    const DEEPEST: usize = 8;
+    let Ok(entries) = fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        let path = entry.path();
+        if kind.is_dir() {
+            if depth < DEEPEST {
+                remove_locks(&path, depth + 1);
+            }
+        } else if kind.is_file()
+            && path
+                .extension()
+                .is_some_and(|extension| extension == "lock")
+        {
+            remove_stale(&path);
+        }
+    }
+}
+
+fn remove_stale(path: &Path) {
+    match fs::remove_file(path) {
+        Ok(()) => tracing::debug!("a stale git lock or temporary file was removed"),
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => {
+            tracing::debug!(%error, "a stale git lock or temporary file could not be removed")
+        }
+    }
+}
+
 fn missing(command: &'static str) -> SyncError {
     SyncError::Git {
         command,
@@ -277,6 +355,7 @@ impl Synchroniser {
             .map_err(io("the synchronisation folder could not be created"))?;
         let lock = Lock::acquire(&self.config.dir)?;
         self.git.init("main")?;
+        clear_stale(&self.config.dir.join("repo.git"));
         prepare(&self.git, &self.config)?;
         Ok(lock)
     }
@@ -397,23 +476,28 @@ impl Synchroniser {
 
     /// Publishes what the store has pending to the branch of this machine, `machines/<id>`.
     ///
-    /// The documents are written as plain JSON straight into Git objects, once: a file whose path is
-    /// already on the branch is never written again, so a retry after an interruption renders
-    /// nothing twice. The branch only moves forward. When the remote has commits this machine does
-    /// not know, as after a restored backup, the step continues from the remote tip and keeps its
-    /// files; if a file that is already published would change, it stops with
-    /// [`SyncError::Diverged`] and writes nothing. The store is told what was published only after
-    /// the push succeeded, or when the remote already had it. An unreachable remote is
-    /// [`Outcome::Offline`], not an error, and then nothing is rendered or changed.
+    /// The documents are written as plain JSON straight into Git objects, once, and a published file
+    /// is never changed: a document whose path is already on the branch with exactly the same
+    /// content is not written again, so a retry after an interruption renders nothing twice, and one
+    /// whose path holds different content (as after a restored backup, where the store hands out
+    /// an hour that the branch already has in another form) is written at the next free revision,
+    /// or the next free second for an inventory, and never dropped. The branch only moves forward.
+    /// When the remote has commits this machine does not know, the step continues from the remote
+    /// tip and keeps its files. The store is told what was published only after the push
+    /// succeeded, or when the remote already had it. An unreachable remote is [`Outcome::Offline`],
+    /// not an error, and then nothing is rendered or changed.
+    ///
+    /// A step publishes a limited amount, and so does the store; [`Outcome::Synchronised`] says how
+    /// much waits for the next step.
     ///
     /// # Errors
     ///
     /// [`SyncError::NotSetUp`] when the remote is empty, [`SyncError::ForeignRemote`],
-    /// [`SyncError::NewerFormat`], [`SyncError::Diverged`], [`SyncError::PushRefused`],
-    /// [`SyncError::Busy`] when another step runs in the folder, [`SyncError::InvalidRemote`] when the
-    /// address, after `insteadOf` rewrites, is not accepted, [`SyncError::Authentication`],
-    /// [`SyncError::Cancelled`], and git, file or store failures. [`SyncError::is_retryable`] says
-    /// whether trying later is worth it.
+    /// [`SyncError::NewerFormat`], [`SyncError::PushRefused`], [`SyncError::Busy`] when another step
+    /// runs in the folder, [`SyncError::InvalidRemote`] when the address, after `insteadOf`
+    /// rewrites, is not accepted, [`SyncError::Authentication`] when the remote refuses the
+    /// credentials, [`SyncError::Cancelled`], and git, file or store failures.
+    /// [`SyncError::is_retryable`] says whether trying later is worth it.
     pub fn publish<S: Source>(
         &self,
         machine: Uuid,
@@ -470,14 +554,15 @@ impl Synchroniser {
                 .published(&plan.published)
                 .map_err(|error| SyncError::Source(Box::new(error)))?;
         }
+        let remaining = plan.remaining + source.remaining();
         tracing::info!(
             files = plan.added,
-            remaining = plan.remaining,
+            remaining,
             "published to the branch of this machine"
         );
         Ok(Outcome::Synchronised {
             files: plan.added,
-            remaining: plan.remaining,
+            remaining,
         })
     }
 
@@ -492,10 +577,7 @@ impl Synchroniser {
     ) -> Result<Option<Base>, SyncError> {
         let own = self.git.rev_parse(own_ref)?;
         let Some(remote_tip) = remote_tip else {
-            return Ok(Some(Base {
-                tip: own,
-                adopted: false,
-            }));
+            return Ok(Some(Base { tip: own }));
         };
         if let Some(own) = &own {
             let ahead = own == remote_tip
@@ -503,7 +585,6 @@ impl Synchroniser {
             if ahead {
                 return Ok(Some(Base {
                     tip: Some(own.clone()),
-                    adopted: false,
                 }));
             }
         }
@@ -517,16 +598,18 @@ impl Synchroniser {
             .rev_parse(&tracked)?
             .ok_or_else(|| missing("fetch"))?;
         self.git.set_ref(own_ref, &tip)?;
-        Ok(Some(Base {
-            tip: Some(tip),
-            adopted: true,
-        }))
+        Ok(Some(Base { tip: Some(tip) }))
     }
 
-    /// Decides which pending documents become files. A document whose path is already on the branch
-    /// is not rendered again, unless the branch came from the remote and the content has to be
-    /// compared with it.
+    /// Decides which pending documents become files.
+    ///
+    /// A path is never overwritten, and the content of a path that exists is always compared. A
+    /// document whose path holds exactly its content is already published. One whose path holds
+    /// anything else, or is taken by another document of this step, goes to the next free revision
+    /// (the next free second, for an inventory), and the store is told about it under its own
+    /// identity. Hours past the byte budget of a step wait for the next one.
     fn plan(&self, base: &Base, pending: &Pending) -> Result<Plan, SyncError> {
+        let tip = base.tip.as_deref();
         let hour_paths: Vec<String> = pending
             .hours
             .iter()
@@ -540,7 +623,7 @@ impl Synchroniser {
         let mut wanted = vec![MACHINE_FILE.to_owned()];
         wanted.extend(hour_paths.iter().cloned());
         wanted.extend(inventory_paths.iter().cloned());
-        let existing = match &base.tip {
+        let existing = match tip {
             Some(tip) => self.git.find(tip, &wanted)?,
             None => BTreeMap::new(),
         };
@@ -563,40 +646,107 @@ impl Synchroniser {
             plan.files.push((MACHINE_FILE.to_owned(), summary));
         }
 
+        // The paths this step writes, which the branch does not hold yet.
+        let mut taken: BTreeSet<String> = BTreeSet::new();
         let mut budget = 0;
-        for (file, path) in pending.hours.iter().zip(hour_paths) {
-            if let Some(oid) = existing.get(&path) {
-                if base.adopted && self.git.hash_blob(&file.encode()?)? != *oid {
-                    return Err(SyncError::Diverged { path });
+        for (file, own) in pending.hours.iter().zip(hour_paths) {
+            let identity = (file.document.hour, file.revision);
+            let held = existing.get(&own);
+            if held.is_none() && !taken.contains(&own) {
+                if budget >= BATCH_BYTES {
+                    plan.remaining += 1;
+                    continue;
                 }
-                plan.published
-                    .hours
-                    .push((file.document.hour, file.revision));
-            } else if budget >= BATCH_BYTES {
-                plan.remaining += 1;
-            } else {
                 let content = file.encode()?;
                 budget += content.len();
-                plan.files.push((path, content));
-                plan.published
-                    .hours
-                    .push((file.document.hour, file.revision));
+                taken.insert(own.clone());
+                plan.files.push((own, content));
+                plan.published.hours.push(identity);
                 plan.added += 1;
+                continue;
+            }
+            let content = file.encode()?;
+            let oid = self.git.hash_blob(&content)?;
+            if held == Some(&oid) {
+                plan.published.hours.push(identity);
+                continue;
+            }
+            if budget >= BATCH_BYTES {
+                plan.remaining += 1;
+                continue;
+            }
+            let hour = file.document.hour;
+            let later = (file.revision.saturating_add(1)..=MOST_REVISION)
+                .map(|revision| hour_path(hour, revision));
+            match self.next_free(tip, &taken, later, &oid)? {
+                Place::Present => plan.published.hours.push(identity),
+                Place::Free(path) => {
+                    budget += content.len();
+                    taken.insert(path.clone());
+                    plan.files.push((path, content));
+                    plan.published.hours.push(identity);
+                    plan.added += 1;
+                }
             }
         }
-        for (file, path) in pending.inventories.iter().zip(inventory_paths) {
-            let content = inventory_bytes(file)?;
-            if let Some(oid) = existing.get(&path) {
-                if base.adopted && self.git.hash_blob(&content)? != *oid {
-                    return Err(SyncError::Diverged { path });
-                }
+        for (file, own) in pending.inventories.iter().zip(inventory_paths) {
+            let content = inventory_bytes(pending.machine.machine, file)?;
+            let held = existing.get(&own);
+            let place = if held.is_none() && !taken.contains(&own) {
+                Place::Free(own)
             } else {
+                let oid = self.git.hash_blob(&content)?;
+                if held == Some(&oid) {
+                    Place::Present
+                } else {
+                    let at = file.at;
+                    let later = (1_i64..)
+                        .filter_map(|seconds| at.checked_add(Span::seconds(seconds)))
+                        .map(inventory_path);
+                    self.next_free(tip, &taken, later, &oid)?
+                }
+            };
+            if let Place::Free(path) = place {
+                taken.insert(path.clone());
                 plan.files.push((path, content));
                 plan.added += 1;
             }
             plan.published.inventories.push(file.at);
         }
         Ok(plan)
+    }
+
+    /// The first of `candidates` that the branch does not hold and this step does not take, or
+    /// [`Place::Present`] when one of them already holds exactly the content whose object name is
+    /// `oid`. Candidates are looked up a few at a time, and only so many are tried.
+    fn next_free(
+        &self,
+        tip: Option<&str>,
+        taken: &BTreeSet<String>,
+        candidates: impl Iterator<Item = String>,
+        oid: &str,
+    ) -> Result<Place, SyncError> {
+        let mut candidates = candidates.take(LOOKAHEAD * MOST_LOOKUPS);
+        loop {
+            let batch: Vec<String> = candidates.by_ref().take(LOOKAHEAD).collect();
+            if batch.is_empty() {
+                return Err(SyncError::Document(
+                    "no free path was found for a document that has to move".to_owned(),
+                ));
+            }
+            let found = match tip {
+                Some(tip) => self.git.find(tip, &batch)?,
+                None => BTreeMap::new(),
+            };
+            for path in batch {
+                match found.get(&path) {
+                    Some(held) if held == oid => return Ok(Place::Present),
+                    Some(_) => {}
+                    None if taken.contains(&path) => {}
+                    None => return Ok(Place::Free(path)),
+                }
+            }
+        }
     }
 }
 

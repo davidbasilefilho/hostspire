@@ -1,10 +1,13 @@
 //! Listing, pulling and reading the other machines, with real git and local bare repositories.
 
 use std::ops::ControlFlow;
+use std::sync::Barrier;
 
-use super::common::{Machine, World, entries, hour_file, names, summary};
-use super::model::{SYNC_FORMAT, Uuid};
-use super::sync::{Document, ReadReport, Selection, Skipped, SyncError};
+use super::common::{Machine, START, World, entries, hour_file, inventory_file, names, summary};
+use super::model::{Event, EventKind, Metric, SYNC_FORMAT, SeriesStats, Severity, Uuid};
+use super::sync::{
+    Config, Document, Pending, ReadReport, Selection, Skipped, SyncError, Synchroniser,
+};
 
 /// Reads every document of a pulled machine.
 fn read(machine: &Machine, id: Uuid) -> (Vec<Document>, ReadReport) {
@@ -172,4 +175,192 @@ fn a_hostile_branch_harms_nothing_and_does_not_stop_the_others() {
     assert_eq!(report, ReadReport::default());
     assert!(!reader.dir.path().join("outside").exists());
     assert!(!reader.dir.path().join("sync").join("outside").exists());
+}
+
+#[test]
+#[cfg_attr(miri, ignore)]
+fn an_inventory_file_must_name_this_machine_and_hold_an_inventory() {
+    // Catches a file of another machine, an object of the wrong shape, or a file without the
+    // machine being read as an inventory, which would show a hardware change that never happened.
+    let world = World::new("inventories", "");
+    let remote = world.bare_remote("data");
+    let url = world.url(&remote);
+    let (hostile, other) = (Uuid::new_v4(), Uuid::new_v4());
+    let render = |machine: Uuid, at| {
+        Pending {
+            machine: summary(machine),
+            hours: Vec::new(),
+            inventories: vec![inventory_file(at, "Example CPU")],
+        }
+        .render()
+        .unwrap()
+    };
+    let own = render(hostile, START + time::Duration::hours(3));
+    let foreign = render(other, START + time::Duration::hours(4));
+    let nothing_expected = format!(
+        r#"{{"format":{SYNC_FORMAT},"machine":"{hostile}","inventory":{{"unrelated":true}}}}"#
+    );
+    let files: Vec<(&str, &str, &[u8])> = vec![
+        ("machine.json", "100644", own[0].1.as_slice()),
+        (own[1].0.as_str(), "100644", own[1].1.as_slice()),
+        (foreign[1].0.as_str(), "100644", foreign[1].1.as_slice()),
+        ("inventory/20260302T050000Z.json", "100644", &b"{}"[..]),
+        (
+            "inventory/20260302T060000Z.json",
+            "100644",
+            nothing_expected.as_bytes(),
+        ),
+    ];
+    let commit = world.commit(&remote, &files, &[]);
+    world.point(&remote, &format!("machines/{hostile}"), &commit);
+    let reader = Machine::reader(&world, &url, "reader", 1 << 20);
+    reader
+        .sync
+        .pull(&Selection::Machines(vec![hostile]))
+        .unwrap();
+
+    let (documents, report) = read(&reader, hostile);
+
+    assert_eq!(
+        documents,
+        vec![
+            Document::Machine(summary(hostile)),
+            Document::Inventory(Box::new(inventory_file(
+                START + time::Duration::hours(3),
+                "Example CPU"
+            ))),
+        ]
+    );
+    let mut skipped: Vec<(&str, &str)> = report
+        .skipped
+        .iter()
+        .map(|Skipped { path, reason }| (path.as_str(), *reason))
+        .collect();
+    skipped.sort_unstable();
+    assert_eq!(
+        skipped,
+        [
+            (
+                "inventory/20260302T040000Z.json",
+                "does not belong to this machine or hour"
+            ),
+            (
+                "inventory/20260302T050000Z.json",
+                "not a valid file of its kind"
+            ),
+            (
+                "inventory/20260302T060000Z.json",
+                "not a valid file of its kind"
+            ),
+        ]
+    );
+}
+
+#[test]
+#[cfg_attr(miri, ignore)]
+fn a_file_with_names_of_a_newer_version_is_read_without_them_and_the_rest_is_kept() {
+    // Catches one metric or event kind that a newer version added hiding a whole hour of another
+    // machine, and what was left out not being counted.
+    let world = World::new("newer-names", "");
+    let remote = world.bare_remote("data");
+    let url = world.url(&remote);
+    let machine = Uuid::new_v4();
+    let mut file = hour_file(machine, 10, 0);
+    let memory = SeriesStats {
+        metric: Metric::MemUsed,
+        ..file.document.minutes[0].series[0].clone()
+    };
+    file.document.minutes[0].series.push(memory.clone());
+    file.document.events.push(Event {
+        key: "log:1".to_owned(),
+        at: file.document.hour,
+        kind: EventKind::AppCrash,
+        severity: Severity::Error,
+        source: "test".to_owned(),
+        summary: "crashed".to_owned(),
+        executable: None,
+        session: None,
+    });
+    let kind = serde_json::to_value(EventKind::AppCrash).unwrap();
+    let newer = String::from_utf8(file.encode().unwrap())
+        .unwrap()
+        .replace("\"cpu.util\"", "\"future.metric\"")
+        .replace(&format!("{kind}"), "\"future_kind\"");
+    let machine_json = serde_json::to_vec(&summary(machine)).unwrap();
+    let files: Vec<(&str, &str, &[u8])> = vec![
+        ("machine.json", "100644", machine_json.as_slice()),
+        ("hours/2026/03/02/10.json", "100644", newer.as_bytes()),
+    ];
+    let commit = world.commit(&remote, &files, &[]);
+    world.point(&remote, &format!("machines/{machine}"), &commit);
+    let reader = Machine::reader(&world, &url, "reader", 1 << 20);
+    reader
+        .sync
+        .pull(&Selection::Machines(vec![machine]))
+        .unwrap();
+
+    let (documents, report) = read(&reader, machine);
+
+    let mut kept = hour_file(machine, 10, 0);
+    kept.document.minutes[0].series = vec![memory];
+    assert_eq!(
+        documents,
+        vec![Document::Machine(summary(machine)), Document::Hour(kept)]
+    );
+    assert_eq!((report.unknown, report.skipped.len()), (2, 0));
+}
+
+#[test]
+#[cfg_attr(miri, ignore)]
+fn readers_of_one_folder_at_the_same_time_each_get_the_files_of_their_own_machine() {
+    // Catches readers sharing one scratch file for what they ask git, where one of them gets the
+    // answer to the other's question and files are skipped as belonging to another machine.
+    let world = World::new("readers", "");
+    let remote = world.bare_remote("data");
+    let url = world.url(&remote);
+    let mut a = Machine::new(&world, &url, "a", &[(0, 0), (1, 0), (2, 0)]);
+    let mut b = Machine::new(&world, &url, "b", &[(3, 0), (4, 0), (5, 0)]);
+    a.setup().unwrap();
+    a.publish().unwrap();
+    b.publish().unwrap();
+    let reader = Machine::new(&world, &url, "reader", &[]);
+    reader.setup().unwrap();
+    reader
+        .sync
+        .pull(&Selection::Machines(vec![a.id, b.id]))
+        .unwrap();
+    let config = Config::new(reader.dir.path().join("sync"), url).test_transport(world.env.clone());
+
+    let barrier = Barrier::new(2);
+    let read_repeatedly = |id: Uuid| {
+        let sync = Synchroniser::open(config.clone()).unwrap();
+        barrier.wait();
+        (0..10)
+            .map(|_| {
+                let mut documents = Vec::new();
+                let report = sync
+                    .documents(id, |document| {
+                        documents.push(document);
+                        ControlFlow::Continue(())
+                    })
+                    .unwrap();
+                (documents, report)
+            })
+            .collect::<Vec<_>>()
+    };
+    let (a, b) = (a.id, b.id);
+    let (of_a, of_b) = std::thread::scope(|scope| {
+        let first = scope.spawn(|| read_repeatedly(a));
+        let second = scope.spawn(|| read_repeatedly(b));
+        (first.join().unwrap(), second.join().unwrap())
+    });
+
+    for (machine, hours, reads) in [(a, 0..3, of_a), (b, 3..6, of_b)] {
+        let mut expected = vec![Document::Machine(summary(machine))];
+        expected.extend(hours.map(|hour| Document::Hour(hour_file(machine, hour, 0))));
+        for (documents, report) in reads {
+            assert_eq!(documents, expected);
+            assert_eq!(report, ReadReport::default());
+        }
+    }
 }

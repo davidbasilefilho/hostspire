@@ -146,8 +146,10 @@ impl SessionSeries {
         Ok(out)
     }
 
-    /// Reads the binary form back, refusing anything that is not exactly what [`SessionSeries::encode`] wrote.
-    pub(super) fn decode(bytes: &[u8]) -> Result<SessionSeries, StoreError> {
+    /// Reads the binary form back, refusing anything that is not exactly what [`SessionSeries::encode`]
+    /// wrote. A track of a metric that a newer version added is read through and left out, and counted
+    /// in `skipped`, so one unknown name does not hide the other tracks.
+    pub(super) fn decode(bytes: &[u8], skipped: &mut usize) -> Result<SessionSeries, StoreError> {
         let mut reader = Reader::new(bytes, "session series");
         if reader.byte()? != VERSION {
             return Err(reader.fail("unknown version"));
@@ -159,7 +161,7 @@ impl SessionSeries {
         let mut tracks = Vec::with_capacity(track_count);
         for _ in 0..track_count {
             let name = reader.text()?;
-            let metric = Metric::from_name(&name).ok_or_else(|| reader.fail("unknown metric"))?;
+            let metric = Metric::from_name(&name);
             let label = Some(reader.text()?).filter(|label| !label.is_empty());
             let scale = f64::from_le_bytes(
                 reader
@@ -184,12 +186,15 @@ impl SessionSeries {
                     }
                 });
             }
-            tracks.push(Track {
-                metric,
-                label,
-                scale,
-                values,
-            });
+            match metric {
+                Some(metric) => tracks.push(Track {
+                    metric,
+                    label,
+                    scale,
+                    values,
+                }),
+                None => *skipped += 1,
+            }
         }
         if !reader.is_empty() {
             return Err(reader.fail("trailing bytes"));
@@ -287,7 +292,7 @@ mod tests {
         );
         assert!(json > 3 * bytes.len());
 
-        let back = SessionSeries::decode(&bytes).unwrap();
+        let back = SessionSeries::decode(&bytes, &mut 0).unwrap();
         assert_eq!(back, series);
         for (track, readings) in back.tracks.iter().zip(&readings) {
             for (index, reading) in readings.iter().enumerate() {
@@ -337,19 +342,41 @@ mod tests {
         let bytes = series.encode().unwrap();
 
         assert_eq!(
-            SessionSeries::decode(&bytes).unwrap(),
+            SessionSeries::decode(&bytes, &mut 0).unwrap(),
             series,
             "the extremes survive"
         );
         // Every shorter prefix is damage, and none of them may panic or be accepted.
         for length in 0..bytes.len() {
             assert!(
-                SessionSeries::decode(&bytes[..length]).is_err(),
+                SessionSeries::decode(&bytes[..length], &mut 0).is_err(),
                 "a prefix of {length} bytes was accepted"
             );
         }
         let mut padded = bytes.clone();
         padded.push(0);
-        assert!(SessionSeries::decode(&padded).is_err());
+        assert!(SessionSeries::decode(&padded, &mut 0).is_err());
+    }
+
+    /// Catches one metric a newer version added making the whole series of a session unreadable,
+    /// or being dropped without a count.
+    #[test]
+    fn a_track_of_an_unknown_metric_is_skipped_and_counted() {
+        let mut series = three_hour_session().0;
+        series.tracks.truncate(2);
+        let mut bytes = series.encode().unwrap();
+        // Rename the first track to a name no version has, of the same length.
+        let name = series.tracks[0].metric.name().as_bytes();
+        let at = bytes
+            .windows(name.len())
+            .position(|window| window == name)
+            .unwrap();
+        bytes[at + name.len() - 1] = b'#';
+
+        let mut skipped = 0;
+        let back = SessionSeries::decode(&bytes, &mut skipped).unwrap();
+        assert_eq!(skipped, 1);
+        assert_eq!(back.tracks, series.tracks[1..]);
+        assert_eq!(back.start, series.start);
     }
 }

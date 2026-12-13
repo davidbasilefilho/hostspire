@@ -15,7 +15,6 @@ mod commands;
 mod context;
 mod error;
 mod history;
-mod machine;
 mod output;
 mod period;
 mod program;

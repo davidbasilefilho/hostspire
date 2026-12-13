@@ -14,7 +14,7 @@ fn refuse<T>(reason: &'static str) -> Result<T, SyncError> {
 /// Checks that `url` is an address hostspire may use as its data repository.
 ///
 /// Accepted are `https://host/path` without credentials, query or fragment, `ssh://[user@]host[:port]/path`
-/// and `user@host:path`. Local paths, `file://`, `http://`, `git://`, remote helpers such as `ext::`,
+/// and `user@host:path`; a host may be an IPv6 address in brackets. Local paths, `file://`, `http://`, `git://`, remote helpers such as `ext::`,
 /// credentials in the address and a host that starts with `-` are refused.
 ///
 /// # Errors
@@ -39,7 +39,10 @@ pub(super) fn validate(url: &str, allow_local: bool) -> Result<(), SyncError> {
     if allow_local && is_local(url) {
         return Ok(());
     }
-    if url.contains("::") {
+    // A helper is named before the first `://`, or by the whole address when it has none. A `::` after
+    // it is only the address of an IPv6 host, such as `https://[::1]/path`.
+    let scheme = url.split_once("://").map_or(url, |(scheme, _)| scheme);
+    if scheme.contains("::") {
         return refuse("remote helpers such as ext:: are never used");
     }
     let lower = url.to_ascii_lowercase();

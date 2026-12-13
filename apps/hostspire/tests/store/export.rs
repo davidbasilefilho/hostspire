@@ -1,5 +1,8 @@
 //! Export of closed UTC hours, late data as numbered revisions, and the exchange with synchronisation.
 
+use std::ops::ControlFlow;
+
+use rusqlite::Connection;
 use time::OffsetDateTime;
 
 use super::common::{TempDir, at, open, reading, record, sample};
@@ -7,7 +10,10 @@ use super::model::{
     Activity, ActivityKind, Event, EventKind, HourDocument, Inventory, Metric, SYNC_FORMAT,
     SeriesStats, Session, SessionOutcome, Severity, Stats, Uuid,
 };
-use super::store::{ExportOptions, Exports, SessionRecord, Store};
+use super::store::{
+    ExportOptions, Exports, MOST_EXPORT_HOURS, Period, ReadFilter, RetentionPolicy, SessionRecord,
+    Store,
+};
 
 const MACHINE: Uuid = Uuid::from_u128(0x1234);
 
@@ -321,6 +327,221 @@ fn process_names_and_project_names_leave_the_machine_only_when_enabled() {
         json.contains("secret.exe") && json.contains("secret-project"),
         "{json}"
     );
+}
+
+/// Catches a document that was frozen while names were shared leaving with them after the options
+/// were turned off, which the freezing alone cannot prevent.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn a_document_frozen_while_names_were_shared_does_not_carry_them_once_they_are_not() {
+    let dir = TempDir::new("export-restrict");
+    let mut store = open(&dir);
+    store
+        .record_samples(&[sample(
+            at(3, 10, 0),
+            vec![
+                reading(Metric::CpuUtil, None, 10.0),
+                reading(Metric::ProcessCpu, Some("secret.exe"), 90.0),
+            ],
+        )])
+        .unwrap();
+    let mut build = session(1, Some(at(3, 20, 0)), Some("secret-project"));
+    build.detail.program = "build:secret-project:cargo".to_owned();
+    store.record_session(&build).unwrap();
+    let shared = ExportOptions {
+        include_processes: true,
+        include_projects: true,
+    };
+    let frozen = store.take_exports(MACHINE, at(4, 0, 0), shared).unwrap();
+    assert!(
+        serde_json::to_string(&frozen.hours[0].document)
+            .unwrap()
+            .contains("secret")
+    );
+
+    let private = take(&mut store, at(4, 1, 0));
+
+    let document = serde_json::to_string(&private.hours[0].document).unwrap();
+    let details = serde_json::to_string(&private.hours[0].session_details).unwrap();
+    assert!(!document.contains("secret") && !details.contains("secret"));
+    assert_eq!(private.hours[0].document.minutes[0].series.len(), 1);
+}
+
+/// Catches a backlog handed out whole in one call, which holds the memory and the database for as
+/// long as the backlog is long, and hours lost or repeated when it is handed out in steps.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn a_backlog_is_handed_out_in_bounded_steps_that_add_up_to_all_of_it() {
+    let dir = TempDir::new("export-backlog");
+    let mut store = open(&dir);
+    let hours = i64::try_from(MOST_EXPORT_HOURS).unwrap() + 10;
+    let samples: Vec<_> = (0..hours)
+        .map(|hour| sample(at(hour, 10, 0), vec![reading(Metric::CpuUtil, None, 5.0)]))
+        .collect();
+    store.record_samples(&samples).unwrap();
+    let now = at(hours + 1, 0, 0);
+
+    let previewed = store
+        .preview_exports(MACHINE, now, ExportOptions::default())
+        .unwrap();
+    let mut exports = take(&mut store, now);
+    assert_eq!(exports, previewed, "the preview shows the first step");
+    assert_eq!(exports.hours.len(), MOST_EXPORT_HOURS);
+    assert_eq!(exports.remaining, 10);
+
+    let mut handed_out = Vec::new();
+    loop {
+        let published: Vec<_> = exports
+            .hours
+            .iter()
+            .map(|hour| (hour.document.hour, hour.revision))
+            .collect();
+        handed_out.extend(published.iter().map(|(hour, _)| *hour));
+        store.acknowledge(&published, &[]).unwrap();
+        if exports.remaining == 0 {
+            break;
+        }
+        exports = take(&mut store, now);
+    }
+    let everything: Vec<_> = (0..hours).map(|hour| at(hour, 0, 0)).collect();
+    assert_eq!(handed_out, everything);
+}
+
+/// Catches a series listed twice in one minute by the preview when readings of an hour are both
+/// pending as a rollup and still in ticks, which a file cannot hold, and a preview that then differs
+/// from what taking hands out.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn the_preview_lists_a_series_once_when_an_hour_is_both_packed_and_late() {
+    let dir = TempDir::new("export-late-tick");
+    let mut store = open(&dir);
+    store
+        .record_samples(&[sample(
+            at(3, 10, 0),
+            vec![reading(Metric::CpuUtil, None, 10.0)],
+        )])
+        .unwrap();
+    store.pack(at(5, 0, 0)).unwrap();
+    // A day of readings much later lets retention forget that hour 3 was packed.
+    let later = at(24 * 100, 0, 0);
+    let recent: Vec<_> = (1..=24)
+        .map(|hour| {
+            sample(
+                later - time::Duration::hours(hour),
+                vec![reading(Metric::CpuUtil, None, 1.0)],
+            )
+        })
+        .collect();
+    store.record_samples(&recent).unwrap();
+    store.pack(later).unwrap();
+    store.prune(later, &RetentionPolicy::default()).unwrap();
+    store
+        .record_samples(&[sample(
+            at(3, 10, 30),
+            vec![reading(Metric::CpuUtil, None, 20.0)],
+        )])
+        .unwrap();
+
+    let previewed = store
+        .preview_exports(MACHINE, later, ExportOptions::default())
+        .unwrap();
+
+    let hour = previewed
+        .hours
+        .iter()
+        .find(|hour| hour.document.hour == at(3, 0, 0))
+        .unwrap();
+    assert_eq!(hour.document.minutes.len(), 1);
+    assert_eq!(hour.document.minutes[0].series.len(), 1);
+    assert_eq!(
+        series(&hour.document, 10, Metric::CpuUtil),
+        Some(Stats {
+            count: 2,
+            sum: 30.0,
+            min: 10.0,
+            max: 20.0
+        })
+    );
+    assert_eq!(take(&mut store, later), previewed);
+}
+
+/// Catches rollups of a metric that a newer version added being deleted unpublished, or an hour that
+/// holds only them being handed out again for ever.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn pending_rollups_of_an_unknown_metric_are_kept_and_never_make_an_endless_backlog() {
+    let dir = TempDir::new("export-unknown-metric");
+    let mut store = open(&dir);
+    {
+        let conn = Connection::open(dir.db()).unwrap();
+        conn.execute(
+            "INSERT INTO series (id, metric, label, scale) VALUES (900, 'future.metric', '', 10.0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO rollup_pending (hour, series, data) VALUES (?1, 900, x'00')",
+            [at(3, 0, 0).unix_timestamp() * 1000],
+        )
+        .unwrap();
+    }
+
+    assert_eq!(take(&mut store, at(5, 0, 0)), Exports::default());
+
+    let kept: i64 = Connection::open(dir.db())
+        .unwrap()
+        .query_row("SELECT count(*) FROM rollup_pending", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(kept, 1);
+}
+
+/// Catches an entry that a newer version wrote, an event kind or a metric, making a whole read or
+/// publication fail, or being left out without anyone being told how many.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn entries_a_newer_version_wrote_are_left_out_and_counted_and_the_rest_is_read() {
+    let dir = TempDir::new("export-newer");
+    let mut store = open(&dir);
+    store
+        .record_events(&[event("log:1", at(2, 0, 0))], None)
+        .unwrap();
+    store
+        .record_session(&session(1, Some(at(2, 30, 0)), None))
+        .unwrap();
+    {
+        let conn = Connection::open(dir.db()).unwrap();
+        conn.execute(
+            "INSERT INTO event (key, at, kind, severity, source, summary)
+             VALUES ('log:future', ?1, 'future_kind', 'error', 'test', 'x')",
+            [at(2, 10, 0).unix_timestamp() * 1000],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE session SET stats = json_insert(stats, '$[#]', json(
+                 '{\"metric\":\"future.metric\",\"count\":1,\"sum\":1.0,\"min\":1.0,\"max\":1.0}'))",
+            [],
+        )
+        .unwrap();
+    }
+    let period = Period::new(at(0, 0, 0), at(24, 0, 0)).unwrap();
+
+    let (events, skipped) = store.events_with_skipped(period).unwrap();
+    assert_eq!((events.len(), skipped), (1, 1));
+    assert_eq!(store.sessions(period).unwrap()[0].session.stats.len(), 1);
+    let mut seen = 0;
+    let skipped = store
+        .read(period, &ReadFilter::default(), |_| {
+            seen += 1;
+            ControlFlow::Continue(())
+        })
+        .unwrap();
+    assert_eq!(skipped, 2, "the event and the metric of the session");
+    assert!(seen > 0);
+
+    let exports = take(&mut store, at(5, 0, 0));
+    assert_eq!(exports.skipped, 2);
+    assert_eq!(exports.hours[0].document.events.len(), 1);
+    assert_eq!(exports.hours[0].document.sessions[0].stats.len(), 1);
 }
 
 /// Catches publishing an inventory twice after confirmation, or a machine document built from the wrong fields.

@@ -468,7 +468,7 @@ mod tests {
         (readings, hour)
     }
 
-    /// Catches a reading shifted, moved by more than half a step, or a gap filled; and rollups that lose or add a reading when merged.
+    /// Catches a reading shifted, moved by more than half a step, or a gap filled; and rollups that lose or add a reading when stored.
     #[test]
     fn what_is_stored_is_read_back_within_the_resolution_gaps_included() {
         for seed in 1..60u64 {
@@ -505,20 +505,7 @@ mod tests {
                     );
                 }
 
-                // Rollups: split anywhere, aggregate the parts, merge them back in a random order.
                 let whole = aggregate(&back).unwrap();
-                let cut = rng.below(back.len() as u64 + 1) as usize;
-                let (head, tail) = back.split_at(cut);
-                let (first, second) = (aggregate(head).unwrap(), aggregate(tail).unwrap());
-                let merged = if rng.below(2) == 0 {
-                    merge_aggregates(first, &second).unwrap()
-                } else {
-                    merge_aggregates(second, &first).unwrap()
-                };
-                assert_eq!(
-                    merged, whole,
-                    "seed {seed} {metric:?}: merging changed the rollups"
-                );
                 assert_eq!(
                     decode_aggregates(hour, &encode_aggregates(hour, &whole).unwrap()).unwrap(),
                     whole

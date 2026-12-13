@@ -45,8 +45,6 @@ pub(super) const STABILITY: &str = "stability";
 pub(super) const INVENTORY: &str = "inventory";
 /// The name of the job that packs finished hours and deletes what is too old.
 pub(super) const PACKING: &str = "packing";
-/// The name of the job that shares the data with the other machines.
-pub(super) const SYNCHRONISATION: &str = "sync";
 /// The name of the job that looks after new versions.
 pub(super) const UPDATES: &str = "updates";
 

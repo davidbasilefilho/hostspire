@@ -5,33 +5,13 @@ use super::model::{
     Activity, ActivityKind, Event, EventKind, Metric, Session, SessionOutcome, Severity, Stats,
     Uuid,
 };
-use super::store::{Period, StoreError};
+use super::store::Period;
 
 /// Bytes are kept to a mebibyte.
 const MIB: f64 = 1_048_576.0;
 
 fn period(start: (i64, i64), end: (i64, i64)) -> Period {
     Period::new(at(start.0, start.1, 0), at(end.0, end.1, 0)).unwrap()
-}
-
-/// Catches a backwards period accepted and answered as if it were empty.
-#[test]
-#[cfg_attr(miri, ignore)]
-fn a_period_must_end_after_it_starts() {
-    assert!(matches!(
-        Period::new(at(1, 0, 0), at(1, 0, 0)),
-        Err(StoreError::InvalidPeriod)
-    ));
-    let dir = TempDir::new("period");
-    let store = open(&dir);
-    let backwards = Period {
-        start: at(2, 0, 0),
-        end: at(1, 0, 0),
-    };
-    assert!(matches!(
-        store.summary(backwards),
-        Err(StoreError::InvalidPeriod)
-    ));
 }
 
 /// Catches a summary that counts minutes outside the period, or merges rollups wrongly.

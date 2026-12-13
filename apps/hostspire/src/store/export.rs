@@ -2,13 +2,21 @@
 //!
 //! Handing data out is a two-step exchange so a crash can neither lose nor repeat any of it.
 //! [`Store::take_exports`] moves the data that is new since the last exchange into frozen hour
-//! documents, in one transaction that also clears it from the pending state, and keeps the documents
-//! until [`Store::acknowledge`] confirms they were published. Taking again before that returns the
-//! same documents. [`Store::preview_exports`] shows what the next taking would hand out and changes nothing.
+//! documents, one hour in each transaction, which also clears it from the pending state, and keeps the
+//! documents until [`Store::acknowledge`] confirms they were published. Taking again before that
+//! returns the same documents. [`Store::preview_exports`] shows what the next taking would hand out and
+//! changes nothing.
+//!
+//! A call hands out a bounded amount ([`MOST_EXPORT_HOURS`], [`MOST_EXPORT_BYTES`]) and says how much
+//! waits ([`Exports::remaining`]), so a backlog of months is published step by step: each step holds
+//! little memory, and the database is locked for one hour at a time.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, HashMap};
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
+use serde::Deserialize;
+use serde_json::Value;
 use uuid::Uuid;
 
 use super::blocks::{Aggregate, Point, aggregate, decode_aggregates, decode_tick};
@@ -20,6 +28,19 @@ use super::{
     Event, HourDocument, Inventory, MachineDocument, Metric, MinuteRollup, OffsetDateTime,
     SYNC_FORMAT, SeriesStats, Store, StoreError,
 };
+use crate::model::lenient::{
+    retain_known_events, retain_known_minutes, retain_known_sessions, typed,
+};
+
+/// The most hour documents one call of [`Store::take_exports`] hands out.
+pub const MOST_EXPORT_HOURS: usize = 48;
+
+/// About the most bytes of documents, as they are stored, that one call hands out. A document that is
+/// larger than this alone is handed out alone, because an hour cannot be split.
+pub const MOST_EXPORT_BYTES: usize = 8 * 1024 * 1024;
+
+/// The most changed inventories one call hands out.
+pub const MOST_EXPORT_INVENTORIES: usize = 16;
 
 /// What leaves the machine. Everything here is off by default.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -52,6 +73,25 @@ struct Frozen {
     session_details: Vec<SessionExtras>,
 }
 
+/// A frozen document before the names in it are checked, for one that a newer version wrote.
+#[derive(Deserialize)]
+struct LooseFrozen {
+    document: LooseDocument,
+    session_details: Vec<Value>,
+}
+
+/// [`HourDocument`] with the entries that hold names still to be checked as JSON.
+#[derive(Deserialize)]
+struct LooseDocument {
+    format: u32,
+    machine: Uuid,
+    #[serde(with = "time::serde::rfc3339")]
+    hour: OffsetDateTime,
+    minutes: Vec<Value>,
+    sessions: Vec<Value>,
+    events: Vec<Value>,
+}
+
 /// An inventory that changed, ready to be published.
 #[derive(Debug, Clone, PartialEq)]
 pub struct InventoryExport {
@@ -61,17 +101,35 @@ pub struct InventoryExport {
     pub inventory: Inventory,
 }
 
-/// Everything waiting to be published.
+/// Everything waiting to be published, as far as one call hands it out.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Exports {
     /// Hour documents, oldest first.
     pub hours: Vec<HourExport>,
     /// Inventories, oldest first.
     pub inventories: Vec<InventoryExport>,
+    /// How many hour documents and inventories wait for a later call, because one call hands out a
+    /// limited amount ([`MOST_EXPORT_HOURS`], [`MOST_EXPORT_BYTES`] and [`MOST_EXPORT_INVENTORIES`]).
+    /// Publish again without delay while it is above zero.
+    pub remaining: usize,
+    /// How many entries were left out of the documents because they hold a name that a newer version
+    /// of hostspire added: a metric, an event kind or severity, an activity kind or a session outcome.
+    /// What was left out is not published, so a person should be told.
+    pub skipped: usize,
 }
 
 fn is_process_metric(name: &str) -> bool {
     name.starts_with("process.")
+}
+
+/// The names of the metrics this build knows, as the list of an SQL `IN`. They are constants of the
+/// program, so nothing from outside reaches the statement.
+fn known_metrics_sql() -> String {
+    Metric::ALL
+        .iter()
+        .map(|metric| format!("'{}'", metric.name()))
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 /// A series that may leave the machine, as the documents name it.
@@ -113,23 +171,21 @@ fn exported_series(
 
 /// The minute rollups of the hour that are new since the last export, oldest minute first: the pending
 /// rollups, and the readings still in ticks, which become rollups here exactly as packing would make them.
-/// Exporting packs first, so then no tick of a closed hour is left and only the preview meets them.
+/// Exporting packs first, so then no tick of a closed hour is left and only the preview meets them. A
+/// series that has both, as an hour packed before late readings came in does, is merged per minute.
 fn pending_minutes(
     conn: &Connection,
     hour: i64,
     exported: &HashMap<i64, Exported>,
 ) -> Result<Vec<MinuteRollup>, StoreError> {
-    let mut by_minute: BTreeMap<i64, Vec<SeriesStats>> = BTreeMap::new();
-    let mut add = |series: &Exported, minute: &Aggregate| -> Result<(), StoreError> {
-        by_minute
-            .entry(minute.minute)
-            .or_default()
-            .push(SeriesStats {
-                metric: series.metric,
-                label: series.label.clone(),
-                stats: minute.stats(series.scale)?,
-                p95: None,
-            });
+    let mut merged: BTreeMap<(i64, i64), Aggregate> = BTreeMap::new();
+    let mut fold = |id: i64, minute: Aggregate| -> Result<(), StoreError> {
+        match merged.entry((id, minute.minute)) {
+            Entry::Occupied(mut same) => same.get_mut().merge(&minute)?,
+            Entry::Vacant(slot) => {
+                slot.insert(minute);
+            }
+        }
         Ok(())
     };
 
@@ -137,9 +193,9 @@ fn pending_minutes(
     let mut rows = statement.query([hour])?;
     while let Some(row) = rows.next()? {
         let (id, data): (i64, Vec<u8>) = (row.get(0)?, row.get(1)?);
-        if let Some(series) = exported.get(&id) {
+        if exported.contains_key(&id) {
             for minute in decode_aggregates(hour, &data)? {
-                add(series, &minute)?;
+                fold(id, minute)?;
             }
         }
     }
@@ -157,13 +213,23 @@ fn pending_minutes(
         }
     }
     for (id, points) in points {
-        if let Some(series) = exported.get(&id) {
-            for minute in aggregate(&points)? {
-                add(series, &minute)?;
-            }
+        for minute in aggregate(&points)? {
+            fold(id, minute)?;
         }
     }
 
+    let mut by_minute: BTreeMap<i64, Vec<SeriesStats>> = BTreeMap::new();
+    for ((id, minute), rollup) in merged {
+        let Some(series) = exported.get(&id) else {
+            continue;
+        };
+        by_minute.entry(minute).or_default().push(SeriesStats {
+            metric: series.metric,
+            label: series.label.clone(),
+            stats: rollup.stats(series.scale)?,
+            p95: None,
+        });
+    }
     by_minute
         .into_iter()
         .map(|(minute, mut series)| {
@@ -176,12 +242,15 @@ fn pending_minutes(
         .collect()
 }
 
+/// What an hour holds that is not frozen yet. Entries that hold a name a newer version added are left
+/// out and counted in `skipped`.
 fn hour_document(
     conn: &Connection,
     machine: Uuid,
     hour: i64,
     exported: &HashMap<i64, Exported>,
     options: ExportOptions,
+    skipped: &mut usize,
 ) -> Result<Frozen, StoreError> {
     let end = hour + HOUR_MS;
 
@@ -197,14 +266,13 @@ fn hour_document(
     )?;
     let mut rows = statement.query((hour, end))?;
     while let Some(row) = rows.next()? {
-        let mut record = record_from_row(row)?;
-        if !options.include_projects {
-            record.session.activity.project = None;
-            record.detail.program = without_project(record.detail.program);
-        }
+        let Some(mut record) = record_from_row(row, skipped)? else {
+            *skipped += 1;
+            continue;
+        };
         let series: Option<Vec<u8>> = row.get("series")?;
         record.detail.series = series
-            .map(|data| SessionSeries::decode(&data))
+            .map(|data| SessionSeries::decode(&data, skipped))
             .transpose()?;
         session_details.push(SessionExtras {
             id: record.session.id,
@@ -219,10 +287,13 @@ fn hour_document(
     )?;
     let mut rows = statement.query((hour, end))?;
     while let Some(row) = rows.next()? {
-        events.push(event_from_row(row)?);
+        match event_from_row(row)? {
+            Some(event) => events.push(event),
+            None => *skipped += 1,
+        }
     }
 
-    Ok(Frozen {
+    let mut frozen = Frozen {
         document: HourDocument {
             format: SYNC_FORMAT,
             machine,
@@ -232,7 +303,35 @@ fn hour_document(
             events,
         },
         session_details,
-    })
+    };
+    restrict(&mut frozen, options);
+    Ok(frozen)
+}
+
+/// Takes out of a document what the options do not let leave the machine: the series of other
+/// processes and the name of a project. It is applied to a document when it is frozen and again each
+/// time it is handed out, because a document frozen while an option was on must not leave once the
+/// option is off.
+fn restrict(frozen: &mut Frozen, options: ExportOptions) {
+    if !options.include_processes {
+        for minute in &mut frozen.document.minutes {
+            minute
+                .series
+                .retain(|stats| !is_process_metric(stats.metric.name()));
+        }
+        frozen
+            .document
+            .minutes
+            .retain(|minute| !minute.series.is_empty());
+    }
+    if !options.include_projects {
+        for session in &mut frozen.document.sessions {
+            session.activity.project = None;
+        }
+        for extras in &mut frozen.session_details {
+            extras.detail.program = without_project(std::mem::take(&mut extras.detail.program));
+        }
+    }
 }
 
 /// The identity of a build, `build:<project>:<tool>`, with the project unknown. Any other identity holds
@@ -247,10 +346,19 @@ fn without_project(program: String) -> String {
     }
 }
 
-/// Clears everything of the hour from the pending state, so it is exported exactly once.
+/// Clears everything of the hour that was frozen from the pending state, so it is exported exactly
+/// once. Pending rollups of a metric this build does not know stay: a newer version of hostspire
+/// exports them, and clearing them would lose them.
 fn clear_pending(conn: &Connection, hour: i64) -> Result<(), StoreError> {
     let end = hour + HOUR_MS;
-    conn.execute("DELETE FROM rollup_pending WHERE hour = ?1", [hour])?;
+    conn.execute(
+        &format!(
+            "DELETE FROM rollup_pending WHERE hour = ?1
+               AND series IN (SELECT id FROM series WHERE metric IN ({}))",
+            known_metrics_sql()
+        ),
+        [hour],
+    )?;
     conn.execute(
         "UPDATE session SET exported = 1 WHERE exported = 0 AND ended_at >= ?1 AND ended_at < ?2",
         (hour, end),
@@ -262,61 +370,41 @@ fn clear_pending(conn: &Connection, hour: i64) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// The document an hour would freeze now, with the revision it would get.
-struct Candidate {
-    hour: i64,
-    revision: i64,
-    frozen: Frozen,
+/// The hours that hold something to freeze, oldest first. Pending rollups of a metric this build does
+/// not know do not count, because they are not frozen.
+fn candidate_hours(conn: &Connection, closed_before: i64) -> Result<Vec<i64>, StoreError> {
+    let mut statement = conn.prepare(&format!(
+        "SELECT h FROM (
+             SELECT hour AS h FROM rollup_pending WHERE hour < ?1
+                 AND series IN (SELECT id FROM series WHERE metric IN ({}))
+             UNION SELECT at / ?2 * ?2 FROM tick WHERE at < ?1
+             UNION SELECT ended_at / ?2 * ?2 FROM session
+                 WHERE exported = 0 AND ended_at IS NOT NULL AND ended_at < ?1
+             UNION SELECT at / ?2 * ?2 FROM event WHERE exported = 0 AND at < ?1
+         ) ORDER BY h",
+        known_metrics_sql()
+    ))?;
+    let rows = statement.query_map((closed_before, HOUR_MS), |row| row.get(0))?;
+    Ok(rows.collect::<Result<_, _>>()?)
 }
 
-impl Candidate {
-    /// Whether there is nothing to publish for the hour, which happens when all that was pending
-    /// is data that does not leave the machine.
-    fn is_empty(&self) -> bool {
-        let document = &self.frozen.document;
-        document.minutes.is_empty() && document.sessions.is_empty() && document.events.is_empty()
-    }
+/// The revision the next document of an hour gets.
+fn next_revision(conn: &Connection, hour: i64) -> Result<i64, StoreError> {
+    let revision: Option<i64> = conn
+        .query_row(
+            "SELECT next_revision FROM export_hour WHERE hour = ?1",
+            [hour],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(revision.unwrap_or(0))
 }
 
-/// What the closed hours would freeze, oldest hour first. Reads only, so the same answer serves
-/// taking the exports and previewing them.
-fn candidates(
-    conn: &Connection,
-    machine: Uuid,
-    closed_before: i64,
-    options: ExportOptions,
-) -> Result<Vec<Candidate>, StoreError> {
-    let hours: Vec<i64> = {
-        let mut statement = conn.prepare(
-            "SELECT h FROM (
-                 SELECT hour AS h FROM rollup_pending WHERE hour < ?1
-                 UNION SELECT at / ?2 * ?2 FROM tick WHERE at < ?1
-                 UNION SELECT ended_at / ?2 * ?2 FROM session
-                     WHERE exported = 0 AND ended_at IS NOT NULL AND ended_at < ?1
-                 UNION SELECT at / ?2 * ?2 FROM event WHERE exported = 0 AND at < ?1
-             ) ORDER BY h",
-        )?;
-        let rows = statement.query_map((closed_before, HOUR_MS), |row| row.get(0))?;
-        rows.collect::<Result<_, _>>()?
-    };
-    let exported = exported_series(conn, options)?;
-    hours
-        .into_iter()
-        .map(|hour| {
-            let revision: Option<i64> = conn
-                .query_row(
-                    "SELECT next_revision FROM export_hour WHERE hour = ?1",
-                    [hour],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            Ok(Candidate {
-                hour,
-                revision: revision.unwrap_or(0),
-                frozen: hour_document(conn, machine, hour, &exported, options)?,
-            })
-        })
-        .collect()
+/// Whether there is nothing to publish in a document, which happens when all that was pending is
+/// data that does not leave the machine.
+fn is_empty(frozen: &Frozen) -> bool {
+    let document = &frozen.document;
+    document.minutes.is_empty() && document.sessions.is_empty() && document.events.is_empty()
 }
 
 fn export_of(
@@ -332,29 +420,113 @@ fn export_of(
     })
 }
 
-/// The documents frozen and not yet confirmed, oldest first, stamped with `machine`.
-fn frozen_documents(conn: &Connection, machine: Uuid) -> Result<Vec<HourExport>, StoreError> {
-    let mut statement =
-        conn.prepare("SELECT revision, document FROM export_batch ORDER BY hour, revision")?;
-    let mut rows = statement.query([])?;
-    let mut hours = Vec::new();
-    while let Some(row) = rows.next()? {
-        let revision: i64 = row.get(0)?;
-        let frozen: String = row.get(1)?;
-        let Frozen {
-            mut document,
-            session_details,
-        } = serde_json::from_str(&frozen)?;
-        document.machine = machine;
-        hours.push(export_of(revision, document, session_details)?);
-    }
-    Ok(hours)
+/// A document waiting to be handed out, with the size it has as stored.
+struct Held {
+    hour: i64,
+    revision: i64,
+    bytes: usize,
+    frozen: Frozen,
 }
 
-/// The inventories that changed and were not confirmed, oldest first.
-fn unpublished_inventories(conn: &Connection) -> Result<Vec<InventoryExport>, StoreError> {
+impl Held {
+    fn into_export(self) -> Result<HourExport, StoreError> {
+        export_of(
+            self.revision,
+            self.frozen.document,
+            self.frozen.session_details,
+        )
+    }
+}
+
+/// How much one call hands out: at most [`MOST_EXPORT_HOURS`] documents of about
+/// [`MOST_EXPORT_BYTES`] altogether, and at least one, however large it is.
+#[derive(Default)]
+struct Cut {
+    count: usize,
+    bytes: usize,
+}
+
+impl Cut {
+    /// Whether a document of `bytes` still fits, which counts it in when it does.
+    fn admits(&mut self, bytes: usize) -> bool {
+        let fits = self.count == 0
+            || (self.count < MOST_EXPORT_HOURS
+                && self.bytes.saturating_add(bytes) <= MOST_EXPORT_BYTES);
+        if fits {
+            self.count += 1;
+            self.bytes = self.bytes.saturating_add(bytes);
+        }
+        fits
+    }
+}
+
+/// Reads a frozen document. One that a newer version wrote may hold names this version does not know;
+/// the entries that hold them are left out and counted in `skipped`, and the rest is read.
+fn read_frozen(text: &str, skipped: &mut usize) -> Result<Frozen, StoreError> {
+    if let Ok(frozen) = serde_json::from_str::<Frozen>(text) {
+        return Ok(frozen);
+    }
+    let mut loose: LooseFrozen = serde_json::from_str(text)?;
+    *skipped += retain_known_minutes(&mut loose.document.minutes);
+    *skipped += retain_known_sessions(&mut loose.document.sessions, &mut loose.session_details);
+    *skipped += retain_known_events(&mut loose.document.events);
+    let document = loose.document;
+    Ok(Frozen {
+        document: HourDocument {
+            format: document.format,
+            machine: document.machine,
+            hour: document.hour,
+            minutes: typed(document.minutes)?,
+            sessions: typed(document.sessions)?,
+            events: typed(document.events)?,
+        },
+        session_details: typed(loose.session_details)?,
+    })
+}
+
+/// How many documents are frozen and not confirmed.
+fn frozen_count(conn: &Connection) -> Result<usize, StoreError> {
+    let count: i64 = conn.query_row("SELECT count(*) FROM export_batch", [], |row| row.get(0))?;
+    usize::try_from(count).map_err(|_| StoreError::Corrupt("a negative count".to_owned()))
+}
+
+/// The documents frozen and not yet confirmed, oldest first, as many as one call hands out, stamped
+/// with `machine` and with the options applied. Only what is handed out is read from the database.
+fn frozen_documents(
+    conn: &Connection,
+    machine: Uuid,
+    options: ExportOptions,
+    skipped: &mut usize,
+) -> Result<Vec<Held>, StoreError> {
     let mut statement =
-        conn.prepare("SELECT at, document FROM inventory WHERE exported = 0 ORDER BY at, id")?;
+        conn.prepare("SELECT hour, revision, document FROM export_batch ORDER BY hour, revision")?;
+    let mut rows = statement.query([])?;
+    let mut cut = Cut::default();
+    let mut held = Vec::new();
+    while let Some(row) = rows.next()? {
+        let text: String = row.get(2)?;
+        if !cut.admits(text.len()) {
+            break;
+        }
+        let mut frozen = read_frozen(&text, skipped)?;
+        frozen.document.machine = machine;
+        restrict(&mut frozen, options);
+        held.push(Held {
+            hour: row.get(0)?,
+            revision: row.get(1)?,
+            bytes: text.len(),
+            frozen,
+        });
+    }
+    Ok(held)
+}
+
+/// The inventories that changed and were not confirmed, oldest first, as many as one call hands out,
+/// and how many more wait.
+fn unpublished_inventories(conn: &Connection) -> Result<(Vec<InventoryExport>, usize), StoreError> {
+    let mut statement = conn.prepare(&format!(
+        "SELECT at, document FROM inventory WHERE exported = 0 ORDER BY id LIMIT {MOST_EXPORT_INVENTORIES}"
+    ))?;
     let mut rows = statement.query([])?;
     let mut inventories = Vec::new();
     while let Some(row) = rows.next()? {
@@ -365,24 +537,44 @@ fn unpublished_inventories(conn: &Connection) -> Result<Vec<InventoryExport>, St
             inventory: serde_json::from_str(&document)?,
         });
     }
-    Ok(inventories)
+    let waiting: i64 = conn.query_row(
+        "SELECT count(*) FROM inventory WHERE exported = 0",
+        [],
+        |row| row.get(0),
+    )?;
+    let waiting =
+        usize::try_from(waiting).map_err(|_| StoreError::Corrupt("a negative count".to_owned()))?;
+    let remaining = waiting.saturating_sub(inventories.len());
+    Ok((inventories, remaining))
 }
 
 impl Store {
-    /// Freezes what is new in the closed hours into documents and returns every document that is
-    /// still waiting to be published, with the inventories that changed.
+    /// Freezes what is new in the closed hours into documents, a bounded number of hours at a time, and
+    /// returns the oldest documents that are still waiting to be published, with the inventories that
+    /// changed.
     ///
     /// An hour is closed once `now` has reached its end. Data that arrives for an hour that was already
     /// exported, such as an event read late from a log, becomes the next revision of that hour. A session
     /// is exported when it has ended, in the hour it ended. Nothing is marked as published until
     /// [`Store::acknowledge`], so a crash in between returns the same documents again.
     ///
+    /// One call hands out at most [`MOST_EXPORT_HOURS`] documents, about [`MOST_EXPORT_BYTES`] and
+    /// [`MOST_EXPORT_INVENTORIES`] inventories, and freezes each hour in a transaction of its own, so a
+    /// backlog of months never sits in memory or holds the database for long. [`Exports::remaining`] says
+    /// how much waits; take again after acknowledging.
+    ///
     /// `machine` is stamped on every document, including those frozen earlier, so a machine that was
-    /// issued a new id publishes under the new one.
+    /// issued a new id publishes under the new one. The options are applied to every document each time
+    /// it is handed out, so a document that was frozen while an option was on does not leave after the
+    /// option is turned off.
+    ///
+    /// Entries that hold a name a newer version of hostspire added, such as a metric, are left out and
+    /// counted in [`Exports::skipped`]. Pending rollups of such a metric are kept for that version.
     ///
     /// # Errors
     ///
-    /// Fails when a time is out of range, SQLite fails, or a stored document cannot be read; nothing is frozen then.
+    /// Fails when a time is out of range, SQLite fails, or a stored document cannot be read; nothing more
+    /// is frozen then, and what was frozen before stays frozen and is handed out by the next call.
     pub fn take_exports(
         &mut self,
         machine: Uuid,
@@ -393,35 +585,63 @@ impl Store {
         let closed_before = floor(to_ms(now)?, HOUR_MS);
         // What is still in recent ticks has to be rollups before it can be exported.
         self.pack(now)?;
+        let hours = candidate_hours(&self.conn, closed_before)?;
+        let room = MOST_EXPORT_HOURS.saturating_sub(frozen_count(&self.conn)?);
+        let processed = hours.len().min(room);
+        let mut skipped = 0;
+        if processed > 0 {
+            let exported = exported_series(&self.conn, options)?;
+            for hour in &hours[..processed] {
+                self.freeze_hour(machine, *hour, &exported, options, &mut skipped)?;
+            }
+        }
+
+        // One snapshot, so what is counted is what is handed out.
+        let tx = self.conn.unchecked_transaction()?;
+        let held = frozen_documents(&tx, machine, options, &mut skipped)?;
+        let (inventories, inventories_remaining) = unpublished_inventories(&tx)?;
+        let waiting = frozen_count(&tx)?;
+        let remaining =
+            waiting.saturating_sub(held.len()) + (hours.len() - processed) + inventories_remaining;
+        Ok(Exports {
+            hours: held
+                .into_iter()
+                .map(Held::into_export)
+                .collect::<Result<_, _>>()?,
+            inventories,
+            remaining,
+            skipped,
+        })
+    }
+
+    /// Freezes one closed hour in a transaction of its own.
+    fn freeze_hour(
+        &mut self,
+        machine: Uuid,
+        hour: i64,
+        exported: &HashMap<i64, Exported>,
+        options: ExportOptions,
+        skipped: &mut usize,
+    ) -> Result<(), StoreError> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-
-        for candidate in candidates(&tx, machine, closed_before, options)? {
-            if !candidate.is_empty() {
-                tx.execute(
-                    "INSERT INTO export_hour (hour, next_revision) VALUES (?1, ?2)
-                     ON CONFLICT (hour) DO UPDATE SET next_revision = excluded.next_revision",
-                    (candidate.hour, candidate.revision + 1),
-                )?;
-                tx.execute(
-                    "INSERT INTO export_batch (hour, revision, document) VALUES (?1, ?2, ?3)",
-                    (
-                        candidate.hour,
-                        candidate.revision,
-                        serde_json::to_string(&candidate.frozen)?,
-                    ),
-                )?;
-            }
-            clear_pending(&tx, candidate.hour)?;
+        let revision = next_revision(&tx, hour)?;
+        let frozen = hour_document(&tx, machine, hour, exported, options, skipped)?;
+        if !is_empty(&frozen) {
+            tx.execute(
+                "INSERT INTO export_hour (hour, next_revision) VALUES (?1, ?2)
+                 ON CONFLICT (hour) DO UPDATE SET next_revision = excluded.next_revision",
+                (hour, revision + 1),
+            )?;
+            tx.execute(
+                "INSERT INTO export_batch (hour, revision, document) VALUES (?1, ?2, ?3)",
+                (hour, revision, serde_json::to_string(&frozen)?),
+            )?;
         }
-
-        let exports = Exports {
-            hours: frozen_documents(&tx, machine)?,
-            inventories: unpublished_inventories(&tx)?,
-        };
+        clear_pending(&tx, hour)?;
         tx.commit()?;
-        Ok(exports)
+        Ok(())
     }
 
     /// What [`Store::take_exports`] would hand out at `now`, without freezing, packing or confirming
@@ -442,20 +662,48 @@ impl Store {
         let closed_before = floor(to_ms(now)?, HOUR_MS);
         // One snapshot, so the frozen documents and the data still pending agree.
         let tx = self.conn.unchecked_transaction()?;
-        let mut hours = frozen_documents(&tx, machine)?;
-        for candidate in candidates(&tx, machine, closed_before, options)? {
-            if !candidate.is_empty() {
-                let Frozen {
-                    document,
-                    session_details,
-                } = candidate.frozen;
-                hours.push(export_of(candidate.revision, document, session_details)?);
+        let hours = candidate_hours(&tx, closed_before)?;
+        let waiting = frozen_count(&tx)?;
+        let room = MOST_EXPORT_HOURS.saturating_sub(waiting);
+        let processed = hours.len().min(room);
+        let mut skipped = 0;
+        let mut held = frozen_documents(&tx, machine, options, &mut skipped)?;
+        let mut fresh = 0;
+        if processed > 0 {
+            let exported = exported_series(&tx, options)?;
+            for hour in &hours[..processed] {
+                let revision = next_revision(&tx, *hour)?;
+                let frozen = hour_document(&tx, machine, *hour, &exported, options, &mut skipped)?;
+                if !is_empty(&frozen) {
+                    fresh += 1;
+                    held.push(Held {
+                        hour: *hour,
+                        revision,
+                        bytes: serde_json::to_string(&frozen)?.len(),
+                        frozen,
+                    });
+                }
             }
         }
-        hours.sort_by_key(|export| (export.document.hour, export.revision));
+        held.sort_by_key(|document| (document.hour, document.revision));
+        let mut cut = Cut::default();
+        let handed = held
+            .iter()
+            .take_while(|document| cut.admits(document.bytes))
+            .count();
+        held.truncate(handed);
+        let (inventories, inventories_remaining) = unpublished_inventories(&tx)?;
+        let remaining = (waiting + fresh).saturating_sub(handed)
+            + (hours.len() - processed)
+            + inventories_remaining;
         Ok(Exports {
-            hours,
-            inventories: unpublished_inventories(&tx)?,
+            hours: held
+                .into_iter()
+                .map(Held::into_export)
+                .collect::<Result<_, _>>()?,
+            inventories,
+            remaining,
+            skipped,
         })
     }
 
@@ -525,5 +773,24 @@ impl Store {
             gpus: inventory.gpus.into_iter().map(|gpu| gpu.name).collect(),
             hostspire_version: hostspire_version.to_owned(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Catches an hour larger than the limit never being handed out, because an hour cannot be split,
+    /// or a step that has no limit in bytes.
+    #[test]
+    fn a_step_admits_one_document_however_large_and_then_only_what_fits() {
+        let mut alone = Cut::default();
+        assert!(alone.admits(MOST_EXPORT_BYTES + 1));
+        assert!(!alone.admits(1));
+
+        let mut filled = Cut::default();
+        assert!(filled.admits(MOST_EXPORT_BYTES - 10));
+        assert!(filled.admits(10));
+        assert!(!filled.admits(1));
     }
 }

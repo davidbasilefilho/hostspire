@@ -14,7 +14,6 @@ use crate::cli::args::{PreviewArgs, PullArgs, SetupArgs, SyncArgs, SyncCommand};
 use crate::cli::context::Context;
 use crate::cli::error::CliError;
 use crate::cli::history::NOTHING_RECORDED;
-use crate::cli::machine;
 use crate::cli::output::format;
 use crate::cli::output::{self, Cell, Column, Output, Table, Tone};
 use crate::config::Config;
@@ -24,12 +23,9 @@ use crate::paths::Paths;
 use crate::store::ExportOptions;
 use crate::sync::preview as preview_files;
 use crate::sync::{
-    Cancel, Config as SyncConfig, Identity, Outcome, Selection, Setup, SyncError, Synchroniser,
-    create_private_repository,
+    self, Cancel, Config as SyncConfig, Identity, Outcome, Selection, Setup, SyncError,
+    Synchroniser, create_private_repository,
 };
-
-/// The name the service gives the job that synchronises, as the database stores it.
-const JOB: &str = "sync";
 
 /// The most publications in one run, as in the service: each publishes a limited amount, so this
 /// bounds a catch-up after a long time offline, and running the command again goes on.
@@ -154,7 +150,7 @@ fn run_setup(ctx: &Context, args: &SetupArgs, out: &mut Output) -> Result<(), Cl
 
 fn run_preview(ctx: &Context, args: &PreviewArgs, out: &mut Output) -> Result<(), CliError> {
     let config = ctx.config()?;
-    let known = machine::peek(&ctx.paths);
+    let known = Identity::peek(ctx.paths.data_dir());
     let id = known.unwrap_or_else(Uuid::nil);
     let mut notes = Vec::new();
     if known.is_none() {
@@ -169,7 +165,7 @@ fn run_preview(ctx: &Context, args: &PreviewArgs, out: &mut Output) -> Result<()
     // Opened for reading, so that the service can go on writing and nothing here changes.
     let files = match ctx.read_store()? {
         Some(store) => {
-            let name = machine::display_name(&config.sync, id);
+            let name = sync::display_name(&config.sync.machine_name, id);
             let mut source = StoreSource::new(store, name, options(&config));
             preview_files(&mut source, id, ctx.now)?
         }
@@ -236,8 +232,8 @@ fn run_now(ctx: &Context, out: &mut Output) -> Result<(), CliError> {
             "start the service with `hostspire service start`, or record in this terminal with `hostspire run`, and try again",
         ));
     };
-    let identity = Identity::resolve(ctx.paths.data_dir(), &machine::fingerprint(&inventory))?;
-    let name = machine::display_name(&config.sync, identity.machine);
+    let identity = Identity::resolve(ctx.paths.data_dir(), &sync::fingerprint(&inventory))?;
+    let name = sync::display_name(&config.sync.machine_name, identity.machine);
     let mut source = StoreSource::new(ctx.write_store()?, name, options(&config));
 
     let (mut files, mut remaining) = (0, 0);
@@ -288,12 +284,12 @@ fn run_status(ctx: &Context, out: &mut Output) -> Result<(), CliError> {
     let clock = out.clock();
     let config = ctx.config()?;
     let configured = !config.sync.remote.is_empty();
-    let id = machine::peek(&ctx.paths);
+    let id = Identity::peek(ctx.paths.data_dir());
     let job = match ctx.read_store()? {
-        Some(store) => store.jobs()?.into_iter().find(|job| job.name == JOB),
+        Some(store) => store.jobs()?.into_iter().find(|job| job.name == sync::JOB),
         None => None,
     };
-    let name = id.map(|id| machine::display_name(&config.sync, id));
+    let name = id.map(|id| sync::display_name(&config.sync.machine_name, id));
 
     let mut page = out.page();
     page.fields(&[
@@ -359,7 +355,7 @@ fn run_status(ctx: &Context, out: &mut Output) -> Result<(), CliError> {
 fn run_machines(ctx: &Context, out: &mut Output) -> Result<(), CliError> {
     let config = ctx.config()?;
     let machines = synchroniser(&ctx.paths, &config)?.machines()?;
-    let own = machine::peek(&ctx.paths);
+    let own = Identity::peek(ctx.paths.data_dir());
     let mut page = out.page();
     if machines.is_empty() {
         page.text("The repository has no machine yet.");
@@ -408,7 +404,9 @@ fn run_pull(ctx: &Context, args: &PullArgs, out: &mut Output) -> Result<(), CliE
     let config = ctx.config()?;
     let synchroniser = synchroniser(&ctx.paths, &config)?;
     let selection = match (&args.machine, args.all) {
-        (_, true) => Selection::AllBut(machine::peek(&ctx.paths).unwrap_or_else(Uuid::nil)),
+        (_, true) => {
+            Selection::AllBut(Identity::peek(ctx.paths.data_dir()).unwrap_or_else(Uuid::nil))
+        }
         (Some(wanted), false) => {
             let id = match Uuid::parse_str(wanted.trim()) {
                 Ok(id) => id,

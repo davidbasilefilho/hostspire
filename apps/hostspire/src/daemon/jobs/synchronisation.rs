@@ -12,7 +12,7 @@ use std::time::Duration;
 use tokio::sync::watch;
 use tokio::time::Instant;
 
-use super::{SYNCHRONISATION, minutes};
+use super::minutes;
 use crate::config::{Config, SyncSettings};
 use crate::daemon::blocking::offload;
 use crate::daemon::job::{BoxFuture, Context, Job, JobError, JobSpec};
@@ -20,7 +20,7 @@ use crate::daemon::source::StoreSource;
 use crate::model::{Inventory, OffsetDateTime, Uuid};
 use crate::paths::Paths;
 use crate::store::{ExportOptions, Store, StoreError};
-use crate::sync::{Cancel, Config as SyncConfig, Identity, Outcome, SyncError, Synchroniser};
+use crate::sync::{self, Cancel, Config as SyncConfig, Identity, Outcome, SyncError, Synchroniser};
 
 /// The longest a step may take: a first publication of a long history is large.
 const LIMIT: Duration = Duration::from_secs(600);
@@ -63,7 +63,7 @@ impl Synchronisation {
     ) -> Synchronisation {
         Synchronisation {
             spec: JobSpec {
-                name: SYNCHRONISATION,
+                name: sync::JOB,
                 interval: minutes(config.sync.interval_minutes),
                 limit: LIMIT,
                 essential: false,
@@ -86,7 +86,7 @@ impl Synchronisation {
                 .wait_for(Option::is_some)
                 .await
                 .map_err(|_| JobError::failed("synchronisation", "the inventory job stopped"))?;
-            seen.as_deref().map(fingerprint_of).unwrap_or_default()
+            seen.as_deref().map(sync::fingerprint).unwrap_or_default()
         };
         let folder = self.identity_folder.clone();
         let identity = offload(move || Identity::resolve(&folder, &fingerprint))
@@ -117,16 +117,6 @@ impl Synchronisation {
             }
         }
     }
-}
-
-/// What tells this machine from another, without naming a person: the board and the processor.
-fn fingerprint_of(inventory: &Inventory) -> String {
-    format!(
-        "{}|{}|{}",
-        inventory.board.vendor.as_deref().unwrap_or_default(),
-        inventory.board.model.as_deref().unwrap_or_default(),
-        inventory.cpu.model,
-    )
 }
 
 /// Publishes until nothing waits, or until the step has done its share.
@@ -182,12 +172,7 @@ impl Job for Synchronisation {
             let _cancel = CancelOnDrop(synchroniser.cancel_token());
             let cancel = synchroniser.cancel_token();
             let database = self.database.clone();
-            let name = if self.settings.machine_name.trim().is_empty() {
-                let short: String = machine.simple().to_string().chars().take(8).collect();
-                format!("machine-{short}")
-            } else {
-                self.settings.machine_name.trim().to_owned()
-            };
+            let name = sync::display_name(&self.settings.machine_name, machine);
             let options = ExportOptions {
                 include_processes: self.settings.include_processes,
                 include_projects: self.settings.include_projects,

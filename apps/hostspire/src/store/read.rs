@@ -124,6 +124,8 @@ struct Walk<'a, F> {
     lo: i64,
     hi: i64,
     visit: F,
+    /// How many things were left out because they hold names that a newer version added.
+    skipped: usize,
 }
 
 impl<F: FnMut(Stored) -> ControlFlow<()>> Walk<'_, F> {
@@ -285,9 +287,14 @@ impl<F: FnMut(Stored) -> ControlFlow<()>> Walk<'_, F> {
         )?;
         let mut rows = statement.query((self.filter.program.as_deref(), self.start, self.end))?;
         while let Some(row) = rows.next()? {
-            let mut record = record_from_row(row)?;
+            let Some(mut record) = record_from_row(row, &mut self.skipped)? else {
+                self.skipped += 1;
+                continue;
+            };
             let data: Option<Vec<u8>> = row.get("series")?;
-            record.detail.series = data.map(|data| SessionSeries::decode(&data)).transpose()?;
+            record.detail.series = data
+                .map(|data| SessionSeries::decode(&data, &mut self.skipped))
+                .transpose()?;
             if let Some(wanted) = self.filter.metric {
                 record.session.stats.retain(|stats| stats.metric == wanted);
                 if let Some(series) = &mut record.detail.series {
@@ -312,10 +319,11 @@ impl<F: FnMut(Stored) -> ControlFlow<()>> Walk<'_, F> {
         )?;
         let mut rows = statement.query((self.start, self.end, self.filter.program.as_deref()))?;
         while let Some(row) = rows.next()? {
-            if self
-                .emit(Stored::Event(Box::new(event_from_row(row)?)))
-                .is_break()
-            {
+            let Some(event) = event_from_row(row)? else {
+                self.skipped += 1;
+                continue;
+            };
+            if self.emit(Stored::Event(Box::new(event))).is_break() {
                 return Ok(ControlFlow::Break(()));
             }
         }
@@ -359,6 +367,10 @@ impl Store {
     /// Raw readings exist only for the raw retention, and minute rollups belong to the period when the
     /// minute starts inside it, as in [`Store::summary`]. The `filter` narrows the walk.
     ///
+    /// Returns how many things were left out because they hold a name that a newer version added to
+    /// the database, such as a kind of event or a metric of a session. They are skipped one by one, so
+    /// the rest is handed out all the same.
+    ///
     /// # Errors
     ///
     /// Fails when the period is invalid, SQLite fails, or a stored value cannot be read. What was
@@ -368,11 +380,11 @@ impl Store {
         period: Period,
         filter: &ReadFilter,
         visit: impl FnMut(Stored) -> ControlFlow<()>,
-    ) -> Result<(), StoreError> {
+    ) -> Result<usize, StoreError> {
         let (start, end) = period.bounds()?;
         let (lo, hi) = period.minute_bounds()?;
         let tx = self.conn.unchecked_transaction()?;
-        Walk {
+        let mut walk = Walk {
             conn: &tx,
             filter,
             start,
@@ -380,7 +392,9 @@ impl Store {
             lo,
             hi,
             visit,
-        }
-        .run()
+            skipped: 0,
+        };
+        walk.run()?;
+        Ok(walk.skipped)
     }
 }

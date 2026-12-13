@@ -11,11 +11,12 @@ use std::sync::{Arc, Mutex};
 use time::{Duration, macros::datetime};
 
 use super::model::{
-    HourDocument, MachineDocument, Metric, MinuteRollup, OffsetDateTime, SYNC_FORMAT, SeriesStats,
-    Stats, Uuid,
+    HourDocument, Inventory, MachineDocument, Metric, MinuteRollup, OffsetDateTime, SYNC_FORMAT,
+    SeriesStats, Stats, Uuid,
 };
 use super::sync::{
-    Config, HourFile, Outcome, Pending, Published, Setup, Source, SyncError, Synchroniser,
+    Config, HourFile, InventoryFile, Outcome, Pending, Published, Setup, Source, SyncError,
+    Synchroniser,
 };
 
 /// The moment every step runs at.
@@ -310,11 +311,14 @@ pub fn summary(machine: Uuid) -> MachineDocument {
 #[derive(Default)]
 pub struct Fake {
     pub hours: Vec<HourFile>,
+    pub inventories: Vec<InventoryFile>,
     pub acknowledged: Vec<Published>,
     /// How many times the documents were taken for a publication.
     pub pending_calls: usize,
     /// Fail the next confirmation, as a store that is busy would.
     pub fail_next_confirmation: bool,
+    /// What the store says it still holds back after handing the documents out.
+    pub remaining: usize,
 }
 
 impl Fake {
@@ -322,9 +326,16 @@ impl Fake {
         Pending {
             machine: summary(machine),
             hours: self.hours.clone(),
-            inventories: Vec::new(),
+            inventories: self.inventories.clone(),
         }
     }
+}
+
+/// An inventory that tells itself apart by the processor it names.
+pub fn inventory_file(at: OffsetDateTime, cpu: &str) -> InventoryFile {
+    let mut inventory = Inventory::default();
+    inventory.cpu.model = cpu.to_owned();
+    InventoryFile { at, inventory }
 }
 
 impl Source for Fake {
@@ -333,6 +344,10 @@ impl Source for Fake {
     fn pending(&mut self, machine: Uuid, _now: OffsetDateTime) -> Result<Pending, Self::Error> {
         self.pending_calls += 1;
         Ok(self.documents(machine))
+    }
+
+    fn remaining(&self) -> usize {
+        self.remaining
     }
 
     fn preview(&mut self, machine: Uuid, _now: OffsetDateTime) -> Result<Pending, Self::Error> {
@@ -349,6 +364,8 @@ impl Source for Fake {
                 .hours
                 .contains(&(file.document.hour, file.revision))
         });
+        self.inventories
+            .retain(|file| !published.inventories.contains(&file.at));
         self.acknowledged.push(published.clone());
         Ok(())
     }

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 
 use super::instant::{MINUTE_MS, floor, to_ms};
-use super::records::{event_from_row, from_text};
+use super::records::{event_from_row, known_text, warn_skipped};
 use super::{
     ActivityKind, Event, EventKind, Metric, OffsetDateTime, SeriesStats, Severity, Stats, Store,
     StoreError,
@@ -191,22 +191,39 @@ impl Store {
         })
     }
 
-    /// The events that happened in the period, oldest first.
+    /// The events that happened in the period, oldest first. An event of a kind or severity that a
+    /// newer version added is left out; [`Store::events_with_skipped`] says how many.
     ///
     /// # Errors
     ///
     /// Fails when the period is invalid, or SQLite fails, or a stored value cannot be read.
     pub fn events(&self, period: Period) -> Result<Vec<Event>, StoreError> {
+        let (events, skipped) = self.events_with_skipped(period)?;
+        warn_skipped(skipped);
+        Ok(events)
+    }
+
+    /// The events that happened in the period, oldest first, and how many were left out because their
+    /// kind or severity is a name that a newer version added.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the period is invalid, or SQLite fails, or a stored value cannot be read.
+    pub fn events_with_skipped(&self, period: Period) -> Result<(Vec<Event>, usize), StoreError> {
         let (start, end) = period.bounds()?;
         let mut statement = self
             .conn
             .prepare("SELECT * FROM event WHERE at >= ?1 AND at < ?2 ORDER BY at, key")?;
         let mut rows = statement.query((start, end))?;
         let mut events = Vec::new();
+        let mut skipped = 0;
         while let Some(row) = rows.next()? {
-            events.push(event_from_row(row)?);
+            match event_from_row(row)? {
+                Some(event) => events.push(event),
+                None => skipped += 1,
+            }
         }
-        Ok(events)
+        Ok((events, skipped))
     }
 
     fn session_totals(&self, start: i64, end: i64) -> Result<Vec<SessionTotals>, StoreError> {
@@ -218,17 +235,24 @@ impl Store {
         )?;
         let mut rows = statement.query((start, end))?;
         let mut totals = Vec::new();
+        let mut skipped = 0;
         while let Some(row) = rows.next()? {
             let kind: String = row.get(0)?;
+            // A kind that a newer version added is a group this version cannot name.
+            let Some(kind) = known_text::<ActivityKind>(&kind) else {
+                skipped += 1;
+                continue;
+            };
             let milliseconds: i64 = row.get(2)?;
             totals.push(SessionTotals {
-                kind: from_text(&kind)?,
+                kind,
                 sessions: unsigned(row.get(1)?)?,
                 seconds: milliseconds as f64 / 1000.0,
                 crashed: unsigned(row.get(3)?)?,
                 interrupted: unsigned(row.get(4)?)?,
             });
         }
+        warn_skipped(skipped);
         Ok(totals)
     }
 
@@ -238,11 +262,18 @@ impl Store {
         )?;
         let mut rows = statement.query((start, end))?;
         let mut by_kind: BTreeMap<String, EventTotals> = BTreeMap::new();
+        let mut skipped = 0;
         while let Some(row) = rows.next()? {
             let kind: String = row.get(0)?;
             let severity: String = row.get(1)?;
-            let (kind_value, severity): (EventKind, Severity) =
-                (from_text(&kind)?, from_text(&severity)?);
+            // A kind or severity that a newer version added is a group this version cannot name.
+            let (Some(kind_value), Some(severity)) = (
+                known_text::<EventKind>(&kind),
+                known_text::<Severity>(&severity),
+            ) else {
+                skipped += 1;
+                continue;
+            };
             let count = unsigned(row.get(2)?)?;
             let entry = by_kind.entry(kind).or_insert(EventTotals {
                 kind: kind_value,
@@ -252,6 +283,7 @@ impl Store {
             entry.count += count;
             entry.worst = entry.worst.max(severity);
         }
+        warn_skipped(skipped);
         Ok(by_kind.into_values().collect())
     }
 }

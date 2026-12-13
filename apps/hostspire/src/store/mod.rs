@@ -27,10 +27,16 @@
 //!
 //! # Handing data out and reading it all back
 //!
-//! [`Store::take_exports`] and [`Store::acknowledge`] hand closed hours to synchronisation exactly once;
+//! [`Store::take_exports`] and [`Store::acknowledge`] hand closed hours to synchronisation exactly once,
+//! a bounded amount at a time ([`MOST_EXPORT_HOURS`], [`MOST_EXPORT_BYTES`]), saying how much waits.
 //! [`Store::preview_exports`] shows what the next hand-over holds and changes nothing, so it works on a
 //! store opened for reading. [`Store::read`] walks everything stored over a period, one item at a time
 //! and in bounded memory, for export and inspection.
+//!
+//! A database that a newer version also wrote may hold a metric, an event kind, a severity, an activity
+//! kind or a session outcome that this version does not know. Such an entry is left out of what is read
+//! or handed out, and counted where the call returns a count ([`Store::read`], [`Store::events_with_skipped`],
+//! [`Exports::skipped`]) or logged where it does not; the rest of the read goes on.
 //!
 //! # Passive
 //!
@@ -67,7 +73,10 @@ use crate::model::{
 use rusqlite::{Connection, OpenFlags};
 
 pub use error::StoreError;
-pub use export::{ExportOptions, Exports, HourExport, InventoryExport};
+pub use export::{
+    ExportOptions, Exports, HourExport, InventoryExport, MOST_EXPORT_BYTES, MOST_EXPORT_HOURS,
+    MOST_EXPORT_INVENTORIES,
+};
 pub use history::{Bucket, SamplePoint};
 pub use lifecycle::{JobStatus, Lifecycle};
 pub use precision::resolution;

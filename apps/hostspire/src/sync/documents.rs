@@ -9,12 +9,25 @@
 //! inventory/YYYYMMDDTHHMMSSZ.json     one file per change
 //! hours/YYYY/MM/DD/HH.json            one closed UTC hour; late data in HH.<n>.json
 //! ```
+//!
+//! Every file says which machine it is about, and a file that names another machine is refused. A
+//! path that is already on the branch is never overwritten: content that differs from what is
+//! there is published at the next free revision (the next free second, for an inventory), and the
+//! store keeps its own identity for the document.
+//!
+//! A reader skips, and counts, the entries of a file that hold a name it does not know: a metric,
+//! an event kind or severity, an activity kind or a session outcome that a newer version added. See
+//! [`SYNC_FORMAT`] for the changes that must raise the format instead.
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use time::{Date, Month, PrimitiveDateTime, Time, UtcOffset};
+
+use crate::model::lenient::{
+    retain_known_events, retain_known_metrics, retain_known_sessions, typed,
+};
 
 use super::{
     Event, HourDocument, Inventory, MachineDocument, Metric, MinuteRollup, OffsetDateTime,
@@ -41,6 +54,9 @@ pub(super) const README_TEXT: &str = "# hostspire data\n\nThis repository holds 
 pub(super) fn branch_name(machine: Uuid) -> String {
     format!("machines/{machine}")
 }
+
+/// The highest revision of an hour that a path can name: [`classify`] reads at most six digits.
+pub(super) const MOST_REVISION: u32 = 999_999;
 
 /// `hours/YYYY/MM/DD/HH.json`, or `HH.<n>.json` for the late data of revision `n`.
 pub(super) fn hour_path(hour: OffsetDateTime, revision: u32) -> String {
@@ -208,9 +224,55 @@ pub(super) fn machine_bytes(machine: &MachineDocument) -> Result<Vec<u8>, SyncEr
     serde_json::to_vec_pretty(machine).map_err(invalid)
 }
 
-/// The text of an inventory file.
-pub(super) fn inventory_bytes(file: &InventoryFile) -> Result<Vec<u8>, SyncError> {
-    serde_json::to_vec_pretty(&file.inventory).map_err(invalid)
+/// An inventory file as it is written: the machine it is about, and the inventory.
+#[derive(Serialize)]
+struct InventoryOut<'a> {
+    format: u32,
+    machine: Uuid,
+    inventory: &'a Inventory,
+}
+
+/// An inventory file as it is read. The inventory is checked before it is typed, because every
+/// field of an inventory has a default and so any object would read as one.
+#[derive(Deserialize)]
+struct InventoryIn {
+    format: u32,
+    machine: Uuid,
+    inventory: Value,
+}
+
+/// The text of an inventory file of `machine`.
+pub(super) fn inventory_bytes(machine: Uuid, file: &InventoryFile) -> Result<Vec<u8>, SyncError> {
+    serde_json::to_vec_pretty(&InventoryOut {
+        format: SYNC_FORMAT,
+        machine,
+        inventory: &file.inventory,
+    })
+    .map_err(invalid)
+}
+
+/// Reads the text of an inventory file: the machine it names and the inventory.
+///
+/// # Errors
+///
+/// [`SyncError::NewerFormat`] when it names a newer format and [`SyncError::Document`] when it is not
+/// an inventory file, or its inventory is not an object with at least one field of an inventory.
+fn decode_inventory(bytes: &[u8]) -> Result<(Uuid, Inventory), SyncError> {
+    let head: Head = serde_json::from_slice(bytes).map_err(invalid)?;
+    check_format(head.format)?;
+    let file: InventoryIn = serde_json::from_slice(bytes).map_err(invalid)?;
+    let Value::Object(fields) = &file.inventory else {
+        return Err(refuse("the inventory is not an object"));
+    };
+    let names = serde_json::to_value(Inventory::default()).map_err(invalid)?;
+    let expected = names
+        .as_object()
+        .is_some_and(|names| fields.keys().any(|key| names.contains_key(key)));
+    if !expected {
+        return Err(refuse("the inventory has none of the expected fields"));
+    }
+    let inventory = serde_json::from_value(file.inventory).map_err(invalid)?;
+    Ok((file.machine, inventory))
 }
 
 /// Reads the text of `machine.json`.
@@ -266,6 +328,40 @@ struct Body {
     #[serde(default)]
     session_details: Vec<Value>,
     events: Vec<Event>,
+}
+
+/// The body of an hour file before the names in it are checked: its series, sessions and events are
+/// still JSON, so the ones this version cannot name can be left out before they are typed.
+#[derive(Deserialize)]
+struct LooseBody {
+    format: u32,
+    machine: Uuid,
+    #[serde(with = "time::serde::rfc3339")]
+    hour: OffsetDateTime,
+    series: Vec<Value>,
+    sessions: Vec<Value>,
+    #[serde(default)]
+    session_details: Vec<Value>,
+    events: Vec<Value>,
+}
+
+/// Reads a body that holds names this version does not know, leaving out what holds them and
+/// counting it.
+fn known_part(bytes: &[u8]) -> Result<(Body, usize), SyncError> {
+    let mut loose: LooseBody = serde_json::from_slice(bytes).map_err(invalid)?;
+    let mut unknown = retain_known_metrics(&mut loose.series);
+    unknown += retain_known_sessions(&mut loose.sessions, &mut loose.session_details);
+    unknown += retain_known_events(&mut loose.events);
+    let body = Body {
+        format: loose.format,
+        machine: loose.machine,
+        hour: loose.hour,
+        series: typed(loose.series).map_err(invalid)?,
+        sessions: typed(loose.sessions).map_err(invalid)?,
+        session_details: loose.session_details,
+        events: typed(loose.events).map_err(invalid)?,
+    };
+    Ok((body, unknown))
 }
 
 fn finite(value: f64) -> Result<f64, SyncError> {
@@ -450,18 +546,36 @@ impl HourFile {
 
     /// Reads the text of an hour file. `revision` comes from the file name.
     ///
+    /// A series, session or event that holds a name this version does not know (a metric, an event
+    /// kind or severity, an activity kind or a session outcome added by a newer version) is left
+    /// out, and the rest is read.
+    ///
     /// # Errors
     ///
     /// [`SyncError::NewerFormat`] when the file names a newer format than this version reads, and
     /// [`SyncError::Document`] when it is larger than 64 MiB or is not an hour file.
     pub fn decode(revision: u32, bytes: &[u8]) -> Result<HourFile, SyncError> {
+        HourFile::decode_counting(revision, bytes).map(|(file, _)| file)
+    }
+
+    /// Like [`HourFile::decode`], and also says how many entries of the file were left out because
+    /// they hold a name this version does not know.
+    pub(super) fn decode_counting(
+        revision: u32,
+        bytes: &[u8],
+    ) -> Result<(HourFile, usize), SyncError> {
         if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > DEFAULT_MAX_FILE_BYTES {
             return Err(refuse("the file is too large"));
         }
         let head: Head = serde_json::from_slice(bytes).map_err(invalid)?;
         check_format(head.format)?;
-        let body: Body = serde_json::from_slice(bytes).map_err(invalid)?;
-        Ok(HourFile {
+        // Most files are known to this version whole, and are read in one pass. Only a file that
+        // fails is read again as JSON to find out whether it holds a name added by a newer version.
+        let (body, unknown) = match serde_json::from_slice::<Body>(bytes) {
+            Ok(body) => (body, 0),
+            Err(_) => known_part(bytes)?,
+        };
+        let file = HourFile {
             revision,
             document: HourDocument {
                 format: body.format,
@@ -472,14 +586,17 @@ impl HourFile {
                 events: body.events,
             },
             session_details: body.session_details,
-        })
+        };
+        Ok((file, unknown))
     }
 }
 
 /// An inventory that changed, as the file `inventory/<timestamp>.json`.
 ///
-/// The file is the JSON of the [`Inventory`]; the time is in its name, to the second, so two
-/// inventories of one machine are at least a second apart.
+/// The file holds the format, the machine it is about and the JSON of the [`Inventory`], so a file
+/// that was copied to the wrong branch, or is not an inventory at all, is refused when read. The
+/// time is in its name, to the second; when two different inventories of one machine fall in the same
+/// second, the later one is published under the next free second.
 #[derive(Debug, Clone, PartialEq)]
 pub struct InventoryFile {
     /// When the inventory was recorded.
@@ -530,13 +647,20 @@ impl Pending {
             files.push((hour_path(hour.document.hour, hour.revision), hour.encode()?));
         }
         for inventory in &self.inventories {
-            files.push((inventory_path(inventory.at), inventory_bytes(inventory)?));
+            files.push((
+                inventory_path(inventory.at),
+                inventory_bytes(self.machine.machine, inventory)?,
+            ));
         }
         Ok(files)
     }
 }
 
 /// What reached the remote, for the store to mark as synchronised.
+///
+/// Each entry is the identity the store gave the document, not the path it was published at: when
+/// the path of a document was taken by different content, the document went to the next free
+/// revision or second, and is confirmed under its own hour and revision, or its own time.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Published {
     /// The hour and revision of each published hour file.
@@ -557,7 +681,8 @@ pub enum Document {
 }
 
 impl Document {
-    /// Reads one file of the branch of `machine`, which `kind` says what it is.
+    /// Reads one file of the branch of `machine`, which `kind` says what it is, and says how many of
+    /// its entries were left out because they hold a name a newer version added.
     ///
     /// The reason is why the file is left out: not a valid file of its kind, written in a newer
     /// format, or not about this machine and hour.
@@ -565,28 +690,36 @@ impl Document {
         machine: Uuid,
         kind: Kind,
         bytes: &[u8],
-    ) -> Result<Document, &'static str> {
+    ) -> Result<(Document, usize), &'static str> {
         const MALFORMED: &str = "not a valid file of its kind";
         const NEWER: &str = "written in a newer format than this version reads";
         const FOREIGN: &str = "does not belong to this machine or hour";
         match kind {
             Kind::Machine => match decode_machine(bytes) {
-                Ok(document) if document.machine == machine => Ok(Document::Machine(document)),
+                Ok(document) if document.machine == machine => Ok((Document::Machine(document), 0)),
                 Ok(_) => Err(FOREIGN),
                 Err(SyncError::NewerFormat { .. }) => Err(NEWER),
                 Err(_) => Err(MALFORMED),
             },
-            Kind::Hour { hour, revision } => match HourFile::decode(revision, bytes) {
-                Ok(file) if file.document.machine == machine && file.document.hour == hour => {
-                    Ok(Document::Hour(file))
+            Kind::Hour { hour, revision } => match HourFile::decode_counting(revision, bytes) {
+                Ok((file, unknown))
+                    if file.document.machine == machine && file.document.hour == hour =>
+                {
+                    Ok((Document::Hour(file), unknown))
                 }
                 Ok(_) => Err(FOREIGN),
                 Err(SyncError::NewerFormat { .. }) => Err(NEWER),
                 Err(_) => Err(MALFORMED),
             },
-            Kind::Inventory(at) => serde_json::from_slice::<Inventory>(bytes)
-                .map(|inventory| Document::Inventory(Box::new(InventoryFile { at, inventory })))
-                .map_err(|_| MALFORMED),
+            Kind::Inventory(at) => match decode_inventory(bytes) {
+                Ok((owner, inventory)) if owner == machine => Ok((
+                    Document::Inventory(Box::new(InventoryFile { at, inventory })),
+                    0,
+                )),
+                Ok(_) => Err(FOREIGN),
+                Err(SyncError::NewerFormat { .. }) => Err(NEWER),
+                Err(_) => Err(MALFORMED),
+            },
         }
     }
 }
@@ -617,6 +750,14 @@ pub trait Source {
     /// Whatever the store fails with; nothing is handed over then.
     fn pending(&mut self, machine: Uuid, now: OffsetDateTime) -> Result<Pending, Self::Error>;
 
+    /// How many documents the store still holds back after the last call of [`Source::pending`],
+    /// because it hands over a limited amount at a time. [`Synchroniser::publish`](super::Synchroniser::publish)
+    /// adds it to what it reports as remaining, so that the caller publishes again without delay.
+    /// A store that hands over everything at once keeps the default, none.
+    fn remaining(&self) -> usize {
+        0
+    }
+
     /// The documents [`Source::pending`] would hand over now, without freezing, changing or
     /// confirming anything, for a preview.
     ///
@@ -637,6 +778,11 @@ pub trait Source {
 
 /// What the next publication would publish, as the path and the exact text of each file, for
 /// `sync preview`. Nothing is sent, frozen or confirmed.
+///
+/// The files are the documents the store hands over in one step, as they would be written. The
+/// preview does not look at the remote, so it still shows a file the branch already holds, such as an
+/// unchanged `machine.json`, which the publication then leaves alone, and it shows a document at its
+/// own path where the publication would move it to the next free revision.
 ///
 /// # Errors
 ///

@@ -1,6 +1,12 @@
 //! Setup and publication, with real git and local bare repositories as remotes.
 
-use super::common::{Machine, NOW, World, hour_file, hour_files, names};
+use std::sync::Barrier;
+
+use time::Duration;
+
+use super::common::{
+    Machine, NOW, START, World, hour_file, hour_files, inventory_file, names, walk,
+};
 use super::model::Uuid;
 use super::sync::{self, Outcome, Setup, SyncError};
 
@@ -77,9 +83,17 @@ fn two_machines_publishing_at_once_to_one_repository_both_succeed() {
     let mut second = Machine::new(&world, &url, "second", &[(0, 0)]);
     first.setup().unwrap();
 
+    // Both leave together, so the two pushes are in flight at the same time.
+    let barrier = Barrier::new(2);
     let (a, b) = std::thread::scope(|scope| {
-        let a = scope.spawn(|| first.publish());
-        let b = scope.spawn(|| second.publish());
+        let a = scope.spawn(|| {
+            barrier.wait();
+            first.publish()
+        });
+        let b = scope.spawn(|| {
+            barrier.wait();
+            second.publish()
+        });
         (a.join().unwrap(), b.join().unwrap())
     });
     assert_eq!(
@@ -211,29 +225,167 @@ fn a_restored_backup_continues_from_the_remote_tip_and_keeps_its_files() {
 
 #[test]
 #[cfg_attr(miri, ignore)]
-fn a_published_file_that_would_change_stops_the_publication_without_overwriting() {
-    // Catches an immutable hour file being replaced by different content after a restore.
-    let world = World::new("diverged", "");
+fn an_hour_whose_path_holds_other_content_goes_to_the_next_free_revision() {
+    // Catches different content being dropped as already published, or replacing the file that
+    // holds the path, after the store forgot what it had published (a restored database).
+    let world = World::new("moved", "");
     let remote = world.bare_remote("data");
     let (mut first, known) = restored_backup(&world, &remote);
     let branch = format!("refs/heads/{}", first.branch());
+    let original = world.blob(&remote, &known, "hours/2026/03/02/01.json");
 
-    let confirmed = first.source.acknowledged.len();
     let mut changed = hour_file(first.id, 1, 0);
     changed.document.minutes[0].series[0].stats.sum = 1.0;
-    first.source.hours = vec![changed];
+    first.source.hours = vec![changed.clone()];
 
-    match first.publish() {
-        Err(SyncError::Diverged { path }) => assert_eq!(path, "hours/2026/03/02/01.json"),
-        other => panic!("expected the publication to stop, got {other:?}"),
-    }
-    assert_eq!(world.git(&remote, &["rev-parse", branch.as_str()]), known);
-    assert_eq!(first.source.hours.len(), 1, "nothing was confirmed");
     assert_eq!(
-        first.source.acknowledged.len(),
-        confirmed,
-        "nothing more was confirmed"
+        first.publish().unwrap(),
+        Outcome::Synchronised {
+            files: 1,
+            remaining: 0
+        }
     );
+
+    let tip = world.git(&remote, &["rev-parse", branch.as_str()]);
+    assert_eq!(
+        world.blob(&remote, &tip, "hours/2026/03/02/01.json"),
+        original,
+        "the published file is never replaced"
+    );
+    assert_eq!(
+        world.blob(&remote, &tip, "hours/2026/03/02/01.1.json"),
+        changed.encode().unwrap()
+    );
+    assert!(first.source.hours.is_empty(), "confirmed");
+    assert_eq!(
+        first.source.acknowledged.last().unwrap().hours,
+        [(changed.document.hour, 0)],
+        "under the identity the store gave it"
+    );
+}
+
+#[test]
+#[cfg_attr(miri, ignore)]
+fn two_different_inventories_in_one_second_are_both_published() {
+    // Catches the second of two inventories that fall in one second being dropped as published.
+    let world = World::new("inventories", "");
+    let remote = world.bare_remote("data");
+    let mut machine = Machine::new(&world, &world.url(&remote), "inventories", &[]);
+    machine.setup().unwrap();
+    let branch = format!("refs/heads/{}", machine.branch());
+    let first = inventory_file(START + Duration::hours(3), "Example CPU 1");
+    let second = inventory_file(
+        START + Duration::hours(3) + Duration::milliseconds(400),
+        "Example CPU 2",
+    );
+
+    machine.source.inventories = vec![first.clone()];
+    machine.publish().unwrap();
+    machine.source.inventories = vec![second.clone()];
+    machine.publish().unwrap();
+
+    assert_eq!(
+        world.files(&remote, &branch),
+        names(&[
+            "machine.json",
+            "inventory/20260302T030000Z.json",
+            "inventory/20260302T030001Z.json",
+        ])
+    );
+    assert!(machine.source.inventories.is_empty(), "both confirmed");
+    assert_eq!(
+        machine.source.acknowledged.last().unwrap().inventories,
+        [second.at]
+    );
+}
+
+#[test]
+#[cfg_attr(miri, ignore)]
+fn what_the_store_still_holds_back_is_reported_as_remaining() {
+    // Catches a step that reports nothing waiting while the store hands out a backlog in pieces,
+    // which would stop the caller from publishing the rest without delay.
+    let world = World::new("remaining", "");
+    let remote = world.bare_remote("data");
+    let mut machine = Machine::new(&world, &world.url(&remote), "remaining", &[(0, 0)]);
+    machine.setup().unwrap();
+    machine.source.remaining = 5;
+
+    assert_eq!(
+        machine.publish().unwrap(),
+        Outcome::Synchronised {
+            files: 1,
+            remaining: 5
+        }
+    );
+}
+
+#[test]
+#[cfg_attr(miri, ignore)]
+fn a_step_that_was_cancelled_before_it_started_asks_the_store_for_nothing() {
+    // Catches a cancelled step that still freezes documents in the store, which nothing would then
+    // publish.
+    let world = World::new("cancelled", "");
+    let remote = world.bare_remote("data");
+    let mut machine = Machine::new(&world, &world.url(&remote), "cancelled", &[(0, 0)]);
+    machine.setup().unwrap();
+
+    machine.sync.cancel_token().cancel();
+
+    assert!(matches!(machine.publish(), Err(SyncError::Cancelled)));
+    assert_eq!(machine.source.pending_calls, 0);
+    assert_eq!(machine.source.hours.len(), 1);
+}
+
+#[test]
+#[cfg_attr(miri, ignore)]
+fn a_lock_left_by_a_killed_git_command_does_not_stop_the_next_step() {
+    // Catches a stale reference lock, left when a git command is ended by a cancellation, failing
+    // every later step of the folder.
+    let world = World::new("stale-lock", "");
+    let remote = world.bare_remote("data");
+    let mut machine = Machine::new(&world, &world.url(&remote), "stale-lock", &[(0, 0)]);
+    machine.setup().unwrap();
+    machine.publish().unwrap();
+
+    let lock = machine
+        .repo()
+        .join("refs")
+        .join("heads")
+        .join("machines")
+        .join(format!("{}.lock", machine.id));
+    std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
+    std::fs::write(&lock, b"").unwrap();
+    machine.source.hours = hour_files(machine.id, &[(1, 0)]);
+
+    assert_eq!(
+        machine.publish().unwrap(),
+        Outcome::Synchronised {
+            files: 1,
+            remaining: 0
+        }
+    );
+    assert!(!lock.exists());
+}
+
+#[test]
+#[cfg_attr(miri, ignore)]
+fn publishing_leaves_no_plain_copy_of_the_data_in_the_local_repository() {
+    // Catches the stream given to git being left on disk as plain JSON, which would defeat keeping
+    // the data compressed.
+    let world = World::new("no-copy", "");
+    let remote = world.bare_remote("data");
+    let mut machine = Machine::new(&world, &world.url(&remote), "no-copy", &[(0, 0), (1, 0)]);
+    machine.setup().unwrap();
+
+    machine.publish().unwrap();
+
+    for path in walk(&machine.repo()) {
+        if path.starts_with("objects/") {
+            continue;
+        }
+        let text = std::fs::read_to_string(machine.repo().join(&path)).unwrap_or_default();
+        assert!(!text.contains("session_details"), "{path}");
+    }
 }
 
 #[test]

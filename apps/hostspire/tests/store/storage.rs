@@ -9,8 +9,8 @@ use super::model::{
     SessionOutcome, Severity, Stats, Uuid,
 };
 use super::store::{
-    InventoryRecord, JobStatus, Lifecycle, Period, PreviousRun, RetentionPolicy, SCHEMA_VERSION,
-    Store, StoreError,
+    ExportOptions, InventoryRecord, JobStatus, Lifecycle, Period, PreviousRun, PruneReport,
+    RetentionPolicy, SCHEMA_VERSION, Store, StoreError,
 };
 
 fn pragma_text(path: &std::path::Path, name: &str) -> String {
@@ -332,6 +332,30 @@ fn inventory_history_keeps_only_changes() {
     );
 }
 
+/// Catches the latest inventory being the one with the latest time, so that after a clock stepped
+/// back the next inventory is compared with an old one and a change is told when there is none.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn the_latest_inventory_is_the_one_recorded_last_even_when_the_clock_stepped_back() {
+    let dir = TempDir::new("inventory-clock");
+    let mut store = open(&dir);
+    let (mut before, mut after) = (Inventory::default(), Inventory::default());
+    before.os.name = "Example OS 1".to_owned();
+    after.os.name = "Example OS 2".to_owned();
+
+    store.record_inventory(at(10, 0, 0), &before).unwrap();
+    store.record_inventory(at(2, 0, 0), &after).unwrap();
+
+    assert_eq!(
+        store.record_inventory(at(3, 0, 0), &after).unwrap(),
+        InventoryRecord::Unchanged
+    );
+    assert_eq!(
+        store.latest_inventory().unwrap(),
+        Some((at(2, 0, 0), after))
+    );
+}
+
 /// Catches a clean shutdown reported as a crash, a crash reported as clean, or sessions left open after one.
 #[test]
 #[cfg_attr(miri, ignore)]
@@ -401,6 +425,104 @@ fn a_clean_shutdown_is_told_from_a_killed_service_and_from_a_machine_that_went_d
     );
 }
 
+/// What the log of the system says of a power cut that stopped the service at 01:00:30.
+fn power_cut_in_the_log(when: time::OffsetDateTime) -> Event {
+    let mut cut = event(
+        "log:power",
+        when,
+        EventKind::UncleanShutdown,
+        Severity::Critical,
+    );
+    cut.source = "system-log".to_owned();
+    cut.executable = None;
+    cut.session = None;
+    cut
+}
+
+/// Catches one power cut stored as two events, whichever of the store and the log of the system
+/// reports it first.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn one_power_cut_is_one_event_whichever_of_the_store_and_the_log_reports_it_first() {
+    for log_first in [false, true] {
+        let dir = TempDir::new("power-cut");
+        let mut store = open(&dir);
+        store.start_run(at(1, 0, 0), at(0, 0, 0)).unwrap();
+        store.heartbeat(at(1, 0, 30)).unwrap();
+        let cut = power_cut_in_the_log(at(1, 0, 40));
+        if log_first {
+            store
+                .record_events(std::slice::from_ref(&cut), None)
+                .unwrap();
+        }
+        let previous = store.start_run(at(3, 0, 0), at(2, 59, 0)).unwrap();
+        assert!(matches!(previous, PreviousRun::MachineWentDown { .. }));
+        if !log_first {
+            store
+                .record_events(std::slice::from_ref(&cut), None)
+                .unwrap();
+        }
+
+        assert_eq!(
+            store.events(whole_day()).unwrap(),
+            [cut],
+            "the log reports it first: {log_first}"
+        );
+    }
+}
+
+/// Catches the report of the log being stored next to an event of the store that was already
+/// published, or replacing it, so that the shutdown is published twice.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn a_power_cut_that_was_published_is_not_published_again_when_the_log_reports_it() {
+    let dir = TempDir::new("power-cut-published");
+    let mut store = open(&dir);
+    store.start_run(at(1, 0, 0), at(0, 0, 0)).unwrap();
+    store.heartbeat(at(1, 0, 30)).unwrap();
+    store.start_run(at(3, 0, 0), at(2, 59, 0)).unwrap();
+    let exports = store
+        .take_exports(Uuid::from_u128(7), at(4, 0, 0), ExportOptions::default())
+        .unwrap();
+    assert_eq!(exports.hours[0].document.events.len(), 1);
+
+    let added = store
+        .record_events(&[power_cut_in_the_log(at(1, 0, 40))], None)
+        .unwrap();
+
+    assert_eq!(added, 0);
+    let events = store.events(whole_day()).unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].source, "hostspire");
+}
+
+/// Catches a service that was killed being taken for the shutdown of the machine that the log of
+/// the system reports, so that one of the two events is lost.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn a_killed_service_is_not_taken_for_the_power_cut_the_log_reports() {
+    let dir = TempDir::new("killed-and-cut");
+    let mut store = open(&dir);
+    store.start_run(at(0, 1, 0), at(0, 0, 0)).unwrap();
+    store.heartbeat(at(0, 2, 0)).unwrap();
+    let previous = store.start_run(at(0, 3, 0), at(0, 0, 0)).unwrap();
+    assert!(matches!(previous, PreviousRun::ServiceKilled { .. }));
+
+    // The log writes the power cut of the boot before, a few minutes into this one.
+    let added = store
+        .record_events(&[power_cut_in_the_log(at(0, 2, 30))], None)
+        .unwrap();
+
+    assert_eq!(added, 1);
+    let sources: Vec<_> = store
+        .events(whole_day())
+        .unwrap()
+        .into_iter()
+        .map(|event| event.source)
+        .collect();
+    assert_eq!(sources, ["hostspire", "system-log"]);
+}
+
 /// Catches retention deleting sessions, events or inventory, or deleting rollups together with samples.
 #[test]
 #[cfg_attr(miri, ignore)]
@@ -408,14 +530,15 @@ fn retention_is_configurable_and_removes_only_old_samples_and_rollups() {
     let dir = TempDir::new("retention");
     let mut store = open(&dir);
     let now = at(0, 0, 0) + Duration::days(500);
+    // Age is counted from a day of readings back, as `prune` does, so the last day is recorded too.
     let ages = [
         Duration::days(450),
         Duration::days(30),
-        Duration::days(8),
+        Duration::days(9),
         Duration::days(6),
-        Duration::hours(1),
     ];
-    for age in ages {
+    let last_day = (1..=24).map(Duration::hours);
+    for age in ages.into_iter().chain(last_day) {
         store
             .record_samples(&[sample(now - age, vec![reading(Metric::CpuUtil, None, 5.0)])])
             .unwrap();
@@ -444,7 +567,7 @@ fn retention_is_configurable_and_removes_only_old_samples_and_rollups() {
         let raw = store.samples(Metric::CpuUtil, None, ever).unwrap().len();
         (raw, store.summary(ever).unwrap().minutes)
     };
-    assert_eq!(kept(&store), (5, 5));
+    assert_eq!(kept(&store), (28, 28));
 
     let defaults = RetentionPolicy::default();
     assert_eq!(
@@ -453,9 +576,9 @@ fn retention_is_configurable_and_removes_only_old_samples_and_rollups() {
     );
     let report = store.prune(now, &defaults).unwrap();
     assert_eq!((report.sample_blocks, report.rollup_blocks), (3, 1));
-    assert_eq!(kept(&store), (2, 4));
+    assert_eq!(kept(&store), (25, 27));
     // Nothing synchronises here, so only this keeps what waits for it from growing for ever.
-    assert_eq!(count(&dir.db(), "rollup_pending"), 4);
+    assert_eq!(count(&dir.db(), "rollup_pending"), 27);
 
     let custom = RetentionPolicy {
         raw: Duration::hours(2),
@@ -463,7 +586,7 @@ fn retention_is_configurable_and_removes_only_old_samples_and_rollups() {
     };
     let report = store.prune(now, &custom).unwrap();
     assert_eq!((report.sample_blocks, report.rollup_blocks), (1, 2));
-    assert_eq!(kept(&store), (1, 2));
+    assert_eq!(kept(&store), (24, 25));
 
     assert_eq!(count(&dir.db(), "session"), 1);
     assert_eq!(count(&dir.db(), "event"), 1);
@@ -473,6 +596,105 @@ fn retention_is_configurable_and_removes_only_old_samples_and_rollups() {
         Default::default(),
         "nothing is left to prune"
     );
+}
+
+/// One reading in each of the 24 hours before `end`, which is what the store needs to believe a time.
+fn record_last_day(store: &mut Store, end: time::OffsetDateTime) {
+    let samples: Vec<_> = (1..=24)
+        .map(|hour| {
+            sample(
+                end - Duration::hours(hour),
+                vec![reading(Metric::CpuUtil, None, 5.0)],
+            )
+        })
+        .collect();
+    store.record_samples(&samples).unwrap();
+}
+
+/// How many raw readings of the processor the store holds around `when`.
+fn raw_readings(store: &Store, when: time::OffsetDateTime) -> usize {
+    let period = Period::new(when - Duration::days(30), when + Duration::days(1)).unwrap();
+    store.samples(Metric::CpuUtil, None, period).unwrap().len()
+}
+
+/// Catches a clock that jumps ahead deleting the history that is still within retention, which
+/// cannot be undone.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn a_clock_that_jumps_ahead_does_not_delete_what_is_still_within_retention() {
+    let dir = TempDir::new("retention-jump");
+    let mut store = open(&dir);
+    let real = at(0, 0, 0) + Duration::days(100);
+    record_last_day(&mut store, real);
+    store
+        .record_samples(&[sample(
+            real - Duration::days(3),
+            vec![reading(Metric::CpuUtil, None, 5.0)],
+        )])
+        .unwrap();
+    store.pack(real).unwrap();
+
+    let jumped = real + Duration::days(3650);
+    let report = store.prune(jumped, &RetentionPolicy::default()).unwrap();
+
+    assert_eq!(report, PruneReport::default());
+    assert_eq!(raw_readings(&store, real), 25);
+}
+
+/// Catches pruning that never resumes after a machine was off for months, because it distrusts
+/// the clock for good.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn a_machine_that_was_off_for_months_prunes_again_once_it_has_run_for_a_day() {
+    let dir = TempDir::new("retention-off");
+    let mut store = open(&dir);
+    let before = at(0, 0, 0) + Duration::days(100);
+    record_last_day(&mut store, before);
+    store.pack(before).unwrap();
+
+    let after = before + Duration::days(200);
+    assert_eq!(
+        store.prune(after, &RetentionPolicy::default()).unwrap(),
+        PruneReport::default(),
+        "the new time is not believed before a day of readings was stored at it"
+    );
+    record_last_day(&mut store, after);
+    store.pack(after).unwrap();
+    let report = store.prune(after, &RetentionPolicy::default()).unwrap();
+
+    assert_eq!(report.sample_blocks, 24);
+    assert_eq!(raw_readings(&store, before), 0);
+    assert_eq!(raw_readings(&store, after), 24);
+}
+
+/// Catches hour documents that were frozen and never confirmed staying for ever when
+/// synchronisation is stuck, which the retention is meant to bound.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn frozen_documents_nobody_confirmed_are_pruned_with_the_rollups() {
+    let dir = TempDir::new("retention-frozen");
+    let mut store = open(&dir);
+    let now = at(0, 0, 0) + Duration::days(500);
+    let old = now - Duration::days(450);
+    store
+        .record_samples(&[sample(old, vec![reading(Metric::CpuUtil, None, 5.0)])])
+        .unwrap();
+    let exports = store
+        .take_exports(
+            Uuid::from_u128(7),
+            old + Duration::hours(2),
+            ExportOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(exports.hours.len(), 1);
+    record_last_day(&mut store, now);
+    store.pack(now).unwrap();
+
+    let report = store.prune(now, &RetentionPolicy::default()).unwrap();
+
+    assert_eq!(report.frozen_documents, 1);
+    assert_eq!(count(&dir.db(), "export_batch"), 0);
+    assert_eq!(count(&dir.db(), "export_hour"), 0);
 }
 
 /// Catches a state stored under a name that `status`, `--json` or the logs do not use, a job report that

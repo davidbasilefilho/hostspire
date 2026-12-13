@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use super::instant::{from_ms, to_ms};
 use super::query::{Period, mean_change};
-use super::records::{from_text, to_text};
+use super::records::{known_text, stats_from_text, to_text, warn_skipped};
 use super::series::SessionSeries;
 use super::{
     Activity, ActivityKind, Metric, OffsetDateTime, SeriesStats, Session, SessionOutcome, Stats,
@@ -22,7 +22,8 @@ use super::{
 /// What the history of a program needs to know about a session beyond the model's [`Session`].
 ///
 /// The model has no home for these yet, so they travel next to the session: in the database, in
-/// [`SessionExtras`] when exported, and in the hour file as additional fields of the session object.
+/// [`SessionExtras`] when exported, and in the hour file in a `session_details` block of its own, with
+/// one entry for each session, which names the session by its id.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionDetail {
     /// Stable identity of the program, the same across sessions, updates and restarts, so that its
@@ -180,26 +181,38 @@ pub struct SessionComparison {
 const SESSION_COLUMNS: &str = "id, program, kind, name, executable, project, started_at, ended_at, outcome, \
      foreground_seconds, program_version, driver_version, system_version, stats";
 
-pub(super) fn record_from_row(row: &Row<'_>) -> Result<SessionRecord, StoreError> {
+/// The session of a row, or `None` when its activity kind or outcome is a name a newer version
+/// added, so the caller skips and counts it instead of failing the whole read. A metric of its
+/// statistics that this version does not know is left out and counted in `skipped`.
+pub(super) fn record_from_row(
+    row: &Row<'_>,
+    skipped: &mut usize,
+) -> Result<Option<SessionRecord>, StoreError> {
+    let kind: String = row.get("kind")?;
+    let outcome: String = row.get("outcome")?;
+    let (Some(kind), Some(outcome)) = (
+        known_text::<ActivityKind>(&kind),
+        known_text::<SessionOutcome>(&outcome),
+    ) else {
+        return Ok(None);
+    };
     let id: String = row.get("id")?;
     let ended_at: Option<i64> = row.get("ended_at")?;
     let stats: String = row.get("stats")?;
-    let kind: String = row.get("kind")?;
-    let outcome: String = row.get("outcome")?;
     let foreground: i64 = row.get("foreground_seconds")?;
-    Ok(SessionRecord {
+    Ok(Some(SessionRecord {
         session: Session {
             id: Uuid::parse_str(&id).map_err(|error| StoreError::Corrupt(error.to_string()))?,
             activity: Activity {
-                kind: from_text::<ActivityKind>(&kind)?,
+                kind,
                 name: row.get("name")?,
                 executable: row.get("executable")?,
                 project: row.get("project")?,
             },
             started_at: from_ms(row.get("started_at")?)?,
             ended_at: ended_at.map(from_ms).transpose()?,
-            outcome: from_text::<SessionOutcome>(&outcome)?,
-            stats: serde_json::from_str::<Vec<SeriesStats>>(&stats)?,
+            outcome,
+            stats: stats_from_text(&stats, skipped)?,
         },
         detail: SessionDetail {
             program: row.get("program")?,
@@ -210,7 +223,7 @@ pub(super) fn record_from_row(row: &Row<'_>) -> Result<SessionRecord, StoreError
             system_version: row.get("system_version")?,
             series: None,
         },
-    })
+    }))
 }
 
 /// The bounds of an optional period in milliseconds, which a query reads as no bound when absent.
@@ -322,9 +335,14 @@ impl Store {
         ))?;
         let mut rows = statement.query((program, start, end))?;
         let mut records = Vec::new();
+        let mut skipped = 0;
         while let Some(row) = rows.next()? {
-            records.push(record_from_row(row)?);
+            match record_from_row(row, &mut skipped)? {
+                Some(record) => records.push(record),
+                None => skipped += 1,
+            }
         }
+        warn_skipped(skipped);
         Ok(records)
     }
 
@@ -342,7 +360,12 @@ impl Store {
                 |row| row.get(0),
             )
             .optional()?;
-        data.map(|data| SessionSeries::decode(&data)).transpose()
+        let mut skipped = 0;
+        let series = data
+            .map(|data| SessionSeries::decode(&data, &mut skipped))
+            .transpose()?;
+        warn_skipped(skipped);
+        Ok(series)
     }
 
     /// Total and foreground time of every program that has sessions started in the period, or in all
@@ -383,10 +406,16 @@ impl Store {
         )?;
         let mut rows = statement.query((only, start, end))?;
         let mut by_program: BTreeMap<String, ProgramTotals> = BTreeMap::new();
+        let mut skipped = 0;
         while let Some(row) = rows.next()? {
             let program: String = row.get(0)?;
             let (kind, started_at): (String, i64) = (row.get(1)?, row.get(3)?);
             let (ended_at, foreground): (Option<i64>, i64) = (row.get(4)?, row.get(5)?);
+            // A kind that a newer version added is a session this version cannot tell.
+            let Some(kind) = known_text::<ActivityKind>(&kind) else {
+                skipped += 1;
+                continue;
+            };
             let started = from_ms(started_at)?;
             let totals = by_program
                 .entry(program.clone())
@@ -406,8 +435,9 @@ impl Store {
             // Sessions arrive oldest first, so the last one names the program.
             totals.last_started_at = started;
             totals.name = row.get(2)?;
-            totals.kind = from_text(&kind)?;
+            totals.kind = kind;
         }
+        warn_skipped(skipped);
         let mut totals: Vec<ProgramTotals> = by_program.into_values().collect();
         totals.sort_by(|a, b| {
             b.seconds
@@ -513,10 +543,11 @@ impl Store {
             foreground_seconds: 0.0,
             stats: None,
         };
+        let mut skipped = 0;
         while let Some(row) = rows.next()? {
             let (started_at, ended_at, foreground): (i64, Option<i64>, i64) =
                 (row.get(0)?, row.get(1)?, row.get(2)?);
-            let stats: Vec<SeriesStats> = serde_json::from_str(&row.get::<_, String>(3)?)?;
+            let stats = stats_from_text(&row.get::<_, String>(3)?, &mut skipped)?;
             group.sessions += 1;
             group.seconds += seconds(started_at, ended_at, last_alive);
             group.foreground_seconds += foreground as f64;
@@ -527,6 +558,7 @@ impl Store {
                 }
             }
         }
+        warn_skipped(skipped);
         Ok(group)
     }
 

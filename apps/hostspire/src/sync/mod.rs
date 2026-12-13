@@ -10,8 +10,8 @@
 //! machines are fetched only on request ([`Synchroniser::machines`], [`Synchroniser::pull`]), without
 //! their history, and nothing from the remote is written as a file.
 //!
-//! The module is passive: every method does one pass and returns. It starts no thread, sleeps and keeps
-//! no timer. The daemon's supervisor owns the schedule, the delay after a failure
+//! The module is passive: every method does one pass and returns. It starts no thread that outlives a
+//! call, sleeps and keeps no timer. The daemon's supervisor owns the schedule, the delay after a failure
 //! ([`SyncError::is_retryable`], [`Outcome::needs_retry`]), the time limit of a step and its
 //! cancellation ([`Cancel`]).
 //!
@@ -43,6 +43,10 @@ pub use engine::{Config, Outcome, Setup, Synchroniser};
 pub use error::SyncError;
 pub use git::Cancel;
 pub use github::create_private_repository;
-pub use identity::Identity;
+pub use identity::{Identity, display_name, fingerprint};
 pub use pull::{MachineInfo, Pulled, ReadReport, Selection};
 pub use remote::check_remote;
+
+/// The name synchronisation goes by as a job: the service and the commands that publish by hand
+/// record and show it under this one name.
+pub const JOB: &str = "sync";

@@ -11,6 +11,9 @@ fn only_addresses_that_cannot_carry_a_credential_or_reach_a_local_path_are_accep
         "HTTPS://Example.org:8443/owner/data",
         "ssh://git@example.org/owner/data.git",
         "git@example.org:owner/data.git",
+        // An IPv6 host has `::` in it, which only a remote helper must not.
+        "https://[::1]/owner/data.git",
+        "ssh://git@[2001:db8::1]:2222/owner/data.git",
     ] {
         assert!(check_remote(accepted).is_ok(), "{accepted}");
     }
@@ -25,6 +28,7 @@ fn only_addresses_that_cannot_carry_a_credential_or_reach_a_local_path_are_accep
         "git://example.org/owner/data.git",
         "file:///srv/data.git",
         "ext::git-helper",
+        "ext::https://example.org/data.git",
         "/srv/data.git",
         "C:\\data.git",
         "../data.git",

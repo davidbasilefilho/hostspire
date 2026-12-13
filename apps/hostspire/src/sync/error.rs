@@ -34,12 +34,6 @@ pub enum SyncError {
     /// The remote has no marker yet: `sync setup` has not been run for it.
     #[error("the remote repository is empty; run `sync setup` first")]
     NotSetUp,
-    /// A path that is already published would change. Nothing was overwritten and nothing was pushed.
-    #[error("a published file would change, so nothing was published: {path}")]
-    Diverged {
-        /// The path of the file on the branch of this machine.
-        path: String,
-    },
     /// The remote refuses pushes to the branch of this machine by policy. It is never forced.
     #[error(
         "the remote refuses pushes to the branch of this machine; allow it to push machines/* branches"
@@ -104,8 +98,8 @@ impl SyncError {
     /// Whether trying again later can succeed without anyone changing something.
     ///
     /// The daemon's supervisor owns the schedule and the delay between attempts; this only tells it
-    /// whether a retry is worth the delay. A refused remote, a changed published file, a newer format or damaged
-    /// local state need a person.
+    /// whether a retry is worth the delay. A refused remote, a newer format or damaged local state need
+    /// a person.
     #[must_use]
     pub fn is_retryable(&self) -> bool {
         matches!(
