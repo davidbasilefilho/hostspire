@@ -5,7 +5,7 @@
   "roleTask": "Worker.implementation",
   "slug": "repair-what-the-independent-review-found",
   "objective": "Repair what the independent review found in hostspire's storage and synchronisation",
-  "state": "Ready",
+  "state": "Cancelled",
   "scope": [
     "Findings B1, B2, B3, B5, I1 to I6, L1 to L12 and the test notes of the review, with the decisions the root sends"
   ],
@@ -56,5 +56,6 @@
   "dependencies": [],
   "independentFrom": [],
   "followUpOf": "assignment-0mxkpvs55-xos9",
+  "result": "stopped",
   "createdAt": "2026-12-13T00:59:44.589Z"
 }
