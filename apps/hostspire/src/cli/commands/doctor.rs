@@ -17,6 +17,7 @@ use crate::cli::error::CliError;
 use crate::cli::output::{self, Cell, Column, Output, Table, Tone};
 use crate::collect::stability::{Cursor, StabilityConfig, StabilityReader};
 use crate::collect::{Availability, Collector, CollectorConfig, Redactor};
+use crate::daemon;
 use crate::service;
 
 /// How a check came out.
@@ -72,7 +73,7 @@ pub fn run(ctx: &Context, out: &mut Output) -> Result<(), CliError> {
     let mut checks = Vec::new();
 
     let config = ctx.config();
-    let collector_config = config.as_ref().map_or_else(
+    let mut collector_config = config.as_ref().map_or_else(
         |_| CollectorConfig::default(),
         |config| config.collector_config(),
     );
@@ -153,6 +154,7 @@ pub fn run(ctx: &Context, out: &mut Output) -> Result<(), CliError> {
     });
 
     // Read the machine twice, a second apart: rates need two readings.
+    collector_config.sampler.fps_helper = daemon::frame_rate_helper();
     let mut collector = Collector::new(collector_config);
     let mut report = collector.inventory().report;
     let _ = collector.tick(OffsetDateTime::now_utc());

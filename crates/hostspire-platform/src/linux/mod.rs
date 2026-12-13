@@ -12,6 +12,7 @@ use time::OffsetDateTime;
 
 use crate::command;
 use crate::events::{EventClass, EventRead, Level, RawEvent};
+use crate::fps::FrameRate;
 use crate::inventory::{
     DiskInfo, DisplayInfo, InventoryPart, InventoryReport, SoftwareInfo, tidy_software,
 };
@@ -323,6 +324,25 @@ pub(crate) fn foreground() -> Box<dyn ForegroundSource> {
     Box::new(NoForeground(
         "Linux has no foreground application source that works under both X11 and Wayland",
     ))
+}
+
+/// Linux has no frame rate to read: it comes from the AMD driver library of Windows.
+const NO_FRAME_RATE: &str = "the frame rate is read from the AMD driver library of Windows only";
+
+/// The frame rate, which Linux does not have.
+pub(crate) fn frame_rate() -> Result<Box<dyn FrameRate>, String> {
+    Err(NO_FRAME_RATE.to_owned())
+}
+
+/// Whether this machine has what [`frame_rate`] reads, and if not why.
+pub(crate) fn frame_rate_support() -> Result<(), String> {
+    Err(NO_FRAME_RATE.to_owned())
+}
+
+/// The folder that the developer tools are run from: a system folder, where no project file
+/// chooses a version.
+pub(crate) fn probe_directory() -> Option<PathBuf> {
+    Some(PathBuf::from("/usr"))
 }
 
 /// Linux ends a process with a signal, which the caller handles already: there is nothing to

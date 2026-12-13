@@ -56,6 +56,37 @@ fn command(program: &Path) -> Command {
     Command::new(program)
 }
 
+/// The process creation flag for a priority below normal.
+#[cfg(windows)]
+const BELOW_NORMAL_PRIORITY: u32 = 0x0000_4000;
+
+/// A command for a helper that runs beside the service for as long as it lives: no window and, on
+/// Windows, a priority below normal, so that it never takes time from the program that the person
+/// is using. Other systems have no helper to run this way, so they keep the priority they have.
+#[cfg(windows)]
+pub(crate) fn background(program: &Path) -> Command {
+    use std::os::windows::process::CommandExt;
+    let mut process = command(program);
+    // The flags replace those that `command` set, so the window flag is named again.
+    process.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY);
+    process
+}
+
+/// A command for a helper that runs beside the service; see the Windows version.
+#[cfg(not(windows))]
+pub(crate) fn background(program: &Path) -> Command {
+    command(program)
+}
+
+/// How a program is started besides its arguments.
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct Setup<'a> {
+    /// The folder it runs in; `None` keeps the folder of this process.
+    pub directory: Option<&'a Path>,
+    /// Variables it gets in addition to the environment this process has.
+    pub environment: &'a [(&'a str, &'a str)],
+}
+
 /// Runs `program` with `arguments` and waits at most `timeout`. The program is never run
 /// through a shell, so the arguments cannot be interpreted as commands. On Windows it gets no
 /// window.
@@ -64,11 +95,29 @@ pub(crate) fn run(
     arguments: &[&str],
     timeout: Duration,
 ) -> Result<Captured, String> {
-    let mut child = command(program)
+    run_with(program, arguments, timeout, Setup::default())
+}
+
+/// As [`run`], in the folder and with the variables of `setup`.
+pub(crate) fn run_with(
+    program: &Path,
+    arguments: &[&str],
+    timeout: Duration,
+    setup: Setup<'_>,
+) -> Result<Captured, String> {
+    let mut process = command(program);
+    process
         .args(arguments)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(directory) = setup.directory {
+        process.current_dir(directory);
+    }
+    for (name, value) in setup.environment {
+        process.env(name, value);
+    }
+    let mut child = process
         .spawn()
         .map_err(|error| format!("{} could not be started: {error}", file_name(program)))?;
     let stdout = drain(child.stdout.take());

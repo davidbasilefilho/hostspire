@@ -24,6 +24,7 @@
 
 mod blocking;
 mod convert;
+mod frame_rate;
 pub mod job;
 mod jobs;
 mod lock;
@@ -41,6 +42,7 @@ use std::time::{Duration, Instant};
 use time::OffsetDateTime;
 use tokio::sync::{mpsc, watch};
 
+pub use frame_rate::{FRAME_RATE_ARGUMENT, frame_rate_helper, run_frame_rate_helper};
 pub use job::{BoxFuture, Clock, Context, Job, JobError, JobSpec, SystemClock};
 pub use source::StoreSource;
 pub use supervisor::{

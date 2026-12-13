@@ -23,6 +23,7 @@ use crate::collect::{self, Collector, CollectorConfig};
 use crate::config::Config;
 use crate::daemon::blocking::Confined;
 use crate::daemon::convert::{progress_record, session_record};
+use crate::daemon::frame_rate::frame_rate_helper;
 use crate::daemon::job::{BoxFuture, Context, Job, JobError, JobSpec};
 use crate::model::{
     ActivityKind, Inventory, Metric, ProcessUsage, Reading, Sample, SessionOutcome, Uuid,
@@ -104,7 +105,9 @@ impl State {
         self.stage(&collected.sessions.opened);
         self.stage(&collected.sessions.closed);
         if self.progress.is_none_or(|last| now - last >= PROGRESS) {
-            let open = self.collector.open_sessions();
+            // Without series, which stage() would leave out anyway: copying them every minute
+            // costs more with every minute that a session lasts.
+            let open = self.collector.open_progress();
             self.stage(&open);
             self.progress = Some(now);
         }
@@ -209,7 +212,10 @@ impl Sampling {
         inventory: watch::Receiver<Option<Arc<Inventory>>>,
         busy: watch::Sender<bool>,
     ) -> Sampling {
-        let collector = config.collector_config();
+        let mut collector = config.collector_config();
+        // The frame rate is read by a copy of this program, which the sampler starts and replaces
+        // while a game is in the foreground.
+        collector.sampler.fps_helper = frame_rate_helper();
         Sampling {
             spec: JobSpec {
                 name: SAMPLING,

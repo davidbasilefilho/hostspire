@@ -1,5 +1,5 @@
 //! The AMD ADLX library (`amdadlx64.dll`, MIT licensed): ask the driver for the frame rate of
-//! the application that is drawing in exclusive full screen.
+//! the application that is drawing.
 //!
 //! The library exposes C vtables. Only the methods used here are typed; the rest of each table
 //! is placeholders that keep the offsets right, as laid out in the vendor's headers
@@ -7,7 +7,7 @@
 #![allow(unsafe_code)]
 
 use std::ffi::{c_int, c_long, c_void};
-use std::sync::{Mutex, OnceLock};
+use std::path::PathBuf;
 
 use libloading::Library;
 use libloading::os::windows::{LOAD_LIBRARY_SEARCH_SYSTEM32, Library as WindowsLibrary};
@@ -93,15 +93,23 @@ pub(super) struct Adlx {
     _library: Library,
 }
 
+/// Where the library is: in the system directory, which is the only place it is loaded from.
+/// Says why when it is not there.
+pub(super) fn library_path() -> Result<PathBuf, String> {
+    let directory = crate::windows::system::system_directory()
+        .ok_or("the Windows system directory could not be determined")?;
+    let path = directory.join(LIBRARY);
+    if path.is_file() {
+        Ok(path)
+    } else {
+        Err("the AMD ADLX library is not installed".into())
+    }
+}
+
 impl Adlx {
     /// Loads the library from the system directory by its full path and obtains the services.
     pub(super) fn open() -> Result<Adlx, String> {
-        let directory = crate::windows::system::system_directory()
-            .ok_or("the Windows system directory could not be determined")?;
-        let path = directory.join(LIBRARY);
-        if !path.is_file() {
-            return Err("the AMD ADLX library is not installed".into());
-        }
+        let path = library_path()?;
         // SAFETY: loading runs the library's initialisation code; the file is the vendor driver
         // library in the system directory, loaded by full path and with its dependencies
         // searched only in the system directory.
@@ -157,8 +165,9 @@ impl Adlx {
     }
 
     /// Starts or stops the library's sampling of performance metrics. Frame rates exist only
-    /// while it samples, and every second of sampling leaks about three handles inside the vendor
-    /// library (measured), so it runs only when asked.
+    /// while it samples, and every second of sampling leaks about four handles inside the vendor
+    /// library (measured), which is why the library lives in a helper process that is replaced
+    /// every ten minutes.
     pub(super) fn set_tracking(&mut self, on: bool) -> Result<(), String> {
         let Some(methods) = self.methods else {
             return Ok(());
@@ -184,9 +193,8 @@ impl Adlx {
         }
     }
 
-    /// The frame rate of the application drawing in exclusive full screen. `Ok(None)` when the
-    /// driver reports none, which is the case whenever no such application is running or tracking
-    /// is off.
+    /// The frame rate of the application that is drawing. `Ok(None)` when the driver reports none,
+    /// which is the case whenever it follows no application or tracking is off.
     pub(super) fn frames_per_second(&self) -> Result<Option<i32>, String> {
         let Some(methods) = self.methods.filter(|_| self.tracking) else {
             return Ok(None);
@@ -239,15 +247,4 @@ fn symbol<T: Copy>(library: &Library, name: &'static [u8]) -> Result<T, String> 
             String::from_utf8_lossy(&name[..name.len() - 1])
         )
     })
-}
-
-/// The library is initialised once for the whole process. Every initialise and terminate cycle of
-/// the vendor library leaks about two handles (measured), so a source that is created again, for
-/// example after its job restarts, shares this one instead of starting another. It lives until the
-/// process ends, which releases it.
-static SHARED: OnceLock<Result<Mutex<Adlx>, String>> = OnceLock::new();
-
-/// The process-wide instance, initialised on first use.
-pub(super) fn shared() -> &'static Result<Mutex<Adlx>, String> {
-    SHARED.get_or_init(|| Adlx::open().map(Mutex::new))
 }

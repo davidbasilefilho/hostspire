@@ -19,6 +19,7 @@ use uuid::Uuid;
 use crate::collect::classify::{Environment, Found, SystemEnvironment, classify};
 use crate::collect::config::{ActivityConfig, Rules};
 use crate::collect::games::GameLibrary;
+use crate::collect::grid;
 use crate::collect::known;
 use crate::collect::privacy::Redactor;
 use crate::collect::session::{Context, Program, SeriesPoint, SeriesValue, SessionRecord};
@@ -139,6 +140,10 @@ struct Open {
     /// Sum and count of the main metrics since the last point of the series.
     pending: BTreeMap<Series, (f64, u32)>,
     series: Vec<SeriesPoint>,
+    /// The time between two points of the series. It starts at the configured period and doubles
+    /// each time [`grid::bound`] merges the points, so that the series never passes
+    /// [`grid::MOST_POINTS`] points per metric.
+    series_seconds: f64,
     last_point: OffsetDateTime,
     context: Context,
     crashed: bool,
@@ -160,14 +165,7 @@ impl Open {
         }
     }
 
-    fn tick(
-        &mut self,
-        at: OffsetDateTime,
-        seconds: f64,
-        measure: &Measure,
-        readings: &[Reading],
-        config: &ActivityConfig,
-    ) {
+    fn tick(&mut self, at: OffsetDateTime, seconds: f64, measure: &Measure, readings: &[Reading]) {
         self.last_seen = at;
         self.total += seconds;
         if measure.foreground {
@@ -183,7 +181,7 @@ impl Open {
         if let Some(gpu) = measure.gpu {
             self.add(Metric::ProcessGpu, None, gpu);
         }
-        if (at - self.last_point).as_seconds_f64() >= config.series_seconds {
+        if (at - self.last_point).as_seconds_f64() >= self.series_seconds {
             let values = std::mem::take(&mut self.pending)
                 .into_iter()
                 .filter(|(_, (_, count))| *count > 0)
@@ -195,6 +193,7 @@ impl Open {
                 .collect();
             self.series.push(SeriesPoint { at, values });
             self.last_point = at;
+            grid::bound(&mut self.series, &mut self.series_seconds);
         }
     }
 
@@ -211,6 +210,20 @@ impl Open {
     }
 
     fn record(&self, ended_at: Option<OffsetDateTime>, outcome: SessionOutcome) -> SessionRecord {
+        self.summary(ended_at, outcome, self.series.clone())
+    }
+
+    /// The session as it is, without its series: what a session that goes on costs to look at.
+    fn progress(&self) -> SessionRecord {
+        self.summary(None, SessionOutcome::Open, Vec::new())
+    }
+
+    fn summary(
+        &self,
+        ended_at: Option<OffsetDateTime>,
+        outcome: SessionOutcome,
+        series: Vec<SeriesPoint>,
+    ) -> SessionRecord {
         SessionRecord {
             id: self.id,
             program: self.program.clone(),
@@ -224,7 +237,8 @@ impl Open {
                 .iter()
                 .map(|((metric, label), accumulator)| accumulator.series(*metric, label.clone()))
                 .collect(),
-            series: self.series.clone(),
+            series,
+            series_seconds: self.series_seconds,
             context: self.context.clone(),
         }
     }
@@ -521,7 +535,7 @@ impl Tracker {
             present.insert(key);
             let measure = measure(item, moment.processes, moment.foreground);
             if let Some(open) = self.open.get_mut(key) {
-                open.tick(at, seconds, &measure, &moment.sample.readings, &self.config);
+                open.tick(at, seconds, &measure, &moment.sample.readings);
                 self.game_in_front |= measure.foreground && is_game(&open.program);
                 update.continuing.push(open.live(&measure));
                 continue;
@@ -559,7 +573,7 @@ impl Tracker {
             self.candidates.remove(key);
 
             let mut session = self.start(item, began, at, ran, foreground_before);
-            session.tick(at, seconds, &measure, &moment.sample.readings, &self.config);
+            session.tick(at, seconds, &measure, &moment.sample.readings);
             self.game_in_front |= measure.foreground && is_game(&session.program);
             update
                 .opened
@@ -658,6 +672,7 @@ impl Tracker {
             stats: BTreeMap::new(),
             pending: BTreeMap::new(),
             series: Vec::new(),
+            series_seconds: self.config.series_seconds,
             last_point: at,
             context,
             crashed: false,
@@ -684,6 +699,16 @@ impl Tracker {
             .values()
             .map(|open| open.record(None, SessionOutcome::Open))
             .collect();
+        records.sort_by_key(|record| record.started_at);
+        records
+    }
+
+    /// The sessions that are open now, without their series: the same as [`Self::open_sessions`]
+    /// for whoever only needs how long they have lasted and their statistics, and at a cost that
+    /// does not grow with the time they last.
+    #[must_use]
+    pub fn open_progress(&self) -> Vec<SessionRecord> {
+        let mut records: Vec<SessionRecord> = self.open.values().map(Open::progress).collect();
         records.sort_by_key(|record| record.started_at);
         records
     }
@@ -1309,6 +1334,45 @@ mod tests {
         };
         assert_eq!(value(&record.series[0]), Some(65.0));
         assert_eq!(value(&record.series[1]), Some(76.0));
+        assert_eq!(record.series_seconds, 10.0);
+    }
+
+    // Mistake caught: the series of a session that lasts for days growing with its length (in
+    // memory and in every copy of the session), or a merge that loses the latest readings, puts
+    // points out of order or changes values that did not change.
+    #[test]
+    fn a_session_of_days_keeps_at_most_twenty_thousand_points_up_to_its_last_reading() {
+        let mut tracker = tracker();
+        let processes = app(1.0);
+        // 25 000 periods of ten seconds, a point of the series each.
+        let end = 25_000 * 10;
+        for seconds in (0..=end).step_by(10) {
+            let readings = vec![reading(Metric::CpuUtil, None, 40.0)];
+            step(&mut tracker, seconds, &processes, Some(10), readings);
+        }
+
+        let record = tracker.open_sessions().remove(0);
+
+        assert!(
+            record.series.len() <= 20_000,
+            "{} points",
+            record.series.len()
+        );
+        assert_eq!(
+            record.series_seconds, 20.0,
+            "one merge, which doubles the period"
+        );
+        assert!(record.series.windows(2).all(|pair| pair[0].at < pair[1].at));
+        let last = record.series.last().expect("points");
+        assert!(last.at >= at(end - 20), "the series reaches the end");
+        assert!(record.series.iter().all(|point| {
+            point
+                .values
+                .iter()
+                .any(|value| value.metric == Metric::CpuUtil && value.value == 40.0)
+        }));
+        assert_eq!(tracker.open_progress()[0].series_seconds, 20.0);
+        assert!(tracker.open_progress()[0].series.is_empty());
     }
 
     fn crash(key: &str, seconds: i64, executable: &str) -> Event {

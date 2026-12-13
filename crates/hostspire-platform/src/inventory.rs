@@ -5,9 +5,9 @@
 //! own: a part that cannot be read stays empty and is explained in
 //! [`InventoryReport::diagnostics`].
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use sysinfo::{CpuRefreshKind, Gpus, Motherboard, System};
 
@@ -325,8 +325,60 @@ const TOOLCHAINS: &[(&str, &[&str])] = &[
 /// How long a tool may take to print its version.
 const TOOL_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// How long all the tools together may take, so that a machine whose tools are slow to start does
+/// not hold the inventory for a minute and a half.
+const PROBE_BUDGET: Duration = Duration::from_secs(15);
+
+/// The times that reading the toolchains keeps to.
+#[derive(Debug, Clone, Copy)]
+struct Limits {
+    /// For one tool.
+    tool: Duration,
+    /// For all of them together.
+    total: Duration,
+}
+
+const LIMITS: Limits = Limits {
+    tool: TOOL_TIMEOUT,
+    total: PROBE_BUDGET,
+};
+
+/// Reading the toolchains changes nothing on the machine. A tool that a version manager provides
+/// is a shim, and a shim installs the version it is asked for when it is not there, which downloads
+/// and writes a whole toolchain. These variables turn that off for the managers whose switches
+/// are documented, and every tool is started with them, whatever its folder says:
+///
+/// - mise: `auto_install` is the master switch and also turns off `exec_auto_install` and
+///   `not_found_auto_install`, which are named too so that none depends on the other; `offline`
+///   keeps it from the network (mise settings, `settings.toml` and the environment variables page
+///   of its documentation).
+/// - rustup, from 1.28.1: `RUSTUP_AUTO_INSTALL=0` stops it installing the toolchain that a
+///   project asks for (the environment variables page of its user guide).
+///
+/// asdf, pyenv and fnm never install when a tool runs: asdf and pyenv fail without an installed
+/// version, and fnm installs only from its own `use` command. The shims of the managers in
+/// [`WITHOUT_SWITCH`] are the ones that can, and cannot be told otherwise.
+const NO_INSTALL: &[(&str, &str)] = &[
+    ("MISE_AUTO_INSTALL", "false"),
+    ("MISE_EXEC_AUTO_INSTALL", "false"),
+    ("MISE_NOT_FOUND_AUTO_INSTALL", "false"),
+    ("MISE_OFFLINE", "1"),
+    ("RUSTUP_AUTO_INSTALL", "0"),
+];
+
+/// The shim folders of managers that install what a shim asks for and have no documented switch
+/// to stop it, by the last two parts of the folder in lowercase and the name the diagnostic gives.
+/// Their shims are not run. The folders are those the managers use by default.
+const WITHOUT_SWITCH: &[([&str; 2], &str)] = &[
+    ([".proto", "shims"], "proto"),
+    (["volta", "bin"], "Volta"),
+    ([".volta", "bin"], "Volta"),
+];
+
 /// Finds each tool on the search path and asks it for its version. The directory the program
-/// runs in is not searched, and a tool is run only by its full path.
+/// runs in is not searched, and a tool is run only by its full path, from a system folder where no
+/// project file chooses a version, with the installing of version managers turned off (see
+/// [`NO_INSTALL`]). The tools together have [`PROBE_BUDGET`].
 fn toolchains(report: &mut InventoryReport) -> Vec<ToolchainInfo> {
     let Some(path) = std::env::var_os("PATH") else {
         report.note_unreadable(
@@ -336,16 +388,51 @@ fn toolchains(report: &mut InventoryReport) -> Vec<ToolchainInfo> {
         );
         return Vec::new();
     };
-    let directories: Vec<PathBuf> = std::env::split_paths(&path)
+    let Some(run_in) = os::probe_directory() else {
+        report.note_unreadable(
+            InventoryPart::Toolchains,
+            "toolchains",
+            "no system folder was found to run the tools from, so none was run",
+        );
+        return Vec::new();
+    };
+    probe_toolchains(report, &path, &run_in, LIMITS)
+}
+
+/// [`toolchains`] for a search path, a folder to run the tools in and the times to keep to.
+fn probe_toolchains(
+    report: &mut InventoryReport,
+    path: &OsStr,
+    run_in: &Path,
+    limits: Limits,
+) -> Vec<ToolchainInfo> {
+    let directories: Vec<PathBuf> = std::env::split_paths(path)
         .filter(|directory| directory.is_absolute() && !is_store_alias_directory(directory))
         .collect();
     let directories = without_shims(directories, Path::new("/"), cfg!(target_os = "macos"));
+    let (directories, left_out) = without_installing_shims(directories);
+    if !left_out.is_empty() {
+        report.note(
+            "toolchains",
+            format!(
+                "the shims of {} are not run: they install tools when they run and cannot be told not to",
+                left_out.join(" and ")
+            ),
+        );
+    }
+    let started = Instant::now();
     let mut found = Vec::new();
+    let mut skipped = Vec::new();
     for (name, arguments) in TOOLCHAINS {
         let Some(executable) = find_executable(&directories, name) else {
             continue;
         };
-        match run_for_version(&executable, arguments) {
+        let left = limits.total.saturating_sub(started.elapsed());
+        if left.is_zero() {
+            skipped.push(*name);
+            continue;
+        }
+        match run_for_version(&executable, arguments, run_in, limits.tool.min(left)) {
             Ok(Some(version)) => found.push(ToolchainInfo {
                 name: (*name).to_owned(),
                 version,
@@ -355,8 +442,53 @@ fn toolchains(report: &mut InventoryReport) -> Vec<ToolchainInfo> {
             Err(reason) => report.note("toolchains", format!("{name}: {reason}")),
         }
     }
+    if !skipped.is_empty() {
+        // The list is missing tools that are there, so it is not compared with the last one.
+        report.note_unreadable(
+            InventoryPart::Toolchains,
+            "toolchains",
+            format!(
+                "the time for reading the tools ran out, so {} were not run",
+                skipped.join(", ")
+            ),
+        );
+    }
     found.sort();
     found
+}
+
+/// `directories` without the shim folders of [`WITHOUT_SWITCH`], and the names of the managers
+/// whose folders were on the path.
+fn without_installing_shims(directories: Vec<PathBuf>) -> (Vec<PathBuf>, Vec<&'static str>) {
+    let mut left_out: Vec<&'static str> = Vec::new();
+    let kept: Vec<PathBuf> = directories
+        .into_iter()
+        .filter(|directory| match manager_without_switch(directory) {
+            Some(manager) => {
+                if !left_out.contains(&manager) {
+                    left_out.push(manager);
+                }
+                false
+            }
+            None => true,
+        })
+        .collect();
+    (kept, left_out)
+}
+
+/// The manager, from [`WITHOUT_SWITCH`], whose shim folder `directory` is.
+fn manager_without_switch(directory: &Path) -> Option<&'static str> {
+    let parts: Vec<String> = directory
+        .components()
+        .map(|part| part.as_os_str().to_string_lossy().to_ascii_lowercase())
+        .collect();
+    let [.., parent, name] = parts.as_slice() else {
+        return None;
+    };
+    WITHOUT_SWITCH
+        .iter()
+        .find(|(folder, _)| folder[0] == *parent && folder[1] == *name)
+        .map(|(_, manager)| *manager)
 }
 
 /// Without the developer tools, the programs of macOS's `/usr/bin` that belong to them (`git`,
@@ -410,9 +542,19 @@ fn find_executable(directories: &[PathBuf], name: &str) -> Option<PathBuf> {
 
 /// The version a tool prints, `Ok(None)` when what it prints holds none, and the reason when it
 /// could not be started, did not answer in time or exited with an error: what it printed then is
-/// not a version.
-fn run_for_version(executable: &Path, arguments: &[&str]) -> Result<Option<String>, String> {
-    let output = command::run(executable, arguments, TOOL_TIMEOUT)?;
+/// not a version. The tool runs in `run_in`, with the variables of [`NO_INSTALL`], and is given
+/// `timeout`.
+fn run_for_version(
+    executable: &Path,
+    arguments: &[&str],
+    run_in: &Path,
+    timeout: Duration,
+) -> Result<Option<String>, String> {
+    let setup = command::Setup {
+        directory: Some(run_in),
+        environment: NO_INSTALL,
+    };
+    let output = command::run_with(executable, arguments, timeout, setup)?;
     if !output.success {
         return Err("it exited with an error".to_owned());
     }
@@ -494,10 +636,143 @@ mod tests {
     #[cfg(unix)]
     #[cfg_attr(miri, ignore)]
     fn a_tool_that_exits_with_an_error_has_no_version_and_gives_its_reason() {
-        let says = run_for_version(Path::new("/bin/echo"), &["tool 1.2.3"]);
+        let says = run_for_version(
+            Path::new("/bin/echo"),
+            &["tool 1.2.3"],
+            Path::new("/"),
+            TOOL_TIMEOUT,
+        );
         assert_eq!(says, Ok(Some("1.2.3".to_owned())));
-        let fails = run_for_version(Path::new("/bin/false"), &[]);
+        let fails = run_for_version(Path::new("/bin/false"), &[], Path::new("/"), TOOL_TIMEOUT);
         assert!(fails.is_err());
+    }
+
+    /// Writes an executable shell script, the stand-in for a tool or a shim of a manager.
+    #[cfg(unix)]
+    fn write_script(path: &Path, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(path.parent().expect("a folder")).expect("create the folder");
+        std::fs::write(path, format!("#!/bin/sh\n{body}\n")).expect("write the script");
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+            .expect("make it executable");
+    }
+
+    /// The names and versions in what a probe found.
+    #[cfg(unix)]
+    fn names(found: &[ToolchainInfo]) -> Vec<&str> {
+        found.iter().map(|tool| tool.name.as_str()).collect()
+    }
+
+    // Mistake caught: a probe that leaves a version manager its means to install, so that reading
+    // the toolchains downloads tools onto the machine (a shim of mise took 33 s doing so), or that
+    // runs the tool in the folder of a project, whose files choose the version to install.
+    #[test]
+    #[cfg(unix)]
+    #[cfg_attr(miri, ignore)]
+    fn a_version_manager_is_run_with_installing_off_and_outside_any_project() {
+        let root = tempfile::tempdir().expect("temp dir");
+        let marks = root.path().join("marks");
+        let system = root.path().join("system");
+        std::fs::create_dir_all(&marks).expect("create the marks");
+        std::fs::create_dir_all(&system).expect("create the system folder");
+        // What a shim of a manager does: it installs the version it is asked for unless every
+        // switch that stops it is set, and runs in whatever folder it is started in.
+        let shim = format!(
+            r#"if [ "$MISE_AUTO_INSTALL" != false ] || [ "$MISE_EXEC_AUTO_INSTALL" != false ] \
+    || [ "$MISE_NOT_FOUND_AUTO_INSTALL" != false ] || [ "$MISE_OFFLINE" != 1 ] \
+    || [ "$RUSTUP_AUTO_INSTALL" != 0 ]; then
+  echo installed > "{marks}/installed"
+fi
+pwd > "{marks}/directory"
+echo v22.1.0"#,
+            marks = marks.display()
+        );
+        let shims = root.path().join("mise/shims");
+        write_script(&shims.join("node"), &shim);
+
+        let mut report = InventoryReport::default();
+        let found = probe_toolchains(&mut report, shims.as_os_str(), &system, LIMITS);
+
+        assert_eq!(names(&found), vec!["node"], "{:?}", report.diagnostics);
+        assert!(
+            !marks.join("installed").exists(),
+            "the manager was left able to install"
+        );
+        let ran_in = std::fs::read_to_string(marks.join("directory")).expect("the shim ran");
+        assert_eq!(
+            Path::new(ran_in.trim()).canonicalize().expect("a folder"),
+            system.canonicalize().expect("a folder"),
+            "the tool did not run in the folder it was given"
+        );
+    }
+
+    // Mistake caught: the shims of a manager that installs when they run and has no switch to stop
+    // it run all the same, or left out without a word, so that a missing tool has no explanation.
+    #[test]
+    #[cfg(unix)]
+    #[cfg_attr(miri, ignore)]
+    fn shims_that_cannot_be_told_not_to_install_are_not_run_and_are_reported() {
+        let root = tempfile::tempdir().expect("temp dir");
+        let marks = root.path().join("marks");
+        std::fs::create_dir_all(&marks).expect("create the marks");
+        let tool = |name: &str, mark: &str| {
+            format!(
+                "touch \"{marks}/{mark}\"\necho {name} 1.2.3",
+                marks = marks.display()
+            )
+        };
+        let proto = root.path().join("home/.proto/shims");
+        let volta = root.path().join("home/.volta/bin");
+        let plain = root.path().join("bin");
+        write_script(&proto.join("node"), &tool("node", "proto"));
+        write_script(&volta.join("python"), &tool("python", "volta"));
+        write_script(&plain.join("git"), &tool("git", "plain"));
+        let path = std::env::join_paths([&proto, &volta, &plain]).expect("a search path");
+
+        let mut report = InventoryReport::default();
+        let found = probe_toolchains(&mut report, &path, root.path(), LIMITS);
+
+        assert_eq!(names(&found), vec!["git"]);
+        assert!(marks.join("plain").exists());
+        assert!(!marks.join("proto").exists(), "a shim of proto was run");
+        assert!(!marks.join("volta").exists(), "a shim of Volta was run");
+        assert!(
+            report
+                .diagnostics
+                .iter()
+                .any(|note| note.reason.contains("proto") && note.reason.contains("Volta")),
+            "{:?}",
+            report.diagnostics
+        );
+    }
+
+    // Mistake caught: tools that never answer holding the inventory for their timeouts added up
+    // (five seconds each), or a list cut short by the limit taken for the whole list, which the
+    // next inventory would report as tools that were removed.
+    #[test]
+    #[cfg(unix)]
+    #[cfg_attr(miri, ignore)]
+    fn the_tools_together_have_a_time_limit_and_a_list_cut_short_is_not_compared() {
+        let root = tempfile::tempdir().expect("temp dir");
+        let bin = root.path().join("bin");
+        for name in ["node", "python", "python3"] {
+            write_script(&bin.join(name), "exec sleep 30");
+        }
+        let limits = Limits {
+            tool: Duration::from_millis(300),
+            total: Duration::from_millis(500),
+        };
+
+        let started = Instant::now();
+        let mut report = InventoryReport::default();
+        let found = probe_toolchains(&mut report, bin.as_os_str(), root.path(), limits);
+
+        assert!(found.is_empty());
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "the tools were waited for one by one"
+        );
+        assert!(report.unreadable.contains(&InventoryPart::Toolchains));
     }
 
     // Mistake caught: the stubs of macOS's `/usr/bin` run without the developer tools, which opens

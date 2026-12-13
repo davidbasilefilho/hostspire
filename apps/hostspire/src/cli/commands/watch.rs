@@ -16,6 +16,7 @@ use crate::cli::error::CliError;
 use crate::cli::output::format::{self, name_of};
 use crate::cli::output::{self, Output, pad_left};
 use crate::collect::{Availability, Collected, Collector};
+use crate::daemon;
 use crate::model::{Metric, Reading};
 
 /// The readings of the stream, with the header of each and the width of its column. All together
@@ -100,7 +101,9 @@ pub fn run(ctx: &Context, args: &WatchArgs, out: &mut Output) -> Result<(), CliE
         .unwrap_or(config.sampling.interval_seconds)
         .max(1);
     let (style, clock) = (out.style(), out.clock());
-    let mut collector = Collector::new(config.collector_config());
+    let mut collector_config = config.collector_config();
+    collector_config.sampler.fps_helper = daemon::frame_rate_helper();
+    let mut collector = Collector::new(collector_config);
     // The first tick only measures: rates need two readings.
     let _ = collector.tick(OffsetDateTime::now_utc());
     thread::sleep(Duration::from_secs(u64::from(seconds)));

@@ -4,13 +4,17 @@
 //! window, so that starting the service never shows one. `hostspire service install` registers the
 //! copy of this program that it places in the data folder; nobody runs it by hand except to check
 //! its version.
+//!
+//! The service also starts it with one internal argument as the helper that reads the frame rate
+//! (see `hostspire::daemon::FRAME_RATE_ARGUMENT`). The helper is not a second service: it takes no
+//! lock and touches no data.
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 use std::io::Write;
 use std::process::ExitCode;
 
-use hostspire::daemon::{VERSION, run_service};
+use hostspire::daemon::{FRAME_RATE_ARGUMENT, VERSION, run_frame_rate_helper, run_service};
 use hostspire::exit::Exit;
 use hostspire::paths::Paths;
 
@@ -23,6 +27,9 @@ fn main() -> ExitCode {
             // A failure to write cannot be reported anywhere else, so it is left alone.
             let _ = writeln!(std::io::stdout(), "hostspired {VERSION}");
             return Exit::Success.into();
+        }
+        Some(argument) if argument == FRAME_RATE_ARGUMENT && arguments.next().is_none() => {
+            return run_frame_rate_helper().into();
         }
         Some(_) => return Exit::Usage.into(),
     }

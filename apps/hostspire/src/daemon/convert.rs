@@ -1,25 +1,14 @@
 //! From what the collector produces to what the store keeps.
 
-use crate::collect;
+use crate::collect::{self, grid};
 use crate::model::Metric;
 use crate::store::{SessionDetail, SessionRecord, SessionSeries, Track};
-
-/// The seconds between two points of a session series, which the tracker sets at 10 by default
-/// and the configuration does not change.
-const SERIES_SECONDS: u32 = 10;
-
-/// The most points a series can hold, so that a clock that jumped cannot make one huge.
-const MOST_POINTS: usize = 2_000_000;
-
-/// The most points that one metric of a stored series keeps. A session that is longer has its
-/// neighbouring points merged, so that a session of days costs what a session of hours does.
-const MOST_TRACK_POINTS: usize = 20_000;
 
 /// The record of a session that is over, as the store keeps it: the model's session, the stable
 /// identity of the program, the foreground time, the versions that surrounded it and its series.
 #[must_use]
 pub(super) fn session_record(record: &collect::SessionRecord) -> SessionRecord {
-    detailed(record, series(&record.series))
+    detailed(record, series(&record.series, record.series_seconds))
 }
 
 /// The record of a session that goes on: as [`session_record`] but without the series, which the
@@ -58,21 +47,30 @@ fn whole_seconds(seconds: f64) -> u64 {
     }
 }
 
-/// The points of a session as one track per metric on a regular grid, with a gap where a metric
-/// had no reading in a period. When a track would pass [`MOST_TRACK_POINTS`], the grid gets
-/// coarser for every track alike: each point is then the mean of the readings that it stands for.
-fn series(points: &[collect::SeriesPoint]) -> Option<SessionSeries> {
+/// The period of a series in whole seconds, which is what the store keeps: a period that is not a
+/// time, or is shorter than a second, counts as one second.
+fn whole_interval(seconds: f64) -> u32 {
+    if seconds.is_finite() && seconds >= 1.0 {
+        seconds.round() as u32
+    } else {
+        1
+    }
+}
+
+/// The points of a session as one track per metric on a regular grid of `seconds`, with a gap where
+/// a metric had no reading in a period. The tracker has already merged the points of a session that
+/// outgrew [`grid::MOST_POINTS`] and says the period they are on, so the grid here is its grid and
+/// nothing is merged twice; a point past the bound, which no tracker makes, is left out.
+fn series(points: &[collect::SeriesPoint], seconds: f64) -> Option<SessionSeries> {
     let first = points.first()?.at;
+    let interval = whole_interval(seconds);
     let mut columns: Vec<(Metric, Option<String>, Vec<Option<f64>>)> = Vec::new();
     for point in points {
-        let elapsed = (point.at - first).as_seconds_f64() / f64::from(SERIES_SECONDS);
-        if !elapsed.is_finite() || elapsed < 0.0 {
+        let Some(index) = grid::cell_of(first, point.at, f64::from(interval))
+            .filter(|index| *index < grid::MOST_POINTS)
+        else {
             continue;
-        }
-        let index = elapsed.round() as usize;
-        if index >= MOST_POINTS {
-            continue;
-        }
+        };
         for value in &point.values {
             let position = columns
                 .iter()
@@ -88,36 +86,14 @@ fn series(points: &[collect::SeriesPoint]) -> Option<SessionSeries> {
             column[index] = Some(value.value);
         }
     }
-    let longest = columns
-        .iter()
-        .map(|(_, _, readings)| readings.len())
-        .max()
-        .unwrap_or(0);
-    let merged = longest.div_ceil(MOST_TRACK_POINTS).max(1);
-    let seconds = SERIES_SECONDS.saturating_mul(u32::try_from(merged).unwrap_or(u32::MAX));
     Some(SessionSeries {
         start: first,
-        interval_seconds: seconds,
+        interval_seconds: interval,
         tracks: columns
             .into_iter()
-            .map(|(metric, label, readings)| Track::new(metric, label, &coarser(&readings, merged)))
+            .map(|(metric, label, readings)| Track::new(metric, label, &readings))
             .collect(),
     })
-}
-
-/// `readings` with every `merged` neighbours replaced by their mean, or by a gap when none of them
-/// had a reading.
-fn coarser(readings: &[Option<f64>], merged: usize) -> Vec<Option<f64>> {
-    if merged <= 1 {
-        return readings.to_vec();
-    }
-    readings
-        .chunks(merged)
-        .map(|group| {
-            let present: Vec<f64> = group.iter().flatten().copied().collect();
-            (!present.is_empty()).then(|| present.iter().sum::<f64>() / present.len() as f64)
-        })
-        .collect()
 }
 
 #[cfg(test)]
@@ -159,7 +135,7 @@ mod tests {
             point(20, Some(20.0), None),
             point(50, Some(50.0), Some(5.0)),
         ];
-        let series = series(&points).expect("a series");
+        let series = series(&points, 10.0).expect("a series");
         assert_eq!(series.start, points[0].at);
         assert_eq!(series.interval_seconds, 10);
         let track = |metric: Metric| {
@@ -180,32 +156,24 @@ mod tests {
         );
     }
 
-    // Mistake caught: the series of a session of days growing with its length, which makes each
-    // storing cost more than the one before, or a merge that shifts the readings in time or turns
-    // a gap into a zero.
+    // Mistake caught: points that the tracker merged being laid on a ten second grid, which
+    // stretches a session of days to twice its length and puts every reading in the wrong place,
+    // or a stored period that is not the one the points are on.
     #[test]
-    fn a_long_session_keeps_at_most_twenty_thousand_points_that_are_means_of_neighbours() {
-        let points: Vec<SeriesPoint> = (0..45_000_i64)
-            .map(|index| {
-                // A gap in every third period of the second metric, and a repeating cpu value.
-                let gpu = (index % 3 != 0).then_some(50.0);
-                point(index * 10, Some((index % 3) as f64 * 30.0), gpu)
-            })
-            .collect();
+    fn points_that_were_merged_keep_the_period_they_are_on() {
+        let points = [
+            point(0, Some(10.0), None),
+            point(20, Some(20.0), None),
+            point(60, Some(40.0), None),
+        ];
 
-        let series = series(&points).expect("a series");
+        let series = series(&points, 20.0).expect("a series");
 
-        assert_eq!(series.interval_seconds, 30, "three points are one");
-        let track = |metric: Metric| {
-            series
-                .tracks
-                .iter()
-                .find(|track| track.metric == metric)
-                .expect("a track")
-        };
-        assert_eq!(track(Metric::CpuUtil).values.len(), 15_000);
-        assert_eq!(track(Metric::CpuUtil).reading(0), Some(30.0));
-        assert_eq!(track(Metric::CpuUtil).reading(14_999), Some(30.0));
-        assert_eq!(track(Metric::GpuUtil).reading(7), Some(50.0));
+        assert_eq!(series.interval_seconds, 20);
+        let track = &series.tracks[0];
+        assert_eq!(
+            (0..4).map(|index| track.reading(index)).collect::<Vec<_>>(),
+            vec![Some(10.0), Some(20.0), None, Some(40.0)]
+        );
     }
 }

@@ -26,12 +26,16 @@
 //! # Passive
 //!
 //! Nothing here starts a thread, sets a timer, sleeps or retries. The caller's supervisor decides
-//! when to call, and time enters as an argument so that tests run on any system.
+//! when to call, and time enters as an argument so that tests run on any system. The one thing
+//! that runs beside the caller is the frame rate helper, a process that [`hostspire_platform`]
+//! starts and replaces by itself when the sampler is given a program for it
+//! ([`CollectorConfig::sampler`]).
 
 pub mod classify;
 pub mod collector;
 pub mod config;
 pub mod games;
+pub(crate) mod grid;
 pub mod inventory;
 mod known;
 pub mod metrics;

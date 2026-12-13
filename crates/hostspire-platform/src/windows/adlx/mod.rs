@@ -1,85 +1,42 @@
-//! Frames per second of the application drawing in exclusive full screen, from the AMD driver.
+//! Frames per second of the application that is drawing, from the AMD driver.
 //!
-//! The driver offers no frame rate for windowed or borderless applications (vendor header
-//! `IPerformanceMonitoring.h`), so even while this source works it usually has no reading. The
-//! driver samples only while tracking is on, and that leaks handles inside the vendor library, so
-//! tracking is off until the caller asks for it with [`crate::Sampler::set_fps_tracking`]; the
-//! collector of hostspire does while a game that has a session open is in the foreground, and at
-//! most once every ten seconds, because the library leaks handles at each change.
+//! The vendor header (`IPerformanceMonitoring.h`) describes the frame rate for applications in
+//! exclusive full screen, yet the driver was measured to report a plausible one for a game in a
+//! borderless window too. Which applications it follows is the driver's own business, so a tick
+//! without a reading is normal, and nothing here assumes a display mode.
+//!
+//! The driver samples only while tracking is on, and the vendor library leaks about four handles a
+//! second while it does. A process cannot take them back, so this library is never loaded in the
+//! service: it is loaded in a helper process that the service starts while a game that has a
+//! session open is in the foreground, and replaces every ten minutes, which frees what the old one
+//! leaked (see `crate::fps`). This module is the reading side of that helper.
 
 mod ffi;
 
-use std::sync::Mutex;
-
 use ffi::Adlx;
 
-use crate::source::{Context, Source};
-use crate::types::{Observation, Quantity, SourceStatus};
+use crate::fps::FrameRate;
 
-const NAME: &str = "amd.adlx";
-const PROVIDES: &[Quantity] = &[Quantity::Fps];
-
-/// Accepts what a display can plausibly run at; anything else is a glitch, not a reading.
-pub(crate) fn plausible(fps: i32) -> Option<f64> {
-    (1..=2_000).contains(&fps).then(|| f64::from(fps))
+/// Whether the library that gives the frame rate is on this machine, which the service asks before
+/// it starts a helper that could not work.
+pub(crate) fn installed() -> Result<(), String> {
+    ffi::library_path().map(|_| ())
 }
 
-/// ADLX as a source of readings.
-pub(crate) struct FpsSource {
-    state: Result<&'static Mutex<Adlx>, String>,
-    tracking: bool,
+/// The frame rate, read from the library with tracking on.
+struct Reader {
+    adlx: Adlx,
 }
 
-impl FpsSource {
-    /// Opens the library; a machine without it gets a source that says why.
-    pub(crate) fn new() -> FpsSource {
-        FpsSource {
-            state: ffi::shared().as_ref().map_err(Clone::clone),
-            tracking: false,
-        }
+impl FrameRate for Reader {
+    fn read(&mut self) -> Result<Option<i32>, String> {
+        self.adlx.frames_per_second()
     }
 }
 
-impl Source for FpsSource {
-    fn set_fps_tracking(&mut self, on: bool) {
-        if let Ok(shared) = &self.state
-            && let Ok(mut adlx) = shared.lock()
-        {
-            self.tracking = adlx.set_tracking(on).is_ok() && on;
-        }
-    }
-
-    fn read(&mut self, context: &mut Context, out: &mut Vec<Observation>) -> SourceStatus {
-        let shared = match &self.state {
-            Ok(shared) => shared,
-            Err(reason) => return SourceStatus::unavailable(NAME, PROVIDES, reason.clone()),
-        };
-        if !self.tracking {
-            return SourceStatus::unavailable(
-                NAME,
-                PROVIDES,
-                "frame rate tracking is turned on while a game that has a session open is in the foreground, and off now",
-            );
-        }
-        let Ok(adlx) = shared.lock() else {
-            return SourceStatus::unavailable(
-                NAME,
-                PROVIDES,
-                "the AMD ADLX library is unusable after an earlier failure",
-            );
-        };
-        match adlx.frames_per_second() {
-            Ok(fps) => {
-                // The driver reports the frame rate of the system, not of one adapter; it is
-                // tied to the only GPU when there is one.
-                let label = context.gpus.only();
-                out.extend(
-                    fps.and_then(plausible)
-                        .and_then(|fps| Observation::new(Quantity::Fps, label, fps)),
-                );
-                SourceStatus::working(NAME, PROVIDES)
-            }
-            Err(reason) => SourceStatus::unavailable(NAME, PROVIDES, reason),
-        }
-    }
+/// Loads the library and turns tracking on, until the reader is dropped.
+pub(crate) fn reader() -> Result<Box<dyn FrameRate>, String> {
+    let mut adlx = Adlx::open()?;
+    adlx.set_tracking(true)?;
+    Ok(Box::new(Reader { adlx }))
 }

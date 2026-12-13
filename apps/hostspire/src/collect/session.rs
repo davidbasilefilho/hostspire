@@ -2,7 +2,8 @@
 //!
 //! The model's [`Session`] holds what every consumer needs: the activity, the times, the outcome
 //! and the statistics. A [`SessionRecord`] holds that and what the design asks a session to keep
-//! beyond it: foreground time apart from total time, the series every 10 s, the stable identity
+//! beyond it: foreground time apart from total time, the series every 10 s (coarser for a long
+//! session, which keeps at most 20 000 points of each metric), the stable identity
 //! of the program and what surrounded the session. [`SessionRecord::to_model`] gives the model's
 //! view.
 
@@ -57,7 +58,8 @@ pub struct SeriesValue {
 /// The main metrics of a session over one period of the series.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SeriesPoint {
-    /// The end of the period.
+    /// The end of the period. A point that stands for several merged periods (see
+    /// [`SessionRecord::series_seconds`]) is dated at the end of the first of them.
     #[serde(with = "time::serde::rfc3339")]
     pub at: OffsetDateTime,
     /// The mean of each main metric that was read in the period.
@@ -94,8 +96,14 @@ pub struct SessionRecord {
     /// Statistics cover the time since the session was recognised, never the time before it,
     /// when nothing was measured for it.
     pub stats: Vec<SeriesStats>,
-    /// The main metrics every 10 s for as long as the session.
+    /// The main metrics every [`series_seconds`](SessionRecord::series_seconds) for as long as the
+    /// session, with at most 20 000 points of each metric: a session that outgrows that has its
+    /// neighbouring points merged. A session that is only looked at (see
+    /// [`Tracker::open_progress`](crate::collect::Tracker::open_progress)) has none.
     pub series: Vec<SeriesPoint>,
+    /// The time between two points of the series: 10 s to begin with, doubled each time the
+    /// points were merged to keep to the bound.
+    pub series_seconds: f64,
     /// What surrounded the session.
     pub context: Context,
 }

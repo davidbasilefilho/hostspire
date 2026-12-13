@@ -37,8 +37,8 @@ impl TickSource for Sampler {
     }
 }
 
-/// The least time between two changes of frame rate tracking, in seconds: the driver leaks a
-/// handle each time it is switched, so it is not switched at every flicker of the foreground.
+/// The least time between two changes of frame rate tracking, in seconds: each change starts or
+/// ends a helper process, so tracking is not switched at every flicker of the foreground.
 const FPS_CHANGE_SECONDS: i64 = 10;
 
 /// How the collector behaves.
@@ -282,6 +282,14 @@ impl<S: TickSource> Collector<S> {
     pub fn open_sessions(&self) -> Vec<SessionRecord> {
         self.tracker.open_sessions()
     }
+
+    /// The sessions that are open now, without their series: what a caller that reports progress
+    /// every minute needs, at a cost that does not grow with the time the sessions last. The
+    /// series of a session comes with it when it closes, or from [`Collector::open_sessions`].
+    #[must_use]
+    pub fn open_progress(&self) -> Vec<SessionRecord> {
+        self.tracker.open_progress()
+    }
 }
 
 #[cfg(test)]
@@ -448,9 +456,51 @@ mod tests {
         }
     }
 
+    // Mistake caught: a progress report that still carries the series (its cost grows with every
+    // minute of the session), or one that drops more than the series (statistics, times, outcome).
+    #[test]
+    fn the_progress_of_open_sessions_is_the_sessions_without_their_series() {
+        let ticks: VecDeque<Tick> = (0..50)
+            .map(|_| Tick {
+                elapsed: None,
+                observations: vec![
+                    Observation::new(Quantity::CpuUtil, None, 10.0).expect("finite"),
+                ],
+                processes: app(),
+                foreground: Some(Foreground {
+                    pid: 10,
+                    name: String::new(),
+                }),
+                logical_cores: 8,
+                sources: Vec::new(),
+            })
+            .collect();
+        let mut collector = Collector::with_source(
+            Script::of(ticks),
+            CollectorConfig::default(),
+            Box::new(Fake),
+            GameLibrary::default(),
+            Redactor::default(),
+        );
+        for second in 0..50 {
+            let _ = collector.tick(OffsetDateTime::UNIX_EPOCH + Duration::seconds(second * 2));
+        }
+
+        let mut full = collector.open_sessions();
+        assert_eq!(full.len(), 1);
+        assert!(
+            !full[0].series.is_empty(),
+            "the session has a series to leave out"
+        );
+        for record in &mut full {
+            record.series.clear();
+        }
+        assert_eq!(collector.open_progress(), full);
+    }
+
     // Mistake caught: frame rate never turned on (nothing called it), turned on for a game that
-    // is not in front, or switched at every flicker of the foreground, which leaks a handle of
-    // the driver each time.
+    // is not in front, or switched at every flicker of the foreground, which starts and ends a
+    // helper process each time.
     #[test]
     fn frame_rate_follows_a_game_in_front_and_changes_at_most_once_every_ten_seconds() {
         let folder = r"C:\Steam\steamapps\common\Example Game";

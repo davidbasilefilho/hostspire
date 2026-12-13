@@ -44,7 +44,9 @@ pub struct ActivityConfig {
     /// session is dated back to the launch when the launch was this close. The default is two
     /// minutes.
     pub launch_seconds: f64,
-    /// The time between two points of the series stored with a session. The default is 10 s.
+    /// The time between two points of the series stored with a session. The default is 10 s. A
+    /// session that would pass 20 000 points of a metric has its neighbouring points merged and
+    /// its own period doubled, as often as it takes, so this is where each session starts.
     pub series_seconds: f64,
 }
 

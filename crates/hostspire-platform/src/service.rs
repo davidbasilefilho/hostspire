@@ -400,6 +400,9 @@ mod tests {
                 let _: fn() -> crate::GameRoots = $os::game_roots;
                 let _: fn(&str) -> Result<crate::SessionEnd, crate::SessionError> =
                     $os::wait_for_session_end;
+                let _: fn() -> Result<Box<dyn crate::fps::FrameRate>, String> = $os::frame_rate;
+                let _: fn() -> Result<(), String> = $os::frame_rate_support;
+                let _: fn() -> Option<PathBuf> = $os::probe_directory;
                 let _: fn(&ServiceSpec) -> Result<String, ServiceError> =
                     <$os::service::System as Mechanism>::registration;
                 let _: fn(&ServiceSpec) -> Result<InstallOutcome, ServiceError> =

@@ -11,12 +11,16 @@
 //! or retry, because the caller's supervisor owns all of that. Two functions wait, and say so:
 //! [`wait_for_end`] blocks until the session ends, on a thread that the caller owns, and stopping
 //! the service on macOS waits up to 30 s for launchd to let go of the agent, because loading it
-//! again before then fails.
+//! again before then fails. The one exception is the frame rate, which the caller asks for by
+//! naming a helper program in [`SamplerConfig`]: while tracking is on, the sampler keeps that
+//! program running as a process of its own, with a thread that reads what it says, replaces it
+//! and restarts it after a failure; see [`FpsHelper`].
 
 mod boot;
 mod command;
 mod events;
 mod executable;
+mod fps;
 mod games;
 mod handles;
 mod identity;
@@ -66,6 +70,7 @@ compile_error!("hostspire-platform supports Windows, Linux and macOS");
 pub use boot::boot_time;
 pub use events::{EventClass, EventRead, Level, RawEvent, read_events};
 pub use executable::{ExecutableInfo, executable_info, is_wine_loader};
+pub use fps::{FpsHelper, FpsHelperError, run_fps_helper};
 pub use games::{GameRoots, game_roots};
 pub use handles::open_handle_count;
 pub use identity::{Identity, identity};
