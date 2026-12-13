@@ -48,7 +48,7 @@ pub fn init_daemon(paths: &Paths, config: &Config) {
     let keep = usize::try_from(config.logging.keep_days).unwrap_or(usize::MAX);
     // The folder is created here so that a failure is a fallback, not a missing log. Only the user
     // opens it, which also closes the files in it.
-    let folder = create_private_dir(&paths.log_dir());
+    let folder = create_private_dir(paths.log_dir());
     let appender = RollingFileAppender::builder()
         .rotation(Rotation::DAILY)
         .filename_prefix(FILE_PREFIX)
