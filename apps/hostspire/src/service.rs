@@ -292,9 +292,13 @@ pub fn stop(paths: &Paths) -> Result<(), Error> {
 ///
 /// As [`stop`] and [`start`].
 pub fn restart(paths: &Paths) -> Result<(), Error> {
-    let _ = hold();
+    let held = hold();
     let _ = stop_instance(paths);
-    Ok(hostspire_platform::restart(NAME)?)
+    let result = hostspire_platform::restart(NAME);
+    if result.is_err() && held {
+        let _ = hostspire_platform::start(NAME);
+    }
+    Ok(result?)
 }
 
 /// Compares the registration with what this version would write and says whether the service

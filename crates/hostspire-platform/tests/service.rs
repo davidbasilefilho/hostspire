@@ -18,7 +18,8 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use hostspire_platform::{
     InstallOutcome, Registration, RunState, Sampler, SamplerConfig, ServiceError, ServiceSpec,
-    install, replace_executable, restart_self, restore_executable, start, status, stop, uninstall,
+    hold, install, replace_executable, restart_self, restore_executable, start, status, stop,
+    uninstall,
 };
 
 const NAME: &str = "hostspire-conformance-test";
@@ -295,20 +296,30 @@ fn the_real_mechanism_follows_the_registration_contract() {
         !now.is_empty() && now.iter().all(|pid| !before.contains(pid))
     });
 
-    // A scheduled task that is disabled while its instance runs says `Disabled` and still runs
-    // the program: the status goes by the instances, and the stop that follows ends it.
+    // Holding a service leaves the program running. Windows, which would start it every minute, does
+    // not start it again after it ends, until `start`; the other systems have nothing to hold. The
+    // status goes by the instances, because a task that is disabled while one runs says `Disabled`.
+    assert_eq!(hold(NAME).expect("hold"), cfg!(windows));
+    assert!(!hold(NAME).expect("hold again"), "it is held already");
+    assert_eq!(
+        run_state(&spec),
+        RunState::Running,
+        "a service that is held goes on running"
+    );
     #[cfg(windows)]
     {
-        let disabled = Command::new("schtasks.exe")
-            .args(["/Change", "/TN", NAME, "/DISABLE"])
-            .output()
-            .expect("schtasks starts");
-        assert!(disabled.status.success(), "the task is disabled");
-        assert_eq!(
-            run_state(&spec),
-            RunState::Running,
-            "a disabled task whose instance runs is running"
+        for pid in sleepers(&mut sampler) {
+            kill(pid);
+        }
+        std::thread::sleep(Duration::from_secs(75));
+        assert!(
+            sleepers(&mut sampler).is_empty(),
+            "a service that is held is not started by its trigger"
         );
+        start(NAME).expect("start after the hold");
+        wait_until("the program to run after the hold", PATIENCE, || {
+            run_state(&spec) == RunState::Running
+        });
     }
 
     // Stop cleanly and stay stopped.

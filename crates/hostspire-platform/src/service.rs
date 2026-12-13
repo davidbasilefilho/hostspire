@@ -339,7 +339,7 @@ pub fn stop(name: &str) -> Result<(), ServiceError> {
 /// [`ServiceError::Tool`] when the system refuses. Nothing registered is not an error.
 pub fn hold(name: &str) -> Result<bool, ServiceError> {
     validate_name(name)?;
-    os::System::hold(name)
+    os::service::System::hold(name)
 }
 
 /// Stops the service if it runs, then starts it. Not for the service itself: stopping it ends the
