@@ -60,7 +60,7 @@ Nothing runs twice for the same content. `validated.sh` finds proof that a Git t
 |---|---|---|
 | Pull request into `dev`, code changed | `pull-request`, `changes`, `check`, `build` on Windows, Linux and macOS, `validation`; `miri` and `asan` on the three systems when anything outside `apps/` and documentation changed | A newer commit cancels the older run of the same pull request. Each `build` restores and saves the build cache of the pull request, and uploads its release binary as a test build for 3 days; nothing from a pull request is published |
 | Pull request into `dev`, documentation only (`docs/`, `AGENTS.md`) | `pull-request`, `changes`, `validation` | The required checks still report, and the version rule does not apply |
-| Pull request edited (title, description, base) | `pull-request` | It never cancels or reruns builds. The skipped gate is named `validation (not run on an edit)`, so it cannot stand in for the build result |
+| Pull request edited (title, description, base) | `pull-request` | It is a workflow of its own, so it never cancels, reruns or hides the builds: for a required check GitHub reads only the newest run of a workflow |
 | Pull request from `dev` into `main` | `pull-request`, `changes`, `validation` | `dev` already validated this tree. With no proof, everything runs |
 | Push to `dev`: squash of a pull request that was up to date | `lookup`, `plan`, `package` for six targets, `attest`, `release`, `binstall`; `crates` when `CRATES_PUBLISH_ENABLED` is true; `cache` on three systems when `Cargo.lock`, a `Cargo.toml`, `mise.toml` or `mise.lock` changed | The pre-release `0.Y.Z-dev.N` |
 | Push to `dev`: no proof for the tree | the same, after `validation` | |
