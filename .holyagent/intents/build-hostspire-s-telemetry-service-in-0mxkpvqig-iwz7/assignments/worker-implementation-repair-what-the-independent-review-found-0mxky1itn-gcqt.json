@@ -5,7 +5,7 @@
   "roleTask": "Worker.implementation",
   "slug": "repair-what-the-independent-review-found",
   "objective": "Repair what the independent review found in hostspire's platform access and activity tracking",
-  "state": "Ready",
+  "state": "Running",
   "scope": [
     "The findings B1 to B4, M1 to M14 and the low ones of the review, with the decisions the root sends"
   ],
@@ -47,5 +47,10 @@
   "dependencies": [],
   "independentFrom": [],
   "followUpOf": "assignment-0mxkpvrax-6gld",
+  "specialist": {
+    "model": "sonnet",
+    "effort": "xhigh",
+    "startedAt": "2026-12-13T00:55:41.019Z"
+  },
   "createdAt": "2026-12-12T21:45:28.715Z"
 }
