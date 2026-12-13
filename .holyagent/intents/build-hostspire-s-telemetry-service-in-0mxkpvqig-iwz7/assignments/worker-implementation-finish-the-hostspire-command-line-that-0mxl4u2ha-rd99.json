@@ -42,6 +42,7 @@
   "independentFrom": [],
   "followUpOf": "assignment-0mxkv3a95-2o99",
   "specialist": {
+    "agentId": "ac228adb42ce5348b",
     "model": "sonnet",
     "effort": "xhigh",
     "startedAt": "2026-12-13T00:55:38.255Z"
