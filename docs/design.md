@@ -35,7 +35,7 @@ Two packages and no more until a real need appears. Parsing of system output is 
 - CPU: total and per core utilisation, frequency; load average where it exists.
 - Memory and swap: used, available, total.
 - Disk: read and write throughput, free space per volume (free space every minute).
-- Network: received and sent throughput, total only.
+- Network: received and sent throughput, the total of the physical interfaces only.
 - GPU: utilisation, VRAM used, temperature, power, clocks, fan, hot spot. Sources: NVML for NVIDIA; the AMD driver library (`atiadlxx.dll`, ADL PMLog) on Windows; `amdgpu` hwmon and sysfs on Linux; Windows performance counters as the vendor-neutral fallback and for per-process GPU use.
 - Sensors: Linux `hwmon` including CPU temperature and power where readable; macOS through `sysinfo` components. Windows exposes no CPU temperature, voltage or package power to a program without a kernel driver, so there they are reported as unavailable. No other monitoring program is required or read.
 - Battery when present.
@@ -61,7 +61,7 @@ Detection decides *whether* something is recorded; a category only describes it:
 
 A process tree is one activity: a `cargo build` with twenty `rustc` children is one build, and a browser with fifty processes is one application. Several activities can run at once, and each is measured on its own. A program keeps a stable identity across sessions, updates and restarts, so its history adds up.
 
-A session opens when an activity becomes substantial, dated back to when it began, tolerates gaps up to a grace period (default 15 s, and 5 minutes for a program that stays open in the background), and records its foreground time apart from its total time. It stores:
+A session opens when an activity becomes substantial, dated back to when it began, tolerates gaps up to a grace period (default 15 s, and 5 minutes for a program that stays open in the background), and records its foreground time apart from its total time, which counts only while the program runs. It stores:
 
 - duration and, per metric, count, mean, min, max and p95, plus the activity's own CPU, memory and GPU;
 - a time series of the main metrics every 10 s, kept as long as the session, so a long play session can be examined from start to end;
@@ -83,7 +83,7 @@ Events carry a stable deduplication key, so re-reading a log never duplicates th
 
 ## Storage and retention
 
-Raw samples are kept for 7 days, minute rollups for 400 days; inventory, sessions with their 10 s series, and events are kept. Rollups store count, sum, min and max so that they can be merged into longer periods without error. Migrations are forward only and a newer schema is refused with a clear message.
+Raw samples are kept for 7 days, minute rollups for 400 days; inventory, sessions with their 10 s series, and events are kept. Rollups store count, sum, min and max so that they can be merged into longer periods without error. Migrations are forward only and a newer schema is refused with a clear message. The first release that changes the schema must therefore keep a copy of the database before it migrates, and put it back when its update is undone: the previous version could not open the new one.
 
 ## Synchronisation
 
@@ -130,7 +130,7 @@ Everything the daemon does continuously is a job: sampling, process tracking, st
 
 1. **Start:** take the single instance lock, load the configuration, open and migrate storage, note how the previous run ended, start the jobs. A second instance exits with its own code and changes nothing.
 2. **Run:** write a heartbeat, publish the state of every job.
-3. **Stop:** one path for Ctrl+C, `SIGTERM`, Windows session end and `service stop`. Cancel the jobs, let each finish, close open sessions, save, mark the shutdown as clean. The whole stop takes at most 10 s, after which it exits and the next start recovers what was left.
+3. **Stop:** one path for Ctrl+C, `SIGTERM`, Windows session end and `service stop`, which asks the daemon through a request in its data folder before the system ends it, because a Windows program without a console hears no signal. Cancel the jobs, let each finish, close open sessions, save, mark the shutdown as clean. The whole stop takes at most 10 s, or 4 s when Windows ends the session, which waits no longer. After that it exits and the next start recovers what was left.
 
 Exit codes are fixed and documented: success, failure, wrong usage, invalid configuration, already running, storage unavailable. Only a failure leads to a restart by the system.
 
