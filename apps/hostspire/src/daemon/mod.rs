@@ -660,7 +660,8 @@ async fn lifecycle(
     }
 }
 
-/// [`give_up`] for the updater of a run, off the threads that run async code.
+/// [`give_up`] for the updater of a run, off the threads that run async code. A fault of the disk takes
+/// nothing back: the start is only not counted.
 async fn give_up_unless_the_disk(of_the_disk: bool, updater: Option<&Arc<Updater>>) -> bool {
     let Some(updater) = updater else {
         return false;

@@ -553,7 +553,9 @@ mod tests {
     fn the_helper_ends_when_its_input_closes() {
         let (input, hang_up) = io::pipe().expect("a pipe");
         let (then, went_on) = mpsc::channel::<()>();
-        let ended = watch_input(input, move || drop(then.send(())));
+        let ended = watch_input(input, move || {
+            let _ = then.send(());
+        });
         let (done, finished) = mpsc::channel::<()>();
         let worker = thread::spawn(move || {
             let mut output = Vec::new();
