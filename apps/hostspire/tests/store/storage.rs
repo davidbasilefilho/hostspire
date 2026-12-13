@@ -454,6 +454,8 @@ fn retention_is_configurable_and_removes_only_old_samples_and_rollups() {
     let report = store.prune(now, &defaults).unwrap();
     assert_eq!((report.sample_blocks, report.rollup_blocks), (3, 1));
     assert_eq!(kept(&store), (2, 4));
+    // Nothing synchronises here, so only this keeps what waits for it from growing for ever.
+    assert_eq!(count(&dir.db(), "rollup_pending"), 4);
 
     let custom = RetentionPolicy {
         raw: Duration::hours(2),

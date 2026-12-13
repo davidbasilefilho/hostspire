@@ -67,6 +67,11 @@ impl Store {
             "DELETE FROM rollup_block WHERE day <= ?1",
             [rollups_before.saturating_sub(DAY_MS)],
         )?;
+        // Without synchronisation nothing else ever takes these away.
+        tx.execute(
+            "DELETE FROM rollup_pending WHERE hour <= ?1",
+            [rollups_before.saturating_sub(HOUR_MS)],
+        )?;
         tx.commit()?;
         Ok(PruneReport {
             sample_blocks: sample_blocks as u64,

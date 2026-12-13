@@ -288,9 +288,9 @@ fn process_names_and_project_names_leave_the_machine_only_when_enabled() {
                 ],
             )])
             .unwrap();
-        store
-            .record_session(&session(1, Some(at(3, 20, 0)), Some("secret-project")))
-            .unwrap();
+        let mut build = session(1, Some(at(3, 20, 0)), Some("secret-project"));
+        build.detail.program = "build:secret-project:cargo".to_owned();
+        store.record_session(&build).unwrap();
         store
     };
 
@@ -301,6 +301,11 @@ fn process_names_and_project_names_leave_the_machine_only_when_enabled() {
         .unwrap();
     let json = serde_json::to_string(&private.hours[0].document).unwrap();
     assert!(!json.contains("secret"), "{json}");
+    let program = &private.hours[0].session_details[0].detail.program;
+    assert_eq!(
+        program, "build:?:cargo",
+        "the identity names the project too"
+    );
     assert!(json.contains("cpu.util"));
     assert_eq!(private.hours[0].document.minutes[0].series.len(), 1);
 

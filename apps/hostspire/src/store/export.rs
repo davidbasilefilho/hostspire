@@ -200,6 +200,7 @@ fn hour_document(
         let mut record = record_from_row(row)?;
         if !options.include_projects {
             record.session.activity.project = None;
+            record.detail.program = without_project(record.detail.program);
         }
         let series: Option<Vec<u8>> = row.get("series")?;
         record.detail.series = series
@@ -232,6 +233,18 @@ fn hour_document(
         },
         session_details,
     })
+}
+
+/// The identity of a build, `build:<project>:<tool>`, with the project unknown. Any other identity holds
+/// no project and stays.
+fn without_project(program: String) -> String {
+    match program
+        .strip_prefix("build:")
+        .and_then(|rest| rest.rsplit_once(':'))
+    {
+        Some((_, tool)) => format!("build:?:{tool}"),
+        None => program,
+    }
 }
 
 /// Clears everything of the hour from the pending state, so it is exported exactly once.
