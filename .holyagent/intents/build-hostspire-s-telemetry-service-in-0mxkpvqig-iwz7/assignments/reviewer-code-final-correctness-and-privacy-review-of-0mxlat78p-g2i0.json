@@ -33,6 +33,7 @@
   ],
   "followUpOf": "assignment-0mxl4u6ov-iyzl",
   "specialist": {
+    "agentId": "aa9692979ca6e2a86",
     "model": "sonnet",
     "effort": "xhigh",
     "startedAt": "2026-12-13T03:42:55.466Z"
