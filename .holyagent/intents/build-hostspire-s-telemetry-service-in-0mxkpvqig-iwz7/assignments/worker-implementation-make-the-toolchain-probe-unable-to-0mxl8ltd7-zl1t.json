@@ -1,0 +1,58 @@
+{
+  "id": "assignment-0mxl8ltd7-zl1t",
+  "intentId": "intent-0mxkpvqig-iwz7",
+  "intentRevision": 2,
+  "roleTask": "Worker.implementation",
+  "slug": "make-the-toolchain-probe-unable-to",
+  "objective": "Make the toolchain probe unable to change the machine, keep the frame rate without its handle leak, and bound the series of a session",
+  "state": "Running",
+  "scope": [
+    "The first two defects were seen on a real Windows machine with a build of commit cfd76d7; the third was found by review"
+  ],
+  "constraints": [
+    "Write code and run rustfmt on your own files only. Nothing is compiled, linted or tested on this machine, and nothing that starts mise, npx, ctx7 or node runs here: CI does it and the root sends back its errors",
+    "Another writer works in apps/hostspire/src/store, src/sync and src/model",
+    "No real product, path, user or machine detail in files or in the report"
+  ],
+  "criteria": [
+    {
+      "text": "Reading the toolchains never installs, updates or configures anything: a version manager is asked with its automatic installation off and without the network, or is left out, and a probe runs outside any project folder",
+      "blocking": true,
+      "dimension": "behavior"
+    },
+    {
+      "text": "The handles of the service do not grow with the time a game is played, and the frame rate is still read; a helper that dies, hangs or is missing costs only the frame rate",
+      "blocking": true,
+      "dimension": "behavior"
+    },
+    {
+      "text": "Collect keeps at most 20 000 points per metric of an open session and offers Collector::open_progress(), the open sessions without their series, which the sampling job uses for its updates each minute",
+      "blocking": true,
+      "dimension": "behavior"
+    },
+    {
+      "text": "A test with a fake version manager on PATH fails if the probe lets it install; a test with a fake helper covers its restart, its silence and its end; a long session keeps its bound",
+      "blocking": true,
+      "dimension": "tests"
+    }
+  ],
+  "evidence": [
+    "What changed with file and test, how long a helper lives and why, and what could not be checked without the hardware"
+  ],
+  "ownershipPaths": [
+    "crates/hostspire-platform",
+    "apps/hostspire/src/collect",
+    "apps/hostspire/src/bin/hostspired.rs",
+    "apps/hostspire/src/daemon"
+  ],
+  "dependencies": [],
+  "independentFrom": [],
+  "followUpOf": "assignment-0mxky1itn-gcqt",
+  "specialist": {
+    "agentId": "a798836d9f81b3302",
+    "model": "sonnet",
+    "effort": "xhigh",
+    "startedAt": "2026-12-13T02:41:11.659Z"
+  },
+  "createdAt": "2026-12-13T02:41:11.659Z"
+}
