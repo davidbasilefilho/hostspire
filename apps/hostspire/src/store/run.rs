@@ -21,11 +21,12 @@ const MACHINE_DOWN_KEY: &str = "hostspire:unclean-shutdown:";
 /// not a shutdown of the machine, so it never stands for one.
 const SERVICE_KILLED_KEY: &str = "hostspire:service-killed:";
 
-/// How long after the last heartbeat the system log may report the shutdown that stopped it.
+/// How long after the last heartbeat the system log may report the shutdown that stopped it, unless
+/// it dates the entry when the machine starts again, however much later that is.
 const REPORT_WINDOW: Duration = Duration::hours(24);
 
-/// How long after the boot an entry about the previous shutdown may still be dated: the log of the
-/// system writes it while the machine starts.
+/// How far from the boot an entry about the previous shutdown may be dated: the log of the system
+/// writes it while the machine starts.
 const BOOT_SLACK: Duration = Duration::minutes(5);
 
 /// How the previous run of the service ended.
@@ -74,22 +75,24 @@ pub(super) fn get_ms(tx: &Connection, key: &str) -> Result<Option<i64>, StoreErr
 }
 
 /// Whether the system log already reported the shutdown after the heartbeat at `last_heartbeat`: an
-/// `unclean_shutdown` event that is not the store's own, dated after the heartbeat and no later than
-/// a day after it or a few minutes after `boot`.
+/// `unclean_shutdown` event that is not the store's own, dated after the heartbeat and no later than a
+/// few minutes after `boot`, and either within a day of the heartbeat or around the boot.
 fn reported_by_system(
     tx: &Connection,
     last_heartbeat: OffsetDateTime,
     boot: OffsetDateTime,
 ) -> Result<bool, StoreError> {
-    let latest = (last_heartbeat + REPORT_WINDOW).min(boot + BOOT_SLACK);
     let found: Option<i64> = tx
         .query_row(
-            "SELECT 1 FROM event WHERE kind = ?1 AND source <> ?2 AND at >= ?3 AND at <= ?4 LIMIT 1",
+            "SELECT 1 FROM event WHERE kind = ?1 AND source <> ?2 AND at >= ?3 AND at <= ?4
+             AND (at <= ?5 OR at >= ?6) LIMIT 1",
             (
                 to_text(&EventKind::UncleanShutdown)?,
                 OWN_SOURCE,
                 to_ms(last_heartbeat)?,
-                to_ms(latest)?,
+                to_ms(boot + BOOT_SLACK)?,
+                to_ms(last_heartbeat + REPORT_WINDOW)?,
+                to_ms(boot - BOOT_SLACK)?,
             ),
             |row| row.get(0),
         )
@@ -104,8 +107,9 @@ fn reported_by_system(
 /// The event of the system replaces the store's own while that was not published yet, and is left
 /// out when it was, so one event stands for the shutdown, whichever was stored first. Any other event
 /// may be stored. An event of the system stands for the shutdown of the present boot when it is dated
-/// after the last heartbeat of the store's own event, at most a day later and a few minutes after the
-/// boot at most. A killed service is no shutdown of the machine and never takes part.
+/// after the last heartbeat of the store's own event and a few minutes after the boot at most, and
+/// either within a day of that heartbeat or around the boot, when the store's own event is about the
+/// shutdown before this boot. A killed service is no shutdown of the machine and never takes part.
 pub(super) fn settle_shutdown(tx: &Connection, event: &Event) -> Result<bool, StoreError> {
     if event.kind != EventKind::UncleanShutdown || event.source == OWN_SOURCE {
         return Ok(true);
@@ -116,15 +120,21 @@ pub(super) fn settle_shutdown(tx: &Connection, event: &Event) -> Result<bool, St
     if event.at > boot + BOOT_SLACK {
         return Ok(true);
     }
+    // The machine may have been off for days, and the log may date its entry when it starts again.
+    let before_this_boot = get_ms(tx, "down_before")?
+        .map(from_ms)
+        .transpose()?
+        .is_some_and(|reported| (reported - boot).abs() <= SAME_BOOT);
+    let earliest = if before_this_boot && event.at >= boot - BOOT_SLACK {
+        i64::MIN
+    } else {
+        to_ms(event.at - REPORT_WINDOW)?
+    };
     let own: Option<(String, bool)> = tx
         .query_row(
             "SELECT key, exported FROM event WHERE key LIKE ?1 AND at <= ?2 AND at >= ?3
              ORDER BY at DESC LIMIT 1",
-            (
-                format!("{MACHINE_DOWN_KEY}%"),
-                to_ms(event.at)?,
-                to_ms(event.at - REPORT_WINDOW)?,
-            ),
+            (format!("{MACHINE_DOWN_KEY}%"), to_ms(event.at)?, earliest),
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?;
@@ -216,6 +226,9 @@ impl Store {
             // The log of the system may have reported the shutdown of the machine already, with more
             // to say about it; one event stands for it.
             let reported = machine_down && reported_by_system(&tx, last_heartbeat, boot)?;
+            if machine_down {
+                set_meta(&tx, "down_before", &to_ms(boot)?.to_string())?;
+            }
             if !reported {
                 tx.execute(
                     "INSERT INTO event (key, at, kind, severity, source, summary) VALUES (?1, ?2, ?3, ?4, ?5, ?6)

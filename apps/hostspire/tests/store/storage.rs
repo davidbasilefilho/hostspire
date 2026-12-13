@@ -471,6 +471,52 @@ fn one_power_cut_is_one_event_whichever_of_the_store_and_the_log_reports_it_firs
     }
 }
 
+/// Catches a power cut that kept the machine off for days counted twice, because the log dates its
+/// entry when the machine starts again; or the cut of a later boot taking the place of that one.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn a_power_cut_of_days_is_one_event_and_the_next_one_is_another() {
+    for log_first in [false, true] {
+        let dir = TempDir::new("power-cut-of-days");
+        let mut store = open(&dir);
+        store.start_run(at(1, 0, 0), at(0, 0, 0)).unwrap();
+        store.heartbeat(at(1, 0, 30)).unwrap();
+        let cut = power_cut_in_the_log(at(72, 0, 10));
+        if log_first {
+            store
+                .record_events(std::slice::from_ref(&cut), None)
+                .unwrap();
+        }
+        store.start_run(at(72, 1, 0), at(72, 0, 0)).unwrap();
+        if !log_first {
+            store
+                .record_events(std::slice::from_ref(&cut), None)
+                .unwrap();
+        }
+        let period = Period::new(at(0, 0, 0), at(200, 0, 0)).unwrap();
+        assert_eq!(
+            store.events(period).unwrap(),
+            [cut],
+            "the log reports it first: {log_first}"
+        );
+    }
+
+    // The service stops cleanly and the machine fails after it, which only the log knows.
+    let dir = TempDir::new("power-cut-without-the-service");
+    let mut store = open(&dir);
+    store.start_run(at(1, 0, 0), at(0, 0, 0)).unwrap();
+    store.heartbeat(at(1, 0, 30)).unwrap();
+    store.start_run(at(72, 1, 0), at(72, 0, 0)).unwrap();
+    store.finish_run(at(73, 0, 0)).unwrap();
+    store.start_run(at(144, 1, 0), at(144, 0, 0)).unwrap();
+    let added = store
+        .record_events(&[power_cut_in_the_log(at(144, 0, 10))], None)
+        .unwrap();
+    assert_eq!(added, 1);
+    let period = Period::new(at(0, 0, 0), at(200, 0, 0)).unwrap();
+    assert_eq!(store.events(period).unwrap().len(), 2);
+}
+
 /// Catches the report of the log being stored next to an event of the store that was already
 /// published, or replacing it, so that the shutdown is published twice.
 #[test]
