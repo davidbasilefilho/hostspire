@@ -1,0 +1,66 @@
+{
+  "id": "assignment-0mxl5gzi3-lgaz",
+  "intentId": "intent-0mxkpvqig-iwz7",
+  "intentRevision": 2,
+  "roleTask": "Worker.implementation",
+  "slug": "repair-what-the-security-and-correctness",
+  "objective": "Repair what the security and correctness reviews found in the hostspire daemon",
+  "state": "Ready",
+  "scope": [
+    "Findings F1 to F3 and the notes of the security review, and F1 to F20 and the test notes of the correctness review, with the decisions the root sends. Not yours: src/daemon/source.rs and src/daemon/jobs/synchronisation.rs, which the storage repair owns"
+  ],
+  "constraints": [
+    "Write code and run rustfmt on your own files only. Nothing is compiled, linted or tested on this machine, and nothing that starts mise, npx, ctx7 or node runs here: CI does it and the root sends back its errors",
+    "Other writers work at the same time in src/cli, src/store, src/sync, src/collect and crates/hostspire-platform. The command line uses your public API: add to it rather than changing names or meanings, and list every change",
+    "No real product, path, user or machine detail in files or in the report"
+  ],
+  "criteria": [
+    {
+      "text": "A stop asked for by service stop, a logoff, a shutdown or an update restart is recorded as clean on every system, within the 10 s limit",
+      "blocking": true,
+      "dimension": "behavior"
+    },
+    {
+      "text": "A new copy that does not reach running in two starts is replaced by the last copy that did, whatever the reason and however early it fails, and installing again never destroys that copy",
+      "blocking": true,
+      "dimension": "behavior"
+    },
+    {
+      "text": "Only storage that cannot be used at all stops the service; a busy database, a failing optional job or one bad row does not",
+      "blocking": true,
+      "dimension": "behavior"
+    },
+    {
+      "text": "The service runs only an installed command at an absolute path inside the user's home that nobody else can write, and the files it makes are private to the user",
+      "blocking": true,
+      "dimension": "behavior"
+    },
+    {
+      "text": "Memory and work per minute do not grow with the length of a session, and each other finding is fixed, or answered with the reason and the line that shows it",
+      "blocking": true,
+      "dimension": "behavior"
+    },
+    {
+      "text": "Each repaired behavior has a test that fails without the repair where a fake can show it; the tests the review names as proving little are removed or made to prove something",
+      "blocking": true,
+      "dimension": "tests"
+    }
+  ],
+  "evidence": [
+    "One line per finding: fixed with file and test, or rejected with the reason; every change of public API"
+  ],
+  "ownershipPaths": [
+    "apps/hostspire/src/paths.rs",
+    "apps/hostspire/src/config.rs",
+    "apps/hostspire/src/exit.rs",
+    "apps/hostspire/src/logging.rs",
+    "apps/hostspire/src/service.rs",
+    "apps/hostspire/src/bin",
+    "apps/hostspire/src/daemon",
+    "apps/hostspire/tests/daemon"
+  ],
+  "dependencies": [],
+  "independentFrom": [],
+  "followUpOf": "assignment-0mxkv37v9-8bqa",
+  "createdAt": "2026-12-13T01:13:27.483Z"
+}
