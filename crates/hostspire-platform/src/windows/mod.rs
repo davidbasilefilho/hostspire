@@ -1,11 +1,11 @@
 //! Windows sources.
 
 pub(crate) mod adl;
-pub(crate) mod adlx;
 mod counters;
 mod displays;
 mod events;
 mod firmware;
+mod frames;
 mod inventory;
 pub(crate) mod processes;
 pub(crate) mod service;
@@ -13,7 +13,6 @@ pub(crate) mod session;
 pub(crate) mod system;
 mod versioninfo;
 
-use crate::fps::FrameRate;
 use crate::nvidia::NvidiaSource;
 use crate::source::{Context, ForegroundSource, Missing, Source};
 use crate::types::{Observation, Quantity, SourceStatus};
@@ -69,6 +68,7 @@ pub(crate) fn sources() -> Vec<Box<dyn Source>> {
         Box::new(adl::AmdSource::new()),
         Box::new(NvidiaSource::new()),
         Box::new(counters::GpuMemorySource::new()),
+        Box::new(frames::FrameSource::new()),
         Box::new(Battery),
         Box::new(Missing::new(
             "windows.cpu-sensors",
@@ -89,17 +89,6 @@ pub(crate) fn sources() -> Vec<Box<dyn Source>> {
 
 pub(crate) fn foreground() -> Box<dyn ForegroundSource> {
     Box::new(Foreground)
-}
-
-/// The frame rate, read from the AMD driver. Only the helper process calls this; see
-/// [`crate::FpsHelper`].
-pub(crate) fn frame_rate() -> Result<Box<dyn FrameRate>, String> {
-    adlx::reader()
-}
-
-/// Whether this machine has what [`frame_rate`] reads, and if not why.
-pub(crate) fn frame_rate_support() -> Result<(), String> {
-    adlx::installed()
 }
 
 /// The folder that the developer tools are run from: the system folder, where no project file

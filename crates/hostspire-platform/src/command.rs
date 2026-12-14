@@ -56,28 +56,6 @@ fn command(program: &Path) -> Command {
     Command::new(program)
 }
 
-/// The process creation flag for a priority below normal.
-#[cfg(windows)]
-const BELOW_NORMAL_PRIORITY: u32 = 0x0000_4000;
-
-/// A command for a helper that runs beside the service for as long as it lives: no window and, on
-/// Windows, a priority below normal, so that it never takes time from the program that the person
-/// is using. Other systems have no helper to run this way, so they keep the priority they have.
-#[cfg(windows)]
-pub(crate) fn background(program: &Path) -> Command {
-    use std::os::windows::process::CommandExt;
-    let mut process = command(program);
-    // The flags replace those that `command` set, so the window flag is named again.
-    process.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY);
-    process
-}
-
-/// A command for a helper that runs beside the service; see the Windows version.
-#[cfg(not(windows))]
-pub(crate) fn background(program: &Path) -> Command {
-    command(program)
-}
-
 /// How a program is started besides its arguments.
 #[derive(Debug, Default, Clone, Copy)]
 pub(crate) struct Setup<'a> {

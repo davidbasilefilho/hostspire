@@ -96,6 +96,7 @@ pub fn run(ctx: &Context, args: &SessionsArgs, out: &mut Output) -> Result<(), C
         ));
     }
 
+    notes.extend(program::frame_rate_note(&rows));
     let limit = args
         .limit
         .unwrap_or(if out.json() { usize::MAX } else { SHOWN });

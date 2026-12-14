@@ -70,7 +70,8 @@ pub enum Quantity {
     BatteryCharge,
     /// Battery power, positive while charging and negative while discharging.
     BatteryPower,
-    /// Frames per second of the application that is drawing, from the graphics driver.
+    /// Frames that the display of the window in front is given each second, those that a game or a
+    /// driver generated included.
     Fps,
 }
 

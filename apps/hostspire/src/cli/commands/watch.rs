@@ -16,7 +16,6 @@ use crate::cli::error::CliError;
 use crate::cli::output::format::{self, name_of};
 use crate::cli::output::{self, Output, pad_left};
 use crate::collect::{Availability, Collected, Collector};
-use crate::daemon;
 use crate::model::{Metric, Reading};
 
 /// The readings of the stream, with the header of each and the width of its column. All together
@@ -67,6 +66,17 @@ fn unavailable(collected: &Collected) -> Vec<(Metric, String)> {
             found.push((metric, "no reading in this tick".to_owned()));
         }
     }
+    let frames = Metric::FrameRate;
+    if value_of(&collected.sample.readings, frames).is_none()
+        && !found.iter().any(|(known, _)| *known == frames)
+    {
+        let reason = if collected.game_in_front {
+            "no reading in this tick"
+        } else {
+            "it is read while a game is in the foreground, and none is now"
+        };
+        found.push((frames, reason.to_owned()));
+    }
     found
 }
 
@@ -101,9 +111,7 @@ pub fn run(ctx: &Context, args: &WatchArgs, out: &mut Output) -> Result<(), CliE
         .unwrap_or(config.sampling.interval_seconds)
         .max(1);
     let (style, clock) = (out.style(), out.clock());
-    let mut collector_config = config.collector_config();
-    collector_config.sampler.fps_helper = daemon::frame_rate_helper();
-    let mut collector = Collector::new(collector_config);
+    let mut collector = Collector::new(config.collector_config());
     // The first tick only measures: rates need two readings.
     let _ = collector.tick(OffsetDateTime::now_utc());
     thread::sleep(Duration::from_secs(u64::from(seconds)));
@@ -159,5 +167,41 @@ pub fn run(ctx: &Context, args: &WatchArgs, out: &mut Output) -> Result<(), CliE
             return Ok(());
         }
         thread::sleep(Duration::from_secs(u64::from(seconds)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::collect::{SourceReport, Update};
+    use crate::model::Sample;
+
+    // Mistake caught: a person told that no game is in front while one is, which sends them looking
+    // for a fault that is not there, or told nothing at all about a frame rate that is missing.
+    #[test]
+    fn a_missing_frame_rate_is_explained_by_whether_a_game_is_in_front() {
+        let reason = |game_in_front: bool, readings: Vec<Reading>| {
+            let collected = Collected {
+                sample: Sample {
+                    at: OffsetDateTime::UNIX_EPOCH,
+                    readings,
+                },
+                usage: Vec::new(),
+                sessions: Update::default(),
+                report: SourceReport::default(),
+                game_in_front,
+            };
+            unavailable(&collected)
+                .into_iter()
+                .find(|(metric, _)| *metric == Metric::FrameRate)
+                .map(|(_, reason)| reason)
+        };
+
+        let away = reason(false, Vec::new()).expect("a reason");
+        assert!(away.contains("none is now"), "{away}");
+        let started = reason(true, Vec::new()).expect("a reason");
+        assert!(!started.contains("none is now"), "{started}");
+        let read = Reading::new(Metric::FrameRate, None, 60.0);
+        assert_eq!(reason(true, read.into_iter().collect()), None);
     }
 }
