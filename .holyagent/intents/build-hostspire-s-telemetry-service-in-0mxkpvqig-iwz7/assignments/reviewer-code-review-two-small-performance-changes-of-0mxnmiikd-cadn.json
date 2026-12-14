@@ -9,7 +9,7 @@
   },
   "slug": "review-two-small-performance-changes-of",
   "objective": "Review two small performance changes of hostspire: pull request 7 (range origin/dev...origin/release/0.1.0/perf/service-status) and pull request 9 (range origin/dev...origin/release/0.1.0/perf/macos-cost)",
-  "state": "Running",
+  "state": "Succeeded",
   "scope": [],
   "constraints": [
     "Read only. Never compile, run Clippy or test on this machine: AGENTS.md forbids it because hostspire measures this machine while the maintainer uses it. CI passed for both on the three systems (runs of the workflow Validation)"
@@ -46,7 +46,9 @@
     "effort": "high",
     "tier": "default",
     "kind": "reader",
-    "startedAt": "2026-12-14T18:46:07.825Z"
+    "startedAt": "2026-12-14T18:46:07.825Z",
+    "finishedAt": "2026-12-14T18:51:39.383Z"
   },
+  "result": "result: Pull request 9 passes. Pull request 7 passes both behavior criteria; one blocker of the repository's standards: the logic of its new workflow steps is inline and not in a script that a test can run.\nchanged: none\nchecks: the validation runs of both pull requests read; on Windows the suite ran beside the install and passed. Nothing compiled or run on this machine.\nblockers: the inline logic, for the author.\nquestions: none\n\nevidence:\nPull request 7: the state, the last result and the running instances that the scheduler's own interface gives mean the same as what the Get-ScheduledTask commands gave, for a task that runs, was stopped, was never run, failed or was disabled while it ran, and an error still ends as an error: pass, by reading and by the Windows run.\nPull request 7: the conformance suite still decides the job on every system, a suite that fails, hangs or never starts cannot pass, and every check still runs when an earlier one failed: pass.\nPull request 9: between two readings a program keeps a graphics use that is right for that time, programs that start or end are handled, and Linux and Windows behave as before: pass, by reading the change and the library.\nBoth follow AGENTS.md, and docs/development.md and docs/design.md say what the code does: partial, see the blocker.\n",
   "createdAt": "2026-12-14T18:46:04.669Z"
 }
