@@ -50,7 +50,8 @@ pub enum Quantity {
     /// Mean number of requests waiting for or served by the disks, summed over all disks and
     /// averaged over the tick.
     DiskQueue,
-    /// Page faults that had to wait for a disk, each second.
+    /// How often pages had to be read from a disk, each second: the paging reads of Windows and the
+    /// major faults of Linux.
     HardFaults,
     /// Share of the processor's time spent in hardware interrupts, over all logical cores.
     CpuInterrupt,

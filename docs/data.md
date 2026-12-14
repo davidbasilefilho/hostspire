@@ -60,13 +60,13 @@ The database itself, `hostspire.db`, is an SQLite file. Sessions, events and inv
 
 ### Counters that explain a stutter
 
-A stutter is often not a lack of processor or of graphics: it is a disk that answers late, a page that has to be read back, a processor busy with the hardware, a processor held back, or a graphics card that waits on one engine. These readings say which. Each is one value for the whole machine, on the same footing everywhere, and a session keeps them in its statistics and in its curve, each type of graphics engine as a series of its own.
+A stutter is often not a lack of processor or of graphics: it is a disk that answers late, a page that has to be read back, a processor busy with the hardware, a processor held back, or a graphics card that waits on one engine. These readings say which. Each is one value for the whole machine, and a session keeps them in its statistics and in its curve, each type of graphics engine as a series of its own.
 
 | Name | Unit | Resolution kept | What it is |
 |---|---|---|---|
 | `disk.latency.read`, `disk.latency.write` | ms | 0.01 | The mean time of a read or a write over the tick and over all physical disks, weighted by the operations of each disk. Absent for a tick in which nothing was read or written, because no operation has no time |
 | `disk.queue` | number | 0.01 | The requests waiting for the disks or served by them, averaged over the tick and added over the disks |
-| `mem.faults.hard` | per second | 0.1 | Page faults that had to wait for a disk. Windows counts the reads that resolve them (`Page Reads/sec`) and Linux the major faults (`pgmajfault`) |
+| `mem.faults.hard` | per second | 0.1 | How often pages had to be read from a disk. Windows counts every paging read, those of files through the cache included (`Page Reads/sec`), so a game that loads its files raises it too. Linux counts only the faults that waited for a disk (`pgmajfault`). Compare a machine with itself, not the two systems |
 | `cpu.interrupt` | % | 0.01 | The share of the time of all logical processors spent in hardware interrupts |
 | `cpu.dpc` | % | 0.01 | The share spent in deferred procedure calls. On Linux it is the share in soft interrupts, which is the same work: what an interrupt leaves to be done after it |
 | `cpu.limit` | % | 0.1 | How much of its full performance the processor may reach, the mean over the logical processors, as the Windows counter `% Performance Limit` reports it: 100 is no limit, and less means that power, heat or the power plan holds it back |
@@ -76,5 +76,5 @@ A stutter is often not a lack of processor or of graphics: it is a disk that ans
 Where a system gives no ordinary program a reading, it is unavailable and `hostspire doctor` says why:
 
 - Windows: all of them are read from its performance counters, without elevation.
-- Linux: `cpu.limit` and `gpu.engine.util` are unavailable, because the kernel reports them only to the privileged or in the files of the programs that use the card, which hostspire does not read. `gpu.mem.shared` needs an AMD card.
-- macOS: none of them is read yet. The processor has no interrupt time there, and the speed limit is given only to `pmset` and `powermetrics`.
+- Linux: `cpu.limit` and `gpu.engine.util` are unavailable, because the kernel has no counter of the first, and gives the second only through the files of the programs that use the card and the libraries of the vendors, which hostspire does not read. `gpu.mem.shared` needs an AMD card.
+- macOS: none of them is read yet. It gives a program no interrupt time at all.

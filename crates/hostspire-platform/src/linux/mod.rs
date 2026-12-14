@@ -319,7 +319,7 @@ pub(crate) fn sources() -> Vec<Box<dyn Source>> {
         Box::new(Missing::new(
             "linux.gpu-engines",
             &[Quantity::GpuEngineUtil],
-            "Linux reports the use of each engine of a graphics card only in the fdinfo of the programs that use it, which hostspire does not read, and in perf events that need privilege",
+            "Linux gives the use of each engine of a graphics card in the files of the programs that use it and through the libraries of the vendors, which hostspire does not read",
         )),
         Box::new(Missing::new(
             "linux.cpu-limit",

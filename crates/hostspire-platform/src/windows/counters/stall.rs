@@ -105,11 +105,11 @@ impl Source for DiskSource {
 const FAULTS_NAME: &str = "windows.pdh.hard-faults";
 const FAULTS: &[Quantity] = &[Quantity::HardFaults];
 
-/// Page faults that had to read from a disk, each second.
+/// How often the memory manager read pages from a disk, each second.
 ///
-/// Windows counts them as `Page Reads/sec`: the reads that resolve a hard fault, one for each
-/// fault however many pages it brings in. `Page Faults/sec` is not read, because it counts the
-/// soft faults too, which never wait for a disk.
+/// Windows counts them as `Page Reads/sec`. One read can bring in many pages and serve more than
+/// one fault, and the reads of files through the cache are among them. `Page Faults/sec` is not
+/// read, because it counts the soft faults too, which never wait for a disk.
 pub(crate) struct FaultSource {
     state: Result<Query, String>,
 }

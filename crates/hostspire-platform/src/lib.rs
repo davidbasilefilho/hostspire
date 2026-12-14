@@ -49,10 +49,10 @@ mod update;
 mod versioninfo;
 #[cfg(any(windows, test))]
 mod wevt;
-#[cfg(windows)]
-mod windows;
 #[cfg(any(windows, test))]
 mod wincounters;
+#[cfg(windows)]
+mod windows;
 #[cfg(any(windows, test))]
 mod winproc;
 #[cfg(any(windows, test))]

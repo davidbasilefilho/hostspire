@@ -144,11 +144,17 @@ const DISKS: &[Quantity] = &[
 pub(crate) struct Disks {
     root: PathBuf,
     last: Option<(Instant, BTreeMap<String, DiskCounters>)>,
+    /// Whether each device seen so far is a physical disk, so that sysfs is asked once for each.
+    physical: BTreeMap<String, bool>,
 }
 
 impl Disks {
     pub(crate) fn new(root: PathBuf) -> Disks {
-        Disks { root, last: None }
+        Disks {
+            root,
+            last: None,
+            physical: BTreeMap::new(),
+        }
     }
 }
 
@@ -158,9 +164,19 @@ impl Source for Disks {
         let Ok(text) = fs::read_to_string(self.root.join("proc/diskstats")) else {
             return SourceStatus::unavailable(NAME, DISKS, "the kernel lists no disk statistics");
         };
-        let current: BTreeMap<String, DiskCounters> = parse_diskstats(&text)
+        let listed = parse_diskstats(&text);
+        // A name that is gone can come back as another device.
+        self.physical.retain(|name, _| listed.contains_key(name));
+        let current: BTreeMap<String, DiskCounters> = listed
             .into_iter()
-            .filter(|(name, _)| is_physical_disk(&self.root, name))
+            .filter(|(name, _)| match self.physical.get(name) {
+                Some(physical) => *physical,
+                None => {
+                    let physical = is_physical_disk(&self.root, name);
+                    self.physical.insert(name.clone(), physical);
+                    physical
+                }
+            })
             .collect();
         if current.is_empty() {
             return SourceStatus::unavailable(NAME, DISKS, "the kernel lists no physical disk");
@@ -596,6 +612,37 @@ intr 1
             ));
         }
         assert!(out.is_empty());
+    }
+
+    // Mistake caught: the virtual devices on a disk counted with it by the source, or a kind of disk
+    // remembered wrongly, so that the second tick has other disks than the first.
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn the_disk_source_measures_the_physical_disks_from_the_second_tick_on() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path();
+        write(root, "sys/block/sda/device/vendor", "x");
+        write(root, "sys/block/loop0/loop/backing_file", "x");
+        let stats = |reads: u64, read_ms: u64| {
+            format!(
+                "8 0 sda {reads} 0 0 {read_ms} 0 0 0 0 0 0 0\n7 0 loop0 {reads} 0 0 9000000 0 0 0 0 0 0 0\n"
+            )
+        };
+        let mut disks = Disks::new(root.to_owned());
+        let mut context = Context::default();
+        let mut out = Vec::new();
+        write(root, "proc/diskstats", &stats(10, 100));
+        disks.read(&mut context, &mut out);
+        assert!(out.is_empty(), "nothing to measure from yet");
+        write(root, "proc/diskstats", &stats(20, 130));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        disks.read(&mut context, &mut out);
+        let latency: Vec<f64> = out
+            .iter()
+            .filter(|reading| reading.quantity == Quantity::DiskReadLatency)
+            .map(|reading| reading.value)
+            .collect();
+        assert_eq!(latency, [3.0], "30 ms over 10 reads of the disk alone");
     }
 
     // Mistake caught: a source that reads a reading on its first tick (there is no tick before it

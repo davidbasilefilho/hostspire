@@ -45,7 +45,7 @@ pub(crate) fn non_negative(value: f64) -> Option<f64> {
 pub(crate) fn shared_usage(instances: &[(String, Option<f64>)]) -> Option<f64> {
     instances
         .iter()
-        .filter_map(|(_, value)| value.filter(|bytes| bytes.is_finite() && *bytes >= 0.0))
+        .filter_map(|(_, value)| value.and_then(non_negative))
         .reduce(|sum, bytes| sum + bytes)
 }
 
@@ -75,7 +75,7 @@ pub(crate) fn gpu_by_engine(
 ) -> Vec<(String, f64)> {
     let mut engines: BTreeMap<(String, &str), f64> = BTreeMap::new();
     for (name, value) in instances {
-        let Some(value) = value.filter(|value| value.is_finite() && *value >= 0.0) else {
+        let Some(value) = value.and_then(non_negative) else {
             continue;
         };
         let Some((head, kind)) = name.split_once("_engtype_") else {

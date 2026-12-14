@@ -65,7 +65,8 @@ metrics! {
     DiskWriteLatency => "disk.latency.write", Milliseconds;
     /// Mean number of requests waiting for the disks or served by them, summed over all disks.
     DiskQueue => "disk.queue", Count;
-    /// Page faults that had to wait for a disk, each second.
+    /// How often pages had to be read from a disk, each second: the paging reads of Windows, those of
+    /// files through the cache included, and the major faults of Linux. The two do not compare.
     HardFaults => "mem.faults.hard", PerSecond;
     /// Share of the processor's time spent in hardware interrupts.
     CpuInterrupt => "cpu.interrupt", Percent;

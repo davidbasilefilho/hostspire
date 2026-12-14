@@ -281,7 +281,7 @@ pub(crate) fn sources() -> Vec<Box<dyn Source>> {
         Box::new(Missing::new(
             "macos.cpu-limit",
             &[Quantity::CpuLimit],
-            "macOS gives the speed limit of the processor only to pmset, which hostspire would have to start on every tick, and to powermetrics, which needs elevation",
+            "macOS gives the speed limit of the processor through its power management interface, which hostspire does not read yet",
         )),
         Box::new(Missing::new(
             "macos.gpu-memory",
