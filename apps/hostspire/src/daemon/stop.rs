@@ -226,7 +226,7 @@ pub fn stop_instance(paths: &Paths) -> bool {
         Ok(true) => {}
         Err(_) => return false,
     }
-    let Some(instance) = instance_name(paths) else {
+    let Some(mut instance) = instance_name(paths) else {
         return false;
     };
     if replace_private(&paths.stop_request(), instance.as_bytes()).is_err() {
@@ -238,6 +238,14 @@ pub fn stop_instance(paths: &Paths) -> bool {
             Ok(false) => return true,
             Ok(true) if Instant::now() < deadline => thread::sleep(LOOK),
             _ => return false,
+        }
+        // An instance that was only starting says who it is after the first look, and drops what was
+        // asked before that, so it is asked again by its own name.
+        if let Some(name) = announced(paths).filter(|name| *name != instance) {
+            if replace_private(&paths.stop_request(), name.as_bytes()).is_err() {
+                return false;
+            }
+            instance = name;
         }
     }
 }
@@ -268,15 +276,19 @@ pub fn wait_for_instance(paths: &Paths, patience: Duration) -> bool {
 fn instance_name(paths: &Paths) -> Option<String> {
     let deadline = Instant::now() + NAME_WAIT;
     loop {
-        if let Ok(text) = fs::read_to_string(paths.instance_file()) {
-            let name = text.trim();
-            if !name.is_empty() {
-                return Some(name.to_owned());
-            }
+        if let Some(name) = announced(paths) {
+            return Some(name);
         }
         if Instant::now() >= deadline {
             return None;
         }
         thread::sleep(LOOK);
     }
+}
+
+/// The name that an instance has written in the data folder, if any.
+fn announced(paths: &Paths) -> Option<String> {
+    let text = fs::read_to_string(paths.instance_file()).ok()?;
+    let name = text.trim();
+    (!name.is_empty()).then(|| name.to_owned())
 }

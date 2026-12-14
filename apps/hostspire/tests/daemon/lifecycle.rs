@@ -111,7 +111,8 @@ fn a_stop_that_was_asked_for_is_clean_and_ends_within_the_limit_though_a_step_ha
 
 // Mistake caught: a service that the system could not run, or that ended at once, being reported as
 // started, because the system accepted the request, or because an instance that was ended by force
-// left the file that says who it was.
+// left the file that says who it was; or the next instance asked to stop by that old name, which it
+// ignores, so that the stop takes its whole limit and then ends it by force.
 #[test]
 #[cfg_attr(miri, ignore)]
 fn a_service_counts_as_started_only_while_an_instance_runs() {
