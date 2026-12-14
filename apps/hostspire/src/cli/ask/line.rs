@@ -7,7 +7,7 @@
 
 use std::io::{self, BufRead, Stderr, StdinLock, Write};
 
-use super::{Asked, Check, Prompter};
+use super::{Asked, Check, Prompter, wrapped};
 
 /// Plain lines read from `input` and written to `output`.
 pub struct Lines<R, W> {
@@ -61,7 +61,7 @@ impl<R: BufRead, W: Write> Lines<R, W> {
         if help.is_empty() {
             Ok(())
         } else {
-            self.say(help)
+            self.say(&wrapped(help))
         }
     }
 }

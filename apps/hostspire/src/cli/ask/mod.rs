@@ -19,6 +19,29 @@ use std::io::{self, IsTerminal};
 use super::args::ColorChoice;
 use super::output::{self, Style};
 
+/// The widest that the help of a question is written, so that it fits a terminal of 80 columns.
+const HELP_WIDTH: usize = 76;
+
+/// `text` broken between words into lines of at most [`HELP_WIDTH`] characters: a terminal breaks a
+/// longer line in the middle of a word. A word that is longer stays whole.
+fn wrapped(text: &str) -> String {
+    let mut lines = String::new();
+    let mut width = 0;
+    for word in text.split_whitespace() {
+        let length = word.chars().count();
+        if width > 0 && width + 1 + length > HELP_WIDTH {
+            lines.push('\n');
+            width = 0;
+        } else if width > 0 {
+            lines.push(' ');
+            width += 1;
+        }
+        lines.push_str(word);
+        width += length;
+    }
+    lines
+}
+
 /// Why a question has no answer.
 #[derive(Debug)]
 pub enum Asked {
@@ -192,6 +215,17 @@ mod tests {
             assert_eq!(drawing_for(facts), None, "{facts:?}");
         }
         assert_eq!(drawing_for(facts()), Some(Drawing::Screen));
+    }
+
+    // Mistake caught: help that a terminal of 80 columns breaks in the middle of a word, or that
+    // loses or joins words where it is broken.
+    #[test]
+    fn help_is_broken_between_words_and_keeps_all_of_them() {
+        let help = "Recording from every login keeps one history of what you play, build and work on. It needs no administrator rights.";
+        let broken = wrapped(help);
+        assert!(broken.lines().count() > 1);
+        assert!(broken.lines().all(|line| line.len() <= HELP_WIDTH));
+        assert_eq!(broken.replace('\n', " "), help);
     }
 
     // Mistake caught: the library drawing colour or glyphs that the person turned off with

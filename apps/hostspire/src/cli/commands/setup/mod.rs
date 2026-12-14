@@ -171,6 +171,8 @@ fn changed(config: &Config, plan: &Plan, remote: String) -> Config {
 pub fn run(ctx: &Context, args: &SetupWizardArgs, out: &mut Output) -> Result<(), CliError> {
     // Before anything is asked or made: a configuration that cannot be used ends the setup.
     let config = ctx.config()?;
+    // The system takes a few seconds to say whether the service is registered.
+    ctx.interaction.working("Looking at what is set up now...");
     let present = present_settings(ctx, &config);
     let answers = answered_by_flags(args);
     let plan = decide(&answers, &present, ctx.prompter())?;

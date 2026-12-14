@@ -182,7 +182,7 @@ impl Questions {
         options.push(if present.remote_set {
             "No, stop sharing; the repository stays as it is".to_owned()
         } else {
-            "No, keep the data on this machine (default)".to_owned()
+            "No, keep the data on this machine".to_owned()
         });
         kinds.push(Sharing::Create(String::new()));
         options.push("Yes, make a private repository with the GitHub CLI".to_owned());
