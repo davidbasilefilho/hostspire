@@ -1,0 +1,77 @@
+{
+  "id": "assignment-0mxnbimgc-hzsg",
+  "intentId": "intent-0mxkpvqig-iwz7",
+  "intentRevision": 2,
+  "roleTask": "Worker.implementation",
+  "role": {
+    "name": "implementer of the guided setup and the prompts of the command line",
+    "kind": "writer"
+  },
+  "slug": "give-the-hostspire-command-line-a-guided",
+  "objective": "Give the hostspire command line a guided setup and prompts, built with the demand crate, that never get in the way of a script",
+  "state": "Ready",
+  "scope": [
+    "The worktree hostspire-setup beside the main checkout, branch release/0.1.0/feat/setup. New: the command 'hostspire setup' and one module of the command line that wraps demand 2.4 (added behind the feature 'app'). Changed: the commands that miss something only a person can choose, their arguments, the README and docs/usage.md, docs/sync.md and docs/design.md"
+  ],
+  "constraints": [
+    "Compile, test, lint or run nothing of the project on this machine: CI does it. Reading the sources of dependencies and running rustfmt with --edition 2024 on changed files is allowed. Never start mise, npx, node or ctx7",
+    "Work only in the worktree named in the scope; touch no Git state, no other worktree and nothing outside it",
+    "Follow AGENTS.md and the style of the files around: rustdoc on everything public, unsafe only in files named ffi.rs, no panic, unwrap or expect outside tests, plain English texts, only tests that add value, each with a comment that names the mistake it catches",
+    "No home paths, user names, hardware, software or games of the owner in files or in the report"
+  ],
+  "criteria": [
+    {
+      "text": "'hostspire setup' asks in order: record always, from every login (recommended), or only when asked for; install new versions automatically or not; share with the other machines through a private Git repository (no, the default; create one with gh; or an address the person has), and only then whether readings of single programs and project names may leave; it ends with a summary of what will change and one confirmation, and only then writes the configuration, installs or leaves out the service and sets up the synchronisation, with the functions that the existing commands use. Started again, it offers the present settings as the defaults. Cancelled at any point before the confirmation it changes nothing and says so",
+      "blocking": true,
+      "dimension": "behavior"
+    },
+    {
+      "text": "Every answer also has a flag, and --yes takes the defaults for the rest, so that the same setup runs without a person. Without a terminal on standard input and standard error, or with --json, nothing is ever asked: a command that misses an answer ends as today, with a usage error (exit 2) that names the flag",
+      "blocking": true,
+      "dimension": "behavior"
+    },
+    {
+      "text": "The rest of the command line asks on a terminal where a person would otherwise get an error or has to look something up: the program when --app fits several, the machine for --machine and 'sync pull' without one, the address for 'sync setup', the text for 'mark', and a confirmation for 'service uninstall' with --yes to skip it. Operations that wait for seconds show that they work. Nothing that succeeds today starts to ask",
+      "blocking": true,
+      "dimension": "behavior"
+    },
+    {
+      "text": "Questions go to standard error, results to standard output; --color, NO_COLOR and --ascii hold for the questions too, or the limit is stated with its reason; Ctrl+C and Escape end cleanly on Windows, Linux and macOS",
+      "blocking": true,
+      "dimension": "behavior"
+    },
+    {
+      "text": "The decisions (what is asked, the defaults, what the answers change, what a cancelled setup leaves) are separate from the drawing, so that tests cover them without a terminal, and the tests of the command line cover the flags, --yes and the refusal to ask without a terminal",
+      "blocking": true,
+      "dimension": "tests"
+    },
+    {
+      "text": "The package stays one: no new crate. The dependency graph of a library user with default features off does not change. Cargo.lock is not edited by hand: name the dependency, and the root updates the lock file",
+      "blocking": true,
+      "dimension": "scope"
+    },
+    {
+      "text": "README and docs describe the setup as the first step after the installation, and the shorter commands stay documented for people who want them",
+      "blocking": true,
+      "dimension": "repo-standards"
+    }
+  ],
+  "evidence": [
+    "files changed and why",
+    "each criterion with the file and lines that meet it",
+    "what demand does on each system for cancel, colour and no terminal, read in its source"
+  ],
+  "ownershipPaths": [
+    "apps/hostspire/src/cli",
+    "apps/hostspire/tests/cli",
+    "apps/hostspire/Cargo.toml",
+    "README.md",
+    "docs/usage.md",
+    "docs/sync.md",
+    "docs/design.md",
+    "docs/decisions.md"
+  ],
+  "dependencies": [],
+  "independentFrom": [],
+  "createdAt": "2026-12-14T13:38:13.932Z"
+}
