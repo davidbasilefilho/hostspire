@@ -42,7 +42,7 @@ hostspire export --format csv --app "Example Game" > game.csv
 hostspire export --metric gpu.temp --since 30d
 ```
 
-`export` writes everything that is stored, with named metrics, units and UTC times. It can run while the service records.
+`export` writes everything that is stored, with named metrics, units and UTC times. It can run while the service records. In CSV the first column says what a row is. The statistics of a session are `session_stat` rows, and for a game `session_stat_foreground` rows hold the part that was read while it was in front.
 
 The database itself, `hostspire.db`, is an SQLite file. Sessions, events and inventories can be read in it with any SQLite viewer. Readings are packed into compact blocks that only hostspire reads, which makes them about nine times smaller, so use `export` for those.
 

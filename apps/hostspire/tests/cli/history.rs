@@ -4,8 +4,8 @@ use serde_json::Value;
 
 use time::Duration;
 
-use super::common::{AWKWARD, Home, ORBIT, Played, seed, session};
-use super::model::{Metric, OffsetDateTime, SessionOutcome};
+use super::common::{AWKWARD, Home, ORBIT, Played, orbit_evenings, seed, session};
+use super::model::{ForegroundStats, Metric, OffsetDateTime, SessionOutcome, Stats};
 
 fn trend(overview: &Value, metric: Metric) -> &Value {
     overview["trends"]
@@ -84,6 +84,46 @@ fn a_period_lists_the_sessions_that_ran_in_it_also_when_they_began_before_it() {
         .collect();
     listed.sort_unstable();
     assert_eq!(listed, ["across", "open"], "{envelope}");
+}
+
+// Mistake caught: one of the places that show a game's mean taking the whole session, so that the same
+// session has one number in the list and another in the trend, the comparison or the export.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn every_view_of_a_game_shows_its_mean_in_front() {
+    let home = Home::empty();
+    let mut record = session(&orbit_evenings()[0]);
+    record.session.stats[0].foreground = Some(ForegroundStats {
+        stats: Stats::of(77.0),
+        p95: None,
+    });
+    home.store().record_session(&record).unwrap();
+
+    let list = home.run(&["sessions", "--app", ORBIT, "--metric", "cpu.util"]);
+    assert!(list.stdout.contains("77.0"), "{}", list.stdout);
+    assert!(!list.stdout.contains("40.0"), "{}", list.stdout);
+    let data = home.envelope(&["sessions", "--app", ORBIT])["data"].clone();
+    assert_eq!(
+        trend(&data["overview"], Metric::CpuUtil)["latest_mean"],
+        77.0
+    );
+    let report = home.envelope(&[
+        "report",
+        "--app",
+        ORBIT,
+        "--first",
+        "2026-03-01..2026-03-05",
+        "--second",
+        "2026-03-15..2026-03-18",
+    ]);
+    let readings = report["data"]["readings"].as_array().unwrap();
+    assert_eq!(readings[0]["first"]["mean"], 77.0, "{report}");
+    let csv = home.run(&["export", "--format", "csv"]);
+    assert!(
+        csv.stdout.contains("session_stat_foreground,"),
+        "{}",
+        csv.stdout
+    );
 }
 
 // Mistake caught: a session without a reading counting as a reading of zero, which drags a mean
