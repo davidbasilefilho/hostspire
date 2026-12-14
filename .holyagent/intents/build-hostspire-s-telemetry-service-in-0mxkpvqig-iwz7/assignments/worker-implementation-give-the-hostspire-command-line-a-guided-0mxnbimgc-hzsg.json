@@ -9,7 +9,7 @@
   },
   "slug": "give-the-hostspire-command-line-a-guided",
   "objective": "Give the hostspire command line a guided setup and prompts, built with the demand crate, that never get in the way of a script",
-  "state": "Ready",
+  "state": "Running",
   "scope": [
     "The worktree hostspire-setup beside the main checkout, branch release/0.1.0/feat/setup. New: the command 'hostspire setup' and one module of the command line that wraps demand 2.4 (added behind the feature 'app'). Changed: the commands that miss something only a person can choose, their arguments, the README and docs/usage.md, docs/sync.md and docs/design.md"
   ],
@@ -73,5 +73,10 @@
   ],
   "dependencies": [],
   "independentFrom": [],
+  "specialist": {
+    "model": "sonnet",
+    "effort": "xhigh",
+    "startedAt": "2026-12-14T13:38:25.897Z"
+  },
   "createdAt": "2026-12-14T13:38:13.932Z"
 }
