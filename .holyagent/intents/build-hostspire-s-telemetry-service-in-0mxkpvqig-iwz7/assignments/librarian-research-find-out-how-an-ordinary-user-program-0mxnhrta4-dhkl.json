@@ -9,7 +9,7 @@
   },
   "slug": "find-out-how-an-ordinary-user-program",
   "objective": "Find out how an ordinary user program can time every frame that another program presents, as PresentMon does, on Windows, Linux and macOS, without a kernel driver of ours, without injecting into or reading the other program and, where possible, without elevation, so that version 0.2.0 of hostspire can be planned",
-  "state": "Running",
+  "state": "Succeeded",
   "scope": [],
   "constraints": [],
   "criteria": [
@@ -49,7 +49,9 @@
     "effort": "high",
     "tier": "default",
     "kind": "reader",
-    "startedAt": "2026-12-14T16:33:27.303Z"
+    "startedAt": "2026-12-14T16:33:27.303Z",
+    "finishedAt": "2026-12-14T16:46:15.055Z"
   },
+  "result": "result: Windows has a workable path for an ordinary user (ETW with the providers of PresentMon, in the group Performance Log Users, with MIT licensed code to reuse). Linux and macOS have no way to time the frames of any other program without a privilege or an injection; the nearest are gamescope's message queue and ScreenCaptureKit. Not established: the limits of anti-cheat programs, and who uses D3DKMTQueryStatistics with VidPnSource.\nchanged: none\nchecks: none run\nblockers: none\nquestions: none\n\nevidence:\nWindows: PresentMon's ETW providers, the events and the metrics each gives, what the group Performance Log Users allows and how it is joined, the limits with an anti-cheat, the state of Rust crates for ETW (license, upkeep), and whether PresentMon's service or library can be reused and under which license: PresentMon commit 02aa098 (PresentMonTraceSession.cpp, PresentMonTraceConsumer.cpp, README-ConsoleApplication.md, LICENSE.txt MIT), Microsoft EventAccessControl page, ferrisetw 1.2.0, windows 0.101.0. The anti-cheat limits are not established.\nWindows: what D3DKMTQueryStatistics with the VidPnSource type counts (Frame, CancelledFrame, QueuedPresent), its documentation and layout, who uses it, its stability across Windows versions, and whether it counts generated frames and frames composed by DWM: d3dkmthk.h in System Informer commit 16dd7c3, windows-rs metadata. No documentation page and no user found; generated and composed frames not established.\nLinux: what gives frame times from outside on Wayland and X11 (gamescope, MangoHud's layer and its control socket, presentation-time, DRM tracepoints, perf or eBPF and their privileges) with the privilege each needs: wayland.app, xorgproto, MangoHud and gamescope documentation, kernel documentation. DRM tracepoint names unverified.\nmacOS: what gives frame times from outside (CADisplayLink, the Metal HUD, Instruments, ktrace, ScreenCaptureKit) with the permission each needs: Apple documentation. Instruments and ktrace not established.\nEvery claim cites its source, primary sources first, and inference is labelled as such; what could not be established is listed: yes, per claim in the full report.\n",
   "createdAt": "2026-12-14T16:33:20.380Z"
 }
