@@ -37,6 +37,7 @@ Two packages and no more until a real need appears. Parsing of system output is 
 - Disk: read and write throughput, free space per volume (free space every minute).
 - Network: received and sent throughput, the total of the physical interfaces only.
 - GPU: utilisation, VRAM used, temperature, power, clocks, fan, hot spot. Sources: NVML for NVIDIA; the AMD driver library (`atiadlxx.dll`, ADL PMLog) on Windows; `amdgpu` hwmon and sysfs on Linux; Windows performance counters as the vendor-neutral fallback and for per-process GPU use.
+- Frames: how many the display of the window in front was given since the tick before, from the graphics kernel of Windows (`D3DKMTQueryStatistics`), without elevation, driver library or handle on the game. It is kept only when the same game was in front at both ends of the tick. Linux and macOS offer an ordinary program nothing like it.
 - Sensors: Linux `hwmon` including CPU temperature and power where readable; macOS through `sysinfo` components. Windows gives the CPU temperature and voltage only to a kernel driver, so there they are reported as unavailable; the package power comes from the Energy Meter counters of Windows, which need no elevation. No other monitoring program is required or read.
 - Battery when present.
 
@@ -172,7 +173,7 @@ Nothing is stored that its owner cannot check. `export` writes everything the da
 
 ## Known limits
 
-- Frames per second come from the graphics driver where it offers them without elevation. Individual frame times need an elevated tracing session on Windows and are not collected yet.
+- Frames are counted, not timed: the frame rate is an average over a tick, includes generated frames and says nothing about single frames that came late. Timing every frame needs a right that the person grants once on Windows, and is not collected yet.
 - Hostspire observes; it does not generate load. It is not a stress test.
 
 ## Conventions

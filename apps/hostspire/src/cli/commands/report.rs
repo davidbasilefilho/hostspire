@@ -303,12 +303,13 @@ fn program_report(
     let (style, clock) = (out.style(), out.clock());
     let source = history::open(ctx, &args.machine)?;
     let all = source.sessions(whole(ctx.now))?;
-    let notes = source.notes(ctx.now);
+    let mut notes = source.notes(ctx.now);
     let found = program::resolve_or_ask(ctx, &program::programs(&all), app)?;
     let rows: Vec<&Timed> = all
         .iter()
         .filter(|row| row.record.detail.program == found.key)
         .collect();
+    notes.extend(program::frame_rate_note(&rows));
     let overview = Overview::of(found, &rows);
 
     let mut page = out.page();

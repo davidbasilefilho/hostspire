@@ -10,7 +10,6 @@ use sysinfo::{
     Networks, System,
 };
 
-use crate::fps::{FpsHelper, FpsSource};
 use crate::os;
 use crate::source::{Context, ForegroundSource, Source};
 use crate::types::{Foreground, Observation, ProcessInfo, Quantity, SourceStatus, Tick};
@@ -26,9 +25,6 @@ pub struct SamplerConfig {
     /// for every process; the list is empty by default. Windows never reads it, because it can
     /// only be read from the memory of the process, so the field has no effect there.
     pub working_directory_of: Vec<String>,
-    /// The program that reads the frame rate for the sampler, which has none without it: see
-    /// [`FpsHelper`]. It is empty by default, and the frame rate is read only on Windows.
-    pub fps_helper: Option<FpsHelper>,
 }
 
 impl Default for SamplerConfig {
@@ -36,7 +32,6 @@ impl Default for SamplerConfig {
         SamplerConfig {
             slow_interval: Duration::from_secs(60),
             working_directory_of: Vec::new(),
-            fps_helper: None,
         }
     }
 }
@@ -116,10 +111,6 @@ impl Sampler {
         let networks = Networks::new_with_refreshed_list();
         let gpus = Gpus::new_with_refreshed_list();
         let logical_cores = system.as_ref().map_or(0, |system| system.cpus().len());
-        let mut extra = os::sources();
-        if let Some(helper) = &config.fps_helper {
-            extra.push(Box::new(FpsSource::new(helper.clone())));
-        }
         // The processes of the baseline taken above are measured by the first tick.
         #[cfg(not(windows))]
         let known_processes = system
@@ -132,7 +123,7 @@ impl Sampler {
             disks: disks.map_err(|error| error.to_string()),
             networks: networks.map_err(|error| error.to_string()),
             gpus: gpus.map_err(|error| error.to_string()),
-            extra,
+            extra: os::sources(),
             foreground: os::foreground(),
             context: Context::default(),
             last_tick: None,
@@ -145,17 +136,6 @@ impl Sampler {
             known_processes,
             #[cfg(windows)]
             processes: os::processes::Processes::new(),
-        }
-    }
-
-    /// Turns on the measurements that cost resources while they run, such as the frame rate
-    /// of the AMD driver, which runs in a helper process for as long as it is on (see
-    /// [`FpsHelper`]). Turn them on while a game is in the foreground and off afterwards: each
-    /// change starts or ends a process, so the caller does not make one at every flicker of the
-    /// foreground.
-    pub fn set_fps_tracking(&mut self, on: bool) {
-        for source in &mut self.extra {
-            source.set_fps_tracking(on);
         }
     }
 

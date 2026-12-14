@@ -10,7 +10,7 @@ pub(crate) struct GpuLabels {
 
 impl GpuLabels {
     /// The label of the GPU when the machine has exactly one, for sources that cannot tell GPUs
-    /// apart: the Windows counters and the frame rate.
+    /// apart: the Windows counters.
     pub(crate) fn only(&self) -> Option<String> {
         (self.buses.len() == 1).then(|| "gpu0".to_owned())
     }
@@ -47,9 +47,6 @@ pub(crate) trait Source: Send {
     /// Reads current values and says whether the source works. A failing source adds nothing
     /// to `out` and explains itself in the returned status.
     fn read(&mut self, context: &mut Context, out: &mut Vec<Observation>) -> SourceStatus;
-
-    /// Turns on or off a measurement that is costly while it runs. Sources without one ignore it.
-    fn set_fps_tracking(&mut self, _on: bool) {}
 }
 
 /// The process that has the focus, where the system exposes it.
