@@ -98,6 +98,12 @@ fn timed(record: SessionRecord, alive: Option<OffsetDateTime>) -> Timed {
     Timed { record, seconds }
 }
 
+/// Whether a session of another machine ran at any time of `period`. One without an end was still open
+/// when it was published.
+fn ran_during(period: Period, started: OffsetDateTime, ended: Option<OffsetDateTime>) -> bool {
+    started < period.end && (started >= period.start || ended.is_none_or(|end| end > period.start))
+}
+
 /// Reads the hour files of a pulled machine, oldest first, and counts those that were left out.
 fn read_hours(
     machine: Uuid,
@@ -256,10 +262,7 @@ impl Source {
                         .collect();
                     for session in &file.document.sessions {
                         let started = session.started_at;
-                        // A session without an end was still open when it was published.
-                        let over = session.ended_at.is_some_and(|end| end <= period.start);
-                        if started >= period.end
-                            || (started < period.start && over)
+                        if !ran_during(period, started, session.ended_at)
                             || !seen.insert(session.id)
                         {
                             continue;
@@ -392,5 +395,26 @@ impl Source {
             )],
             Source::Machine { .. } => Vec::new(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use time::Duration;
+
+    use super::*;
+
+    // Mistake caught: the sessions of another machine chosen by when they began, so that its list
+    // leaves out a game that was already running, or one that was still open when it was published.
+    #[test]
+    fn a_session_of_another_machine_counts_for_every_period_it_ran_in() {
+        let hour = |hours: i64| OffsetDateTime::UNIX_EPOCH + Duration::hours(hours);
+        let period = Period::new(hour(10), hour(12)).expect("a period");
+
+        assert!(ran_during(period, hour(8), Some(hour(11))));
+        assert!(ran_during(period, hour(8), None), "still open");
+        assert!(ran_during(period, hour(11), Some(hour(13))));
+        assert!(!ran_during(period, hour(8), Some(hour(10))), "over before");
+        assert!(!ran_during(period, hour(12), None), "began after");
     }
 }

@@ -119,11 +119,12 @@ fn every_view_of_a_game_shows_its_mean_in_front() {
     let readings = report["data"]["readings"].as_array().unwrap();
     assert_eq!(readings[0]["first"]["mean"], 77.0, "{report}");
     let csv = home.run(&["export", "--format", "csv"]);
-    assert!(
-        csv.stdout.contains("session_stat_foreground,"),
-        "{}",
-        csv.stdout
-    );
+    let front = csv
+        .stdout
+        .lines()
+        .find(|line| line.starts_with("session_stat_foreground,"))
+        .unwrap();
+    assert!(front.contains(",77,"), "{front}");
 }
 
 // Mistake caught: a session without a reading counting as a reading of zero, which drags a mean
