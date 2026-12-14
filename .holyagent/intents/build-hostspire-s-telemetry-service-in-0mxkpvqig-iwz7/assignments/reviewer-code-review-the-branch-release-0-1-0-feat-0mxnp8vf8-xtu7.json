@@ -9,7 +9,7 @@
   },
   "slug": "review-the-branch-release-0-1-0-feat",
   "objective": "Review the branch release/0.1.0/feat/stutter-counters of hostspire (its whole diff against origin/dev, the pull request 'feat: record the counters that explain a stutter') for correctness, regressions, cost on every tick and test value",
-  "state": "Running",
+  "state": "Succeeded",
   "scope": [],
   "constraints": [
     "Read only. Never compile, run Clippy or test on this machine, and start no build tool: AGENTS.md forbids it because hostspire measures this machine while the maintainer uses it. CI compiles and tests the pull request"
@@ -53,7 +53,9 @@
     "effort": "high",
     "tier": "default",
     "kind": "reader",
-    "startedAt": "2026-12-14T20:02:35.812Z"
+    "startedAt": "2026-12-14T20:02:35.812Z",
+    "finishedAt": "2026-12-14T20:11:37.731Z"
   },
+  "result": "result: No defect in the code. Two blockers about what the documentation and the reasons of missing sources claim.\nchanged: none\nchecks: nothing compiled or run on this machine; the fixtures were worked out by hand.\nblockers: the meaning of mem.faults.hard on Windows and Linux, and two reasons that say more than is true, for the author.\nquestions: none\n\nevidence:\nEach reading is what its name and docs/data.md say on Windows and on Linux: the right counter, unit, total or grouping, and absent rather than zero when there was nothing to measure: yes, except the text about mem.faults.hard.\nThe use of the graphics card by each program, the process list and every other reading behave as before, also when a counter set is missing; older versions read the synchronised files; the stored format does not change: yes, by reading.\nThe new unsafe code is sound and the work on every tick is bounded: no process started, no handle leaked, no query opened again and again: yes, by reading.\nThe tests fail for plausible mistakes and none is without value: yes; two optional gaps named.\nAGENTS.md holds, and every reason given for a missing source is true: AGENTS.md holds; two reasons were not strictly true.\n",
   "createdAt": "2026-12-14T20:02:33.621Z"
 }
