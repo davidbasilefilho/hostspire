@@ -11,7 +11,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use hostspire::config::Config;
-use hostspire::daemon::stop::stop_instance;
+use hostspire::daemon::stop::{stop_instance, wait_for_instance};
 use hostspire::daemon::{self, Job};
 use hostspire::exit::Exit;
 use hostspire::paths::Paths;
@@ -107,6 +107,30 @@ fn a_stop_that_was_asked_for_is_clean_and_ends_within_the_limit_though_a_step_ha
         "the job that holds data was asked to finish"
     );
     assert_eq!(how_the_last_run_ended(&paths), PreviousRun::Clean);
+}
+
+// Mistake caught: a service that the system could not run, or that ended at once, being reported as
+// started, because the system accepted the request, or because an instance that was ended by force
+// left the file that says who it was.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn a_service_counts_as_started_only_while_an_instance_runs() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = Paths::under(root.path());
+    let moment = Duration::from_millis(300);
+    assert!(!wait_for_instance(&paths, moment), "nothing ever ran here");
+    fs::create_dir_all(paths.data_dir()).unwrap();
+    fs::write(paths.instance_file(), "an-instance-that-was-ended").unwrap();
+    assert!(!wait_for_instance(&paths, moment), "only its file is left");
+
+    let mut fakes = Fakes::begin();
+    let _saver = fakes.job("saver", 1, true, &[]);
+    let service = Service::start(&paths, fakes.into_jobs());
+
+    assert!(wait_for_instance(&paths, Duration::from_secs(60)));
+    assert!(stop_instance(&paths));
+    assert_eq!(service.exit(), Exit::Success);
+    assert!(!wait_for_instance(&paths, moment), "it has ended");
 }
 
 // Mistake caught: a request to stop that an instance that has ended left behind stopping the next

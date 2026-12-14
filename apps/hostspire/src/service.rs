@@ -26,7 +26,7 @@ pub use hostspire_platform::{InstallOutcome, Registration, RunState, ServiceStat
 
 use crate::config::{Config, ConfigError, UpdateMode};
 use crate::daemon::VERSION;
-use crate::daemon::stop::stop_instance;
+use crate::daemon::stop::{stop_instance, wait_for_instance};
 use crate::daemon::update::{self, Placed, UpdateError};
 use crate::paths::{Paths, create_private_dir, replace_private};
 
@@ -35,6 +35,18 @@ pub const NAME: &str = "hostspire";
 
 /// What the service says about itself to the system.
 const DESCRIPTION: &str = "hostspire telemetry service";
+
+/// How long a service that the system said it started has to run. The systems start it at once; a
+/// machine that is busy, such as one that was just turned on, takes a few seconds.
+const START_PATIENCE: Duration = Duration::from_secs(20);
+
+/// Why the system can run something else than this command installed. A packaged Windows app, and what
+/// it starts, sees a copy of its own of the folders of the user's applications.
+const OTHER_FILES: &str = if cfg!(windows) {
+    ", and if this command ran inside another app, such as an editor or an assistant from a package, run it again from a terminal of its own, because such an app keeps the files of hostspire to itself"
+} else {
+    ""
+};
 
 /// What `service install` is asked to do besides registering.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -91,6 +103,12 @@ pub enum Error {
         "hostspire runs as the service of one user, and this command runs as the administrator, so the service would belong to the wrong user; run it again as the user who is to be measured"
     )]
     Administrator,
+    /// The system accepted the start, and no service runs.
+    #[error(
+        "the system was asked to start the service, and it does not run; `hostspire service status` says where its log files are{}",
+        OTHER_FILES
+    )]
+    DidNotStart,
 }
 
 fn io_error(action: &'static str) -> impl Fn(io::Error) -> Error {
@@ -165,8 +183,9 @@ fn is_administrator() -> bool {
 /// [`Error::DaemonMissing`] when there is no `hostspired` next to this command,
 /// [`Error::Io`] when the file that names the installed command cannot be written,
 /// [`Error::Update`] when the copy cannot be put in place,
-/// [`Error::Configuration`] when the configuration cannot be written, and [`Error::Platform`] when
-/// the system refuses to register or start the service.
+/// [`Error::Configuration`] when the configuration cannot be written, [`Error::Platform`] when the
+/// system refuses to register or start the service, and [`Error::DidNotStart`] when it accepted and
+/// the service does not run.
 pub fn install(
     paths: &Paths,
     config: &Config,
@@ -181,7 +200,18 @@ pub fn install(
     if result.is_err() && held {
         let _ = hostspire_platform::start(NAME);
     }
-    result
+    let done = result?;
+    confirm(paths)?;
+    Ok(done)
+}
+
+/// Makes sure that the service runs after the system said that it started it.
+fn confirm(paths: &Paths) -> Result<(), Error> {
+    if wait_for_instance(paths, START_PATIENCE) {
+        Ok(())
+    } else {
+        Err(Error::DidNotStart)
+    }
 }
 
 /// Keeps the system from starting the service between the moment it ends because it was asked to
@@ -264,13 +294,15 @@ pub fn uninstall(paths: &Paths) -> Result<(), Error> {
     Ok(())
 }
 
-/// Starts the service now.
+/// Starts the service now and waits until it runs.
 ///
 /// # Errors
 ///
-/// [`Error::Platform`] when nothing is registered or the system refuses.
-pub fn start(_paths: &Paths) -> Result<(), Error> {
-    Ok(hostspire_platform::start(NAME)?)
+/// [`Error::Platform`] when nothing is registered or the system refuses, and [`Error::DidNotStart`]
+/// when it accepted and the service does not run.
+pub fn start(paths: &Paths) -> Result<(), Error> {
+    hostspire_platform::start(NAME)?;
+    confirm(paths)
 }
 
 /// Asks the service to stop and waits for it to end, for at most twelve seconds, then keeps it
@@ -298,7 +330,8 @@ pub fn restart(paths: &Paths) -> Result<(), Error> {
     if result.is_err() && held {
         let _ = hostspire_platform::start(NAME);
     }
-    Ok(result?)
+    result?;
+    confirm(paths)
 }
 
 /// Compares the registration with what this version would write and says whether the service
