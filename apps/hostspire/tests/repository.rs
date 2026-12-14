@@ -585,6 +585,24 @@ esac
     }
 
     /// Runs git in a directory and returns its output; the repository's own history is never read.
+    // Mistake caught: a check that runs beside the others failing without failing its job, because its
+    // exit code or what it printed is lost on the way.
+    #[test]
+    fn a_command_that_runs_aside_keeps_its_output_and_its_exit_code() {
+        let scratch = Scratch::new("aside");
+        for (code, words) in [(0, "it passed"), (3, "it failed")] {
+            let folder = posix(&scratch.0.join(code.to_string()));
+            let command = format!("echo {words}; exit {code}");
+            let started = script("aside.sh", &["start", &folder, "bash", "-c", &command], "");
+            assert_eq!(started.code, 0, "{}", started.err);
+            let finished = script("aside.sh", &["finish", &folder], "");
+            assert_eq!(finished.code, code, "{}", finished.err);
+            assert!(finished.out.contains(words), "{}", finished.out);
+        }
+        let absent = posix(&scratch.0.join("absent"));
+        assert_ne!(script("aside.sh", &["finish", &absent], "").code, 0);
+    }
+
     fn git(dir: &Path, args: &[&str], config: &Path) -> String {
         let mut command = Command::new("git");
         command
