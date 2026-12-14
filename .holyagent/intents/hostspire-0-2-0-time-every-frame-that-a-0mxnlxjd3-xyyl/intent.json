@@ -1,0 +1,70 @@
+{
+  "id": "intent-0mxnlxjd3-xyyl",
+  "slug": "hostspire-0-2-0-time-every-frame-that-a",
+  "objective": "hostspire 0.2.0: time every frame that a game shows, in real time, as PresentMon does, on Windows, Linux and macOS, without a kernel driver and without touching the game",
+  "requirements": [
+    "Windows: a real time ETW session of the service itself, with the providers that PresentMon uses (DXGI, D3D9, DxgKrnl, Dwm-Core, Win32k and, for generated frames, Intel-PresentMon), filtered by event. It needs the person in the group Performance Log Users, joined once with elevation and a new login. Setup explains this, asks, and works without it",
+    "Windows, first step: a prototype that decides between a consumer in Rust on the windows crate and the MIT licensed PresentData library of PresentMon behind an ffi.rs file. Prefer Rust if DXGI and DxgKrnl alone give frame time, displayed time, dropped frames and present mode within the accuracy wanted; ferrisetw is an option only if it is maintained on a current windows crate",
+    "The session has a name of its own, is ended when the service stops or finds one left by a crash, and runs only while a game is in front. Another tool that traces at the same time is left alone",
+    "Linux: frame times from the message queue of gamescope for games that run inside it, without root. For other games the count stays unavailable with the reason; X11 Present events on the window of another program are tested first, because the documentation does not settle it. No eBPF or perf, because they need a capability",
+    "macOS: ScreenCaptureKit gives the time of each changed frame with the Screen Recording permission. It is off unless the person turns it on, because the permission is broad; without it the reason stays",
+    "Where frames are not timed, the count of 0.1.0 stays as app.fps. Metrics that only timing gives have names of their own, such as app.frame.time, and a reading says whether a frame was drawn or generated where the system tells",
+    "Storage: each session keeps the distribution of its frame times in fixed buckets, the 1 percent and 0.1 percent lows, the count of stutters and a 10 second series of median, 95th and 99th percentile. Raw frames stay a few days, packed, and are never synchronised. This is the first change of the schema, so the database is copied before the migration and put back when the update is undone",
+    "Order of work, one pull request each: prototype and its comparison with PresentMon; the copy of the database around a migration; storage and model of frame times; the Windows source with its setup question; the views (sessions, report, watch, export); gamescope; ScreenCaptureKit",
+    "State records are public: no absolute or home paths, user names, addresses, or the hardware, software and games of a real machine",
+    "Nothing of the project is compiled or tested on the maintainer's machine; a trace of a real game there is the maintainer's to start"
+  ],
+  "revision": 1,
+  "state": "Open",
+  "goal": {
+    "criteria": [
+      {
+        "id": "c1",
+        "text": "PresentMon has an important metric that would be great to measure in real time",
+        "source": "user",
+        "kind": "check"
+      },
+      {
+        "id": "c2",
+        "text": "no kernel driver, because it is too invasive, and every new measurement is cross-platform by default",
+        "source": "user",
+        "kind": "check"
+      },
+      {
+        "id": "c3",
+        "text": "Frame time, displayed time, CPU busy, GPU busy, dropped frames and display latency of a game agree with PresentMon on the same minutes, the means within 1 percent and the 99th percentiles within 5 percent",
+        "source": "addition",
+        "why": "checkable",
+        "kind": "check"
+      },
+      {
+        "id": "c4",
+        "text": "With the timing on, the frame rate of a fixed scene loses at most 1 percent and the service stays under 1 percent of the processor and 80 MB",
+        "source": "addition",
+        "why": "guardrail",
+        "kind": "check"
+      },
+      {
+        "id": "c5",
+        "text": "Without the right to trace, everything of 0.1.0 works as before and the reason names the one step that grants it",
+        "source": "addition",
+        "why": "guardrail",
+        "kind": "check"
+      },
+      {
+        "id": "c6",
+        "text": "Nothing opens, reads or injects into the game, and raw frames never leave the machine",
+        "source": "addition",
+        "why": "guardrail",
+        "kind": "check"
+      }
+    ],
+    "issued": 6,
+    "assumptions": [
+      "The vendors of anti-cheat programs say nothing that was found about a consumer of ETW. It only reads events of the system, but the first trial uses a game without anti-cheat and the documentation says what is known",
+      "Read on 14 December 2026: PresentMon at 02aa098 (MIT), ferrisetw 1.2.0 (last commit seen in August 2025), the windows crate 0.101, the documentation of Wayland, X11, gamescope, MangoHud and Apple. Privileges of Instruments and ktrace on macOS, and the rights on the DRM tracepoints of Linux, were not established",
+      "Starts after 0.1.0 is released; the owner decides when"
+    ]
+  },
+  "createdAt": "2026-12-14T18:29:45.927Z"
+}
