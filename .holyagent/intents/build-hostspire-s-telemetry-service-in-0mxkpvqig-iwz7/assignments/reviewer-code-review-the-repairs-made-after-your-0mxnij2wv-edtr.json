@@ -1,0 +1,40 @@
+{
+  "id": "assignment-0mxnij2wv-edtr",
+  "intentId": "intent-0mxkpvqig-iwz7",
+  "intentRevision": 2,
+  "roleTask": "Reviewer.code",
+  "role": {
+    "name": "reviewer of the sessions, setup and registration fixes",
+    "kind": "reader"
+  },
+  "slug": "review-the-repairs-made-after-your",
+  "objective": "Review the repairs made after your review of pull request 6 of hostspire: the range 28216f0..05b5b13 and your earlier findings",
+  "state": "Ready",
+  "scope": [],
+  "constraints": [
+    "Read only. Never compile, run Clippy or test on this machine: AGENTS.md now says so, because hostspire measures it while the maintainer uses it. CI passed on the three systems for 05b5b13 (run 49338359398), so read that run instead"
+  ],
+  "criteria": [
+    {
+      "text": "The open session of another machine that began before the period is listed, and no other listing or count changed",
+      "blocking": true,
+      "dimension": "behavior"
+    },
+    {
+      "text": "The new test fails when a view of a game goes back to the mean of the whole session",
+      "blocking": true,
+      "dimension": "tests"
+    },
+    {
+      "text": "The rule in AGENTS.md is clear, agrees with docs/development.md and the README, and nothing else entered the pull request",
+      "blocking": true,
+      "dimension": "scope"
+    }
+  ],
+  "evidence": [],
+  "ownershipPaths": [],
+  "dependencies": [],
+  "independentFrom": [],
+  "followUpOf": "assignment-0mxnhpnvj-gtrl",
+  "createdAt": "2026-12-14T16:54:32.575Z"
+}
