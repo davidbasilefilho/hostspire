@@ -60,7 +60,7 @@ pub fn service_json(status: &ServiceStatus) -> Value {
 pub fn service_hint(status: &ServiceStatus, paths: &Paths) -> Option<String> {
     match (&status.registration, status.run) {
         (Registration::NotInstalled, _) => Some(
-            "The service is not installed. Run `hostspire service install` to record in the background at every login."
+            "The service is not installed. Run `hostspire setup` to record in the background at every login."
                 .to_owned(),
         ),
         (Registration::Stale { .. }, _) => Some(

@@ -35,14 +35,16 @@ With [mise](https://mise.jdx.dev) or Homebrew: `mise use -g cargo-binstall` or `
 
 </details>
 
-Then start the service for your user, which needs no administrator rights, and check which sources your machine offers:
+Then run the setup, the first step after the installation, and check which sources your machine offers:
 
 ```sh
-hostspire service install
+hostspire setup
 hostspire doctor
 ```
 
-To update, run the first command again. The service notices the new version and restarts on its own once no game or build is running. With `hostspire service install --auto-update` it also looks for new versions every day and installs them while no game or build is running.
+`setup` asks when to record (from every login is recommended and needs no administrator rights), whether new versions install themselves, and whether your machines share their data through a private Git repository. It changes nothing until you confirm, and with flags or `--yes` the same setup runs without a person ([the flags](docs/usage.md#set-up)). The shorter commands stay: `hostspire service install` alone does the first part.
+
+To update, run the first command again. The service notices the new version and restarts on its own once no game or build is running. If you answered yes to automatic updates, or run `hostspire service install --auto-update`, it also looks for new versions every day and installs them while no game or build is running.
 
 <details>
 <summary>Other ways to install</summary>

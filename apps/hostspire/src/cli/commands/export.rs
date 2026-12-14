@@ -300,7 +300,7 @@ pub fn run(ctx: &Context, args: &ExportArgs, out: &mut Output) -> Result<(), Cli
                     .collect(),
                 None => Vec::new(),
             };
-            Some(program::resolve(&known, app)?.key)
+            Some(program::resolve_or_ask(ctx, &known, app)?.key)
         }
         None => None,
     };

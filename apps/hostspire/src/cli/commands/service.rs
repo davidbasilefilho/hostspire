@@ -1,6 +1,7 @@
 //! `hostspire service install|uninstall|start|stop|restart|status`.
 //!
-//! Only these commands register, remove or control the service: nothing else installs or deletes.
+//! Only these commands, and `hostspire setup`, register, remove or control the service: nothing
+//! else installs or deletes.
 
 use serde_json::json;
 
@@ -13,7 +14,7 @@ use crate::config::UpdateMode;
 use crate::service::{self, InstallOptions, InstallOutcome};
 
 /// What happened to a registration or a copy, in a word.
-fn outcome_word(outcome: InstallOutcome) -> &'static str {
+pub(super) fn outcome_word(outcome: InstallOutcome) -> &'static str {
     match outcome {
         InstallOutcome::Created => "created",
         InstallOutcome::Updated => "updated",
@@ -21,10 +22,32 @@ fn outcome_word(outcome: InstallOutcome) -> &'static str {
     }
 }
 
+/// Asks whether to remove the service, where a question may be asked and `--yes` did not say so.
+/// A script, a pipe and `--json` are never asked, so that what succeeded before still does.
+fn confirm_uninstall(ctx: &Context, yes: bool) -> Result<(), CliError> {
+    if yes {
+        return Ok(());
+    }
+    let Some(mut prompter) = ctx.prompter() else {
+        return Ok(());
+    };
+    let confirmed = prompter.confirm(
+        "Stop the service and remove its registration?",
+        "Recording stops until you install it again. Your data stays where it is.",
+        false,
+    )?;
+    if confirmed {
+        Ok(())
+    } else {
+        Err(CliError::Cancelled)
+    }
+}
+
 /// Runs the command.
 ///
 /// # Errors
 ///
+/// [`CliError::Cancelled`] when the person answers no to the confirmation of `uninstall`,
 /// [`CliError::Service`] when the system refuses or the daemon next to this command is missing,
 /// [`CliError::Config`] when the configuration cannot be used, and the errors of writing the result.
 pub fn run(ctx: &Context, args: &ServiceArgs, out: &mut Output) -> Result<(), CliError> {
@@ -33,6 +56,8 @@ pub fn run(ctx: &Context, args: &ServiceArgs, out: &mut Output) -> Result<(), Cl
     let (command, data) = match &args.command {
         ServiceCommand::Install(install) => {
             let config = ctx.config()?;
+            ctx.interaction
+                .working("Registering the service and starting it...");
             let done = service::install(
                 &ctx.paths,
                 &config,
@@ -81,11 +106,14 @@ pub fn run(ctx: &Context, args: &ServiceArgs, out: &mut Output) -> Result<(), Cl
                 }),
             )
         }
-        ServiceCommand::Uninstall => {
+        ServiceCommand::Uninstall(uninstall) => {
+            confirm_uninstall(ctx, uninstall.yes)?;
+            ctx.interaction
+                .working("Stopping the service and removing its registration...");
             service::uninstall(&ctx.paths)?;
             page.text("The service is stopped and unregistered. Your data stays where it is.");
             notes.push(
-                "`hostspire service install` registers it again; the data folder is yours to delete."
+                "`hostspire setup` or `hostspire service install` registers it again; the data folder is yours to delete."
                     .to_owned(),
             );
             ("service uninstall", json!({ "uninstalled": true }))

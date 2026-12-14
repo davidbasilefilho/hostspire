@@ -2,7 +2,8 @@
 //!
 //! Nothing here sends anything unless the command says so: `preview` and `status` never touch the
 //! network and change nothing, `machines`, `pull`, `setup` and `now` talk to the repository because
-//! that is what they are for, and only `setup --create` makes a repository, always a private one.
+//! that is what they are for, and only `setup --create` (or `hostspire setup`) makes a repository,
+//! always a private one.
 //! The address of the repository is never printed, because an address can hold a credential.
 
 use std::fs;
@@ -17,6 +18,7 @@ use crate::cli::error::CliError;
 use crate::cli::history::NOTHING_RECORDED;
 use crate::cli::output::format;
 use crate::cli::output::{self, Cell, Column, Output, Table, Tone};
+use crate::cli::pick::{self, Repository};
 use crate::config::Config;
 use crate::daemon::StoreSource;
 use crate::model::Uuid;
@@ -33,7 +35,7 @@ use crate::sync::{
 const MOST_ROUNDS: usize = 64;
 
 /// What the next step is when nothing is set up.
-const NOT_SET_UP: &str = "run `hostspire sync setup <address>` with the address of an empty private repository, or `hostspire sync setup --create <name>` to make one with the GitHub CLI";
+const NOT_SET_UP: &str = "run `hostspire setup` to be asked, or `hostspire sync setup <address>` with the address of an empty private repository, or `hostspire sync setup --create <name>` to make one with the GitHub CLI";
 
 /// The synchroniser of the configured repository.
 fn synchroniser(paths: &Paths, config: &Config) -> Result<Synchroniser, CliError> {
@@ -87,10 +89,27 @@ pub fn run(ctx: &Context, args: &SyncArgs, out: &mut Output) -> Result<(), CliEr
     }
 }
 
+/// Makes the private repository that `name` says with the GitHub CLI, and gives its address.
+pub(super) fn make_repository(ctx: &Context, name: &str) -> Result<String, CliError> {
+    ctx.interaction
+        .working("Making the private repository with the GitHub CLI...");
+    Ok(create_private_repository(
+        Path::new("gh"),
+        name,
+        &Cancel::new(),
+    )?)
+}
+
+/// Prepares the repository at `address`: it gets the hostspire marker when it is empty.
+pub(super) fn connect(ctx: &Context, address: &str) -> Result<Setup, CliError> {
+    ctx.interaction
+        .working("Preparing the repository, which needs the network...");
+    Ok(Synchroniser::open(SyncConfig::new(ctx.paths.sync_dir(), address))?.setup(ctx.now)?)
+}
+
 /// Prepares the repository and remembers its address, after it was named or made.
 fn finish_setup(ctx: &Context, mut config: Config, address: &str) -> Result<Setup, CliError> {
-    let done =
-        Synchroniser::open(SyncConfig::new(ctx.paths.sync_dir(), address))?.setup(ctx.now)?;
+    let done = connect(ctx, address)?;
     config.sync.remote = address.to_owned();
     ctx.save_config(&config)?;
     Ok(done)
@@ -99,18 +118,22 @@ fn finish_setup(ctx: &Context, mut config: Config, address: &str) -> Result<Setu
 fn run_setup(ctx: &Context, args: &SetupArgs, out: &mut Output) -> Result<(), CliError> {
     // Before anything is made: a configuration that cannot be saved must not cost a repository.
     let config = ctx.config()?;
-    let (address, made) = match (&args.remote, &args.create) {
-        (Some(address), None) => (address.clone(), false),
-        (None, Some(name)) => (
-            create_private_repository(Path::new("gh"), name, &Cancel::new())?,
-            true,
-        ),
-        _ => {
-            return Err(CliError::usage(
-                "no repository was named",
-                "give the address of an empty private repository, or `--create NAME` to make one",
-            ));
-        }
+    let wanted = match (&args.remote, &args.create) {
+        (Some(address), None) => Repository::Address(address.clone()),
+        (None, Some(name)) => Repository::Create(name.clone()),
+        _ => match ctx.prompter() {
+            Some(mut prompter) => pick::repository(prompter.as_mut())?,
+            None => {
+                return Err(CliError::usage(
+                    "no repository was named",
+                    "give the address of an empty private repository, or `--create NAME` to make one",
+                ));
+            }
+        },
+    };
+    let (address, made) = match wanted {
+        Repository::Address(address) => (address, false),
+        Repository::Create(name) => (make_repository(ctx, &name)?, true),
     };
     let done = finish_setup(ctx, config, &address);
     if made && done.is_err() {
@@ -255,6 +278,8 @@ fn run_now(ctx: &Context, out: &mut Output) -> Result<(), CliError> {
     let identity = Identity::resolve(ctx.paths.data_dir(), &sync::fingerprint(&inventory))?;
     let name = sync::display_name(&config.sync.machine_name, identity.machine);
     let mut source = StoreSource::new(ctx.write_store()?, name, options(&config));
+    ctx.interaction
+        .working("Publishing to the repository, which needs the network...");
 
     let (mut files, mut remaining) = (0, 0);
     for _ in 0..MOST_ROUNDS {
@@ -374,6 +399,8 @@ fn run_status(ctx: &Context, out: &mut Output) -> Result<(), CliError> {
 
 fn run_machines(ctx: &Context, out: &mut Output) -> Result<(), CliError> {
     let config = ctx.config()?;
+    ctx.interaction
+        .working("Reading the machines of the repository...");
     let machines = synchroniser(&ctx.paths, &config)?.machines()?;
     let own = Identity::peek(ctx.paths.data_dir());
     let mut page = out.page();
@@ -420,7 +447,19 @@ fn run_machines(ctx: &Context, out: &mut Output) -> Result<(), CliError> {
     out.result("sync machines", ctx.now, &data, &page, &notes)
 }
 
+/// A pull that names no machine where nothing may be asked.
+fn no_machine_named() -> CliError {
+    CliError::usage(
+        "no machine was named",
+        "give a machine id or name, or `--all`",
+    )
+}
+
 fn run_pull(ctx: &Context, args: &PullArgs, out: &mut Output) -> Result<(), CliError> {
+    // Before the repository is opened, so that a script learns at once what it left out.
+    if args.machine.is_none() && !args.all && !ctx.interaction.can_ask() {
+        return Err(no_machine_named());
+    }
     let config = ctx.config()?;
     let synchroniser = synchroniser(&ctx.paths, &config)?;
     let selection = match (&args.machine, args.all) {
@@ -461,12 +500,15 @@ fn run_pull(ctx: &Context, args: &PullArgs, out: &mut Output) -> Result<(), CliE
             Selection::Machines(vec![id])
         }
         (None, false) => {
-            return Err(CliError::usage(
-                "no machine was named",
-                "give a machine id or name, or `--all`",
-            ));
+            let Some(mut prompter) = ctx.prompter() else {
+                return Err(no_machine_named());
+            };
+            let id = pick::machine_of(ctx, &synchroniser, prompter.as_mut())?;
+            Selection::Machines(vec![id])
         }
     };
+    ctx.interaction
+        .working("Fetching the files of the machines, which needs the network...");
     let pulled = synchroniser.pull(&selection)?;
 
     let mut page = out.page();

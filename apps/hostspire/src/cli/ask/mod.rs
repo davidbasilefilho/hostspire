@@ -1,0 +1,215 @@
+//! Asking a person: whether a question may be asked at all, what a question looks like, and the
+//! two ways of drawing it.
+//!
+//! A question is asked only on a terminal that a person is using: standard input and standard
+//! error are both terminals, the terminal is not `dumb` and the result is not JSON. Everywhere else
+//! [`Interaction::prompter`] gives nothing, and a command that misses an answer fails with a usage
+//! error that names the flag, as it always did.
+//!
+//! The questions go to standard error, so that standard output holds the result alone. They are
+//! drawn by [`screen`] (the `demand` library) only where colour and Unicode are both on; with
+//! `--color never`, `NO_COLOR`, `--ascii` or a locale that is not UTF-8 they are plain lines, which
+//! are also what a screen reader and a terminal that records its scrollback handle best.
+
+mod line;
+mod screen;
+
+use std::io::{self, IsTerminal};
+
+use super::args::ColorChoice;
+use super::output::{self, Style};
+
+/// Why a question has no answer.
+#[derive(Debug)]
+pub enum Asked {
+    /// The person pressed Ctrl+C or Escape, or closed the input.
+    Cancelled,
+    /// The terminal cannot be read or written.
+    Io(io::Error),
+}
+
+/// What a person can be asked. Every method takes the question, a line that says what the answer
+/// changes, and what the answer is when the person only confirms.
+pub trait Prompter {
+    /// A yes or no question, `default` first.
+    ///
+    /// # Errors
+    ///
+    /// [`Asked::Cancelled`] when the person cancels and [`Asked::Io`] when the terminal fails.
+    fn confirm(&mut self, title: &str, help: &str, default: bool) -> Result<bool, Asked>;
+
+    /// One of `options`, given as its position; `default` is the position that is preselected.
+    ///
+    /// # Errors
+    ///
+    /// As [`Prompter::confirm`].
+    fn select(
+        &mut self,
+        title: &str,
+        help: &str,
+        options: &[String],
+        default: usize,
+    ) -> Result<usize, Asked>;
+
+    /// A line of text that `check` accepts; a text that it refuses is asked for again with the
+    /// reason it gives.
+    ///
+    /// # Errors
+    ///
+    /// As [`Prompter::confirm`].
+    fn text(
+        &mut self,
+        title: &str,
+        help: &str,
+        check: &dyn Fn(&str) -> Result<(), &'static str>,
+    ) -> Result<String, Asked>;
+}
+
+/// How the questions are drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Drawing {
+    /// The `demand` library: colour, a moving cursor and keys to choose with.
+    Screen,
+    /// Plain lines that the person answers by typing.
+    Lines,
+}
+
+/// What the terminal and the person's choices say about asking.
+#[derive(Debug, Clone, Copy)]
+pub struct Facts {
+    /// Standard input is a terminal.
+    pub stdin_terminal: bool,
+    /// Standard error is a terminal, which is where the questions are drawn.
+    pub stderr_terminal: bool,
+    /// The result is JSON, which a script reads.
+    pub json: bool,
+    /// `TERM` is `dumb`: no cursor movement or colour can be drawn.
+    pub dumb: bool,
+    /// Colour is on for standard error.
+    pub color: bool,
+    /// Unicode glyphs are on for standard error.
+    pub unicode: bool,
+}
+
+/// How to ask, or `None` when nothing may be asked.
+#[must_use]
+pub fn drawing_for(facts: Facts) -> Option<Drawing> {
+    if facts.json || facts.dumb || !facts.stdin_terminal || !facts.stderr_terminal {
+        None
+    } else if facts.color && facts.unicode {
+        Some(Drawing::Screen)
+    } else {
+        Some(Drawing::Lines)
+    }
+}
+
+/// Whether and how a command may ask, decided once at the start.
+#[derive(Debug, Clone, Copy)]
+pub struct Interaction {
+    drawing: Option<Drawing>,
+}
+
+impl Interaction {
+    /// The interaction that this process, its terminal and the flags allow.
+    #[must_use]
+    pub fn detect(json: bool, choice: ColorChoice, ascii: bool) -> Interaction {
+        let stderr_terminal = io::stderr().is_terminal();
+        let style = Style::detect_on(choice, ascii, stderr_terminal);
+        Interaction {
+            drawing: drawing_for(Facts {
+                stdin_terminal: io::stdin().is_terminal(),
+                stderr_terminal,
+                json,
+                dumb: std::env::var("TERM").is_ok_and(|term| term == "dumb"),
+                color: style.colored(),
+                unicode: style.unicode(),
+            }),
+        }
+    }
+
+    /// Whether a question may be asked.
+    #[must_use]
+    pub fn can_ask(self) -> bool {
+        self.drawing.is_some()
+    }
+
+    /// The way to ask, or `None` when nothing may be asked.
+    #[must_use]
+    pub fn prompter(self) -> Option<Box<dyn Prompter>> {
+        match self.drawing? {
+            Drawing::Screen => Some(Box::new(screen::Screen)),
+            Drawing::Lines => Some(Box::new(line::Lines::terminal())),
+        }
+    }
+
+    /// Says that something that takes seconds has started, where a person watches. A script
+    /// receives nothing, so its standard error stays what it was.
+    pub fn working(self, what: &str) {
+        if self.can_ask() {
+            output::note(what);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn facts() -> Facts {
+        Facts {
+            stdin_terminal: true,
+            stderr_terminal: true,
+            json: false,
+            dumb: false,
+            color: true,
+            unicode: true,
+        }
+    }
+
+    // Mistake caught: a question asked where nobody can answer it or where a script reads the
+    // result, which would hang a pipeline or corrupt its input; each missing condition is checked
+    // alone so that dropping any one of them fails.
+    #[test]
+    fn nothing_is_asked_without_a_terminal_on_both_streams_or_with_json_or_a_dumb_terminal() {
+        let without = [
+            Facts {
+                stdin_terminal: false,
+                ..facts()
+            },
+            Facts {
+                stderr_terminal: false,
+                ..facts()
+            },
+            Facts {
+                json: true,
+                ..facts()
+            },
+            Facts {
+                dumb: true,
+                ..facts()
+            },
+        ];
+        for facts in without {
+            assert_eq!(drawing_for(facts), None, "{facts:?}");
+        }
+        assert_eq!(drawing_for(facts()), Some(Drawing::Screen));
+    }
+
+    // Mistake caught: the library drawing colour or glyphs that the person turned off with
+    // `--color never`, `NO_COLOR` or `--ascii`, which the flags promise never to happen.
+    #[test]
+    fn without_colour_or_unicode_the_questions_are_plain_lines() {
+        for facts in [
+            Facts {
+                color: false,
+                ..facts()
+            },
+            Facts {
+                unicode: false,
+                ..facts()
+            },
+        ] {
+            assert_eq!(drawing_for(facts), Some(Drawing::Lines), "{facts:?}");
+        }
+    }
+}

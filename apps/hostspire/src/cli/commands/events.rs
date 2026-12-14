@@ -22,7 +22,7 @@ const SHOWN: usize = 50;
 pub fn run(ctx: &Context, args: &EventsArgs, out: &mut Output) -> Result<(), CliError> {
     let clock = out.clock();
     let span = period::resolve(&args.period, Fallback::Days(7), ctx.now, clock)?;
-    let source = history::open(ctx, args.machine.as_deref())?;
+    let source = history::open(ctx, &args.machine)?;
     let events = source.events(span.period)?;
     let mut notes = source.notes(ctx.now);
 

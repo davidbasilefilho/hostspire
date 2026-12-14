@@ -56,7 +56,7 @@ pub fn run(ctx: &Context, args: &SessionsArgs, out: &mut Output) -> Result<(), C
     };
     let span = period::resolve(&args.period, fallback, ctx.now, clock)?;
     let wanted = args.metric.as_deref().map(metric_named).transpose()?;
-    let source = history::open(ctx, args.machine.as_deref())?;
+    let source = history::open(ctx, &args.machine)?;
     let all = source.sessions(span.period)?;
     let mut notes = source.notes(ctx.now);
 
@@ -64,7 +64,7 @@ pub fn run(ctx: &Context, args: &SessionsArgs, out: &mut Output) -> Result<(), C
     let mut overview: Option<Overview> = None;
     let rows: Vec<&Timed> = match &args.app {
         Some(app) => {
-            let program = program::resolve(&program::programs(&all), app)?;
+            let program = program::resolve_or_ask(ctx, &program::programs(&all), app)?;
             let rows: Vec<&Timed> = all
                 .iter()
                 .filter(|row| row.record.detail.program == program.key)

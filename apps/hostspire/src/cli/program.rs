@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 
+use crate::cli::context::Context;
 use crate::cli::error::CliError;
 use crate::cli::history::{NOTHING_RECORDED, Timed};
 use crate::cli::output::format::{self, Clock, name_of, series_name};
@@ -52,6 +53,52 @@ pub fn programs(sessions: &[Timed]) -> Vec<Program> {
     found.into_values().collect()
 }
 
+/// The programs that `wanted` names, from the most exact kind of match that finds any: its key,
+/// its name in any case, or a part of its name.
+fn candidates<'a>(known: &'a [Program], wanted: &str) -> Vec<&'a Program> {
+    let lower = wanted.to_lowercase();
+    let by_key = known.iter().filter(|p| p.key == wanted);
+    let by_name = known.iter().filter(|p| p.name.to_lowercase() == lower);
+    let by_part = known
+        .iter()
+        .filter(|p| p.name.to_lowercase().contains(&lower));
+    [
+        by_key.collect::<Vec<_>>(),
+        by_name.collect(),
+        by_part.collect(),
+    ]
+    .into_iter()
+    .find(|matches| !matches.is_empty())
+    .unwrap_or_default()
+}
+
+/// As [`resolve`], except that a name that fits several programs is asked about where a question
+/// may be asked: the person picks one of them.
+///
+/// # Errors
+///
+/// As [`resolve`], and [`CliError::Cancelled`] when the person cancels the question.
+pub fn resolve_or_ask(ctx: &Context, known: &[Program], wanted: &str) -> Result<Program, CliError> {
+    let wanted = wanted.trim();
+    let fitting = candidates(known, wanted);
+    if fitting.len() > 1
+        && let Some(mut prompter) = ctx.prompter()
+    {
+        let options: Vec<String> = fitting
+            .iter()
+            .map(|p| format!("{} ({}, key {})", p.name, name_of(&p.kind), p.key))
+            .collect();
+        let at = prompter.select(
+            &format!("`{wanted}` fits {} programs. Which one?", fitting.len()),
+            "",
+            &options,
+            0,
+        )?;
+        return Ok(fitting[at].clone());
+    }
+    resolve(known, wanted)
+}
+
 /// The program that `wanted` names: its key, its name in any case, or a part of its name that only
 /// one program has.
 ///
@@ -60,27 +107,15 @@ pub fn programs(sessions: &[Timed]) -> Vec<Program> {
 /// [`CliError::Missing`] when no program matches and [`CliError::Usage`] when several do.
 pub fn resolve(known: &[Program], wanted: &str) -> Result<Program, CliError> {
     let wanted = wanted.trim();
-    let lower = wanted.to_lowercase();
-    let by_key: Vec<&Program> = known.iter().filter(|p| p.key == wanted).collect();
-    let by_name: Vec<&Program> = known
-        .iter()
-        .filter(|p| p.name.to_lowercase() == lower)
-        .collect();
-    let by_part: Vec<&Program> = known
-        .iter()
-        .filter(|p| p.name.to_lowercase().contains(&lower))
-        .collect();
-    for matches in [by_key, by_name, by_part] {
-        match matches.as_slice() {
-            [] => {}
-            [one] => return Ok((*one).clone()),
-            many => {
-                let keys: Vec<&str> = many.iter().map(|p| p.key.as_str()).collect();
-                return Err(CliError::usage(
-                    format!("`{wanted}` names {} programs", many.len()),
-                    format!("use one of their keys: {}", keys.join(", ")),
-                ));
-            }
+    match candidates(known, wanted).as_slice() {
+        [] => {}
+        [one] => return Ok((*one).clone()),
+        many => {
+            let keys: Vec<&str> = many.iter().map(|p| p.key.as_str()).collect();
+            return Err(CliError::usage(
+                format!("`{wanted}` names {} programs", many.len()),
+                format!("use one of their keys: {}", keys.join(", ")),
+            ));
         }
     }
     if known.is_empty() {
@@ -412,4 +447,33 @@ pub fn measured_metrics(rows: &[&Timed]) -> BTreeSet<Metric> {
     rows.iter()
         .flat_map(|row| row.record.session.stats.iter().map(|series| series.metric))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn program(key: &str, name: &str) -> Program {
+        Program {
+            key: key.to_owned(),
+            name: name.to_owned(),
+            kind: ActivityKind::Game,
+        }
+    }
+
+    // Mistake caught: a part of a name beating an exact one, so that a person who types the full
+    // name of a game is asked to pick between it and a longer title that contains it.
+    #[test]
+    fn the_most_exact_kind_of_match_wins_and_only_ties_are_several() {
+        let known = [
+            program("orbit", "Orbit"),
+            program("orbit-2", "Orbit Racer 2"),
+            program("orbit-x", "Orbit Racer X"),
+        ];
+
+        assert_eq!(candidates(&known, "orbit").len(), 1, "the key");
+        assert_eq!(candidates(&known, "ORBIT").len(), 1, "the name in any case");
+        assert_eq!(candidates(&known, "racer").len(), 2, "a part that fits two");
+        assert!(candidates(&known, "chess").is_empty());
+    }
 }

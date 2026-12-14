@@ -215,7 +215,7 @@ fn machine(
     second: Period,
 ) -> Result<(), CliError> {
     let (style, clock) = (out.style(), out.clock());
-    let source = history::open(ctx, args.machine.as_deref())?;
+    let source = history::open(ctx, &args.machine)?;
     let (before, after) = source.pair(first, second)?;
     let mut notes = source.notes(ctx.now);
     for (name, summary) in [("first", &before), ("second", &after)] {
@@ -300,10 +300,10 @@ fn program_report(
     second: Period,
 ) -> Result<(), CliError> {
     let (style, clock) = (out.style(), out.clock());
-    let source = history::open(ctx, args.machine.as_deref())?;
+    let source = history::open(ctx, &args.machine)?;
     let all = source.sessions(whole(ctx.now))?;
     let notes = source.notes(ctx.now);
-    let found = program::resolve(&program::programs(&all), app)?;
+    let found = program::resolve_or_ask(ctx, &program::programs(&all), app)?;
     let rows: Vec<&Timed> = all
         .iter()
         .filter(|row| row.record.detail.program == found.key)
