@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use crate::command;
 use crate::service::{
-    InstallOutcome, Mechanism, RunState, ServiceError, ServiceSpec, ServiceStatus, compare,
-    registered_program_exists, write_if_changed, xml_escape, xml_unescape,
+    InstallOutcome, Mechanism, Registration, RunState, ServiceError, ServiceSpec, ServiceStatus,
+    compare, registered_program_exists, write_if_changed, xml_escape, xml_unescape,
 };
 use crate::update::by_link;
 
