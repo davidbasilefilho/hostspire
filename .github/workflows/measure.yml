@@ -1,4 +1,4 @@
-# An experiment, never merged: where the service spends its time on macOS.
+# An experiment, never merged: what a change costs the service on macOS, against the release before it.
 name: Measure
 on:
   push:
@@ -8,29 +8,43 @@ concurrency:
   cancel-in-progress: true
 permissions:
   contents: read
+  actions: read
 env:
   RELEASE: hostspire-0.1.0-dev.7
+  CANDIDATE_RUN: "49361643159"
 jobs:
-  profile:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [0, 1, 2]
     runs-on: macos-latest
-    timeout-minutes: 15
+    timeout-minutes: 75
     steps:
-      - name: Profile the service
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Get both programs
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
         run: |
-          gh release download "$RELEASE" --pattern "*aarch64-apple-darwin*.tar.gz" --dir release
-          tar -xzf release/*.tar.gz -C release
-          program=$(ls -d release/*/)hostspire
-          "$program" run > run.out 2> run.err &
-          pid=$!
-          sleep 45
-          ps -o pid,time,rss -p $pid
-          ps ax | wc -l
-          sample $pid 60 10 -file profile.txt > /dev/null
-          ps -o pid,time,rss -p $pid
-          grep -n "Sort by top of stack" -A 45 profile.txt
-          echo ------------------------------------------------
-          grep -E "hostspire|sysinfo|rusqlite" profile.txt | head -150 | cut -c1-220
-          kill $pid
+          gh release download "$RELEASE" --pattern "*aarch64-apple-darwin*.tar.gz" --dir base
+          gh run download "$CANDIDATE_RUN" --name test-build-macos --dir candidate
+          for folder in base candidate; do
+            find "$folder" -name '*.tar.gz' -exec tar -xzf {} -C "$folder" \;
+            program=$(find "$folder" -type f -name hostspire)
+            chmod +x "$program"
+            "$program" --version
+            echo "$folder=$PWD/$program" >> programs
+          done
+      - name: Compare
+        shell: bash
+        env:
+          FIRST: ${{ matrix.run == 1 && '0' || '1' }}
+        run: |
+          # shellcheck source=/dev/null
+          . ./programs
+          # shellcheck disable=SC2154
+          bash .github/scripts/compare.sh "$base" "$candidate" 12 "$FIRST"
