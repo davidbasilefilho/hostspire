@@ -20,7 +20,7 @@ To try it without installing anything, `hostspire watch` prints live readings, a
 
 `hostspire setup` asks these questions, in this order:
 
-1. When to record: always, from every login (recommended), or only when you run `hostspire run`. The first installs the service.
+1. When to record: always, from every login (recommended), or only when you run `hostspire run`. The first installs the service, and the second stops and removes one that is installed; the data stays.
 2. Whether new stable versions install themselves, while no game or build runs.
 3. Whether your machines share their data through a private Git repository: no (the default), a new private repository that the GitHub CLI makes, or an address you have. Only when you share, it then asks whether readings of single programs and the names of your projects may leave this machine.
 
