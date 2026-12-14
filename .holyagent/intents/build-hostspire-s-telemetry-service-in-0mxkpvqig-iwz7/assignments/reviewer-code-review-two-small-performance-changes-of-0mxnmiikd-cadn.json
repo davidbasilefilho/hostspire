@@ -9,7 +9,7 @@
   },
   "slug": "review-two-small-performance-changes-of",
   "objective": "Review two small performance changes of hostspire: pull request 7 (range origin/dev...origin/release/0.1.0/perf/service-status) and pull request 9 (range origin/dev...origin/release/0.1.0/perf/macos-cost)",
-  "state": "Ready",
+  "state": "Running",
   "scope": [],
   "constraints": [
     "Read only. Never compile, run Clippy or test on this machine: AGENTS.md forbids it because hostspire measures this machine while the maintainer uses it. CI passed for both on the three systems (runs of the workflow Validation)"
@@ -40,5 +40,10 @@
   "ownershipPaths": [],
   "dependencies": [],
   "independentFrom": [],
+  "specialist": {
+    "model": "sonnet",
+    "effort": "xhigh",
+    "startedAt": "2026-12-14T18:46:07.825Z"
+  },
   "createdAt": "2026-12-14T18:46:04.669Z"
 }
