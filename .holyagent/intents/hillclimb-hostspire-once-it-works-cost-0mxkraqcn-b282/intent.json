@@ -83,7 +83,14 @@
       "14 December, the owner asks the next session to run the hillclimbs that hostspire needs, the performance of the service included. It starts after pull requests 3 and 4 and the guided setup are in dev, and works in the same folder. Known starting point of the service on one Windows desktop without a game: 0.008% of the processor over one minute, 31 MB, 340 handles; it is one reading, not a baseline",
       "14 December, first run of 0.1.0-dev.3 with a demanding game on one Windows desktop, 15 minutes, the game in front for half of them: 0.065% of the processor, 21 MB of private memory on average and 26 MB at most with the frame rate helper, 270 KB written per minute, 320 to 1004 handles (the helper gathers them until it is replaced). One run, no comparison of the frame rate with the service off yet",
       "Defects seen in that run, to repair with tests: 1) 'sessions --since' leaves out a session that is still running or overlaps the period when it began before it; 2) 'watch' says that no game is in front while one is, because only the service reads the frame rate; 3) the frame rate was read for about 250 of the 524 seconds in front, so find where the rest goes; 4) a frame rate of 562 was accepted as the highest, which looks like a menu or a glitch; 5) the averages of a session mix the time in front with the time behind other windows, which hides how the game ran: keep them apart; 6) the frame rate of the vendor library seems to count generated frames, and nothing says so; 7) 'config show' prints the whole address of the data repository; 8) 'setup' offers 'only on request' to a person who wrote the configuration by hand before the first setup; 9) asking whether the service is registered takes about three seconds on Windows"
-    ]
+    ],
+    "baseline": {
+      "summary": "14 December. c3, service 0.1.0-dev.6 on hosted runners, 30 min each phase, 3 runs (2 cancelled on macOS): mean of the machine at rest and beside a build: Windows 0.045 to 0.105 and 0.058 to 0.093 percent, at most 15 MB private; Linux 0.17 to 0.20 and 0.26 to 0.35 percent, 13 MB resident; macOS 1.26 and 1.25 percent (one run, over the threshold), 19 MB resident. One real Windows desktop, 0.1.0-dev.3 with synchronisation on: 0.028 percent with a game behind (57 min), 0.037 percent plus 0.013 of the helper with it in front (49 min), 22 MB, 360 to 375 KB written a minute. c4: none. c5: none. c6: 85 KB of JSON an hour of heavy use before Git compresses it. c7: pull request with code 9.3 to 13 min of wall time, 21 to 35 runner minutes, the Windows build about 600 s of them, 250 to 280 s in the service suite. Coverage of the frame rate while a game is in front: 72 percent, 3 percent impossible values",
+      "evidence": "CI run 49339241128; CI runs 49308131335, 49301663601, 49299458658; local logs of one machine, not in the repository",
+      "sha": "d341ab1292db6cacd4342a19717508daaa1caae4",
+      "revision": 1,
+      "at": "2026-12-14T18:28:56.566Z"
+    }
   },
   "createdAt": "2026-12-12T18:36:41.064Z"
 }
