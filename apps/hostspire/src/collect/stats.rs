@@ -1,6 +1,6 @@
 //! Statistics of a long series in bounded memory.
 
-use crate::model::{Metric, SeriesStats, Stats};
+use crate::model::{ForegroundStats, Metric, SeriesStats, Stats};
 
 /// The most values kept for the percentile of one series.
 const CAPACITY: usize = 1024;
@@ -74,12 +74,23 @@ impl Accumulator {
         self.quantiles.add(value);
     }
 
-    pub(in crate::collect) fn series(&self, metric: Metric, label: Option<String>) -> SeriesStats {
+    /// The statistics as those of `metric`, with `foreground`, the part of the values that was read
+    /// while the program had the foreground, when it is told apart.
+    pub(in crate::collect) fn series(
+        &self,
+        metric: Metric,
+        label: Option<String>,
+        foreground: Option<&Accumulator>,
+    ) -> SeriesStats {
         SeriesStats {
             metric,
             label,
             stats: self.stats,
             p95: self.quantiles.p95(),
+            foreground: foreground.map(|part| ForegroundStats {
+                stats: part.stats,
+                p95: part.quantiles.p95(),
+            }),
         }
     }
 }
@@ -116,7 +127,7 @@ mod tests {
             accumulator.add(f64::from(value % 100));
         }
         accumulator.add(1_000.0);
-        let series = accumulator.series(Metric::CpuUtil, None);
+        let series = accumulator.series(Metric::CpuUtil, None, None);
         assert_eq!(series.stats.count, 10_002);
         assert_eq!(series.stats.max, 1_000.0);
         assert_eq!(series.stats.min, 0.0);

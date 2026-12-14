@@ -265,7 +265,7 @@ impl Overview {
             };
             outcomes[slot] += 1;
             for series in &row.record.session.stats {
-                if let Some(value) = mean(series.stats) {
+                if let Some(value) = mean(series.judged().stats) {
                     points
                         .entry((series.metric, series.label.clone()))
                         .or_default()
@@ -388,7 +388,11 @@ impl Overview {
             page.text("No session has readings, so there is nothing to compare between sessions.");
             return;
         }
-        page.title("How the readings moved between sessions (mean of each session)");
+        page.title(if self.program.kind == ActivityKind::Game {
+            "How the readings moved between sessions (mean of each session while in front)"
+        } else {
+            "How the readings moved between sessions (mean of each session)"
+        });
         let mut table = Table::new(vec![
             Column::left("Reading").flexible(),
             Column::right("Sessions"),

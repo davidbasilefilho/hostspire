@@ -123,6 +123,7 @@ fn session(id: u128, program: &str) -> SessionRecord {
         label: None,
         stats: Stats::of(1.0),
         p95: None,
+        foreground: None,
     };
     let mut record = record(Session {
         id: Uuid::from_u128(id),

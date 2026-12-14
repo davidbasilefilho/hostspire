@@ -16,7 +16,7 @@ use crate::cli::output::format::{self, Clock, name_of, series_name, utc};
 use crate::cli::output::{Cell, Column, Output, Page, Style, Table, Tone};
 use crate::cli::period::{in_range, parse_duration, parse_range, parse_when, whole};
 use crate::cli::program::{self, Change, Overview};
-use crate::model::{EventKind, Metric, SeriesStats, SessionOutcome, Stats};
+use crate::model::{ActivityKind, EventKind, Metric, SeriesStats, SessionOutcome, Stats};
 use crate::store::{Period, PeriodSummary};
 
 /// The readings of a series in the first and in the second period.
@@ -28,9 +28,10 @@ fn add(pairs: &mut Pairs, series: &SeriesStats, second: bool) {
         .entry((series.metric, series.label.clone()))
         .or_default();
     let slot = if second { &mut entry.1 } else { &mut entry.0 };
+    let stats = series.judged().stats;
     match slot {
-        Some(merged) => merged.merge(&series.stats),
-        none => *none = Some(series.stats),
+        Some(merged) => merged.merge(&stats),
+        none => *none = Some(stats),
     }
 }
 
@@ -372,7 +373,16 @@ fn program_report(
         page.blank();
         page.text("Neither period has sessions with readings.");
     } else {
-        page.title("Readings (mean over every reading of the sessions of each period)");
+        page.title(
+            if overview
+                .as_ref()
+                .is_some_and(|overview| overview.program.kind == ActivityKind::Game)
+            {
+                "Readings (mean over the time in front in the sessions of each period)"
+            } else {
+                "Readings (mean over every reading of the sessions of each period)"
+            },
+        );
         page.table(&readings_table);
         if missing {
             legend(&mut page);

@@ -4,6 +4,17 @@ use uuid::Uuid;
 
 use crate::model::{Event, Metric, Session, Stats};
 
+/// What a series was while the program of the session had the foreground.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ForegroundStats {
+    /// Count, sum, minimum and maximum, flattened into this object.
+    #[serde(flatten)]
+    pub stats: Stats,
+    /// The value below which 95% of the values fall.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p95: Option<f64>,
+}
+
 /// Statistics of one metric and label over a period.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SeriesStats {
@@ -19,6 +30,23 @@ pub struct SeriesStats {
     /// Present where the raw values were available, because percentiles do not merge.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub p95: Option<f64>,
+    /// The part of the same values that was read while the game of the session had the foreground.
+    /// Only the sessions of games have it: a game behind another window draws less or stops, so the
+    /// values of the whole session hide how it ran while it was played.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub foreground: Option<ForegroundStats>,
+}
+
+impl SeriesStats {
+    /// What the session is judged by: the time in the foreground where it is told apart, and the
+    /// whole session otherwise.
+    #[must_use]
+    pub fn judged(&self) -> ForegroundStats {
+        self.foreground.unwrap_or(ForegroundStats {
+            stats: self.stats,
+            p95: self.p95,
+        })
+    }
 }
 
 /// The statistics of every series of one minute.

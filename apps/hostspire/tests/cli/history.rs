@@ -2,8 +2,10 @@
 
 use serde_json::Value;
 
-use super::common::{AWKWARD, Home, ORBIT, seed};
-use super::model::Metric;
+use time::Duration;
+
+use super::common::{AWKWARD, Home, ORBIT, Played, seed, session};
+use super::model::{Metric, OffsetDateTime, SessionOutcome};
 
 fn trend(overview: &Value, metric: Metric) -> &Value {
     overview["trends"]
@@ -42,6 +44,46 @@ fn one_program_is_followed_over_its_whole_history_by_name() {
     assert_eq!(cpu["latest_mean"], 60.0);
     assert_eq!(cpu["change"], 20.0);
     assert_eq!(cpu["change_percent"], 50.0);
+}
+
+// Mistake caught: a period that leaves out what was running when it began, such as the game that is
+// open now or one that ended in it, or that lists what had already ended.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn a_period_lists_the_sessions_that_ran_in_it_also_when_they_began_before_it() {
+    let home = Home::empty();
+    let now = OffsetDateTime::now_utc();
+    let mut store = home.store();
+    store.start_run(now, now - Duration::days(1)).unwrap();
+    for (id, program, minutes) in [(1, "before", 60), (2, "across", 150), (3, "open", 0)] {
+        let mut record = session(&Played {
+            id,
+            program,
+            name: program,
+            start: now - Duration::hours(3),
+            minutes,
+            cpu: 5.0,
+            gpu_temp: None,
+            version: "1.0",
+        });
+        if minutes == 0 {
+            record.session.ended_at = None;
+            record.session.outcome = SessionOutcome::Open;
+        }
+        store.record_session(&record).unwrap();
+    }
+    drop(store);
+
+    let envelope = home.envelope(&["sessions", "--since", "1h"]);
+
+    let mut listed: Vec<&str> = envelope["data"]["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|row| row["activity"]["name"].as_str())
+        .collect();
+    listed.sort_unstable();
+    assert_eq!(listed, ["across", "open"], "{envelope}");
 }
 
 // Mistake caught: a session without a reading counting as a reading of zero, which drags a mean

@@ -211,6 +211,7 @@ impl Accum {
                     label,
                     stats,
                     p95: None,
+                    foreground: None,
                 })
                 .collect(),
             sessions: self.sessions.into_values().collect(),
@@ -220,7 +221,8 @@ impl Accum {
 }
 
 impl Source {
-    /// The sessions that started in the period, oldest first, without their series.
+    /// The sessions that ran at any time of the period, oldest first, without their series. One that
+    /// began before the period and went on in it is among them.
     ///
     /// # Errors
     ///
@@ -231,7 +233,7 @@ impl Source {
             Source::Local(store) => {
                 let alive = store.heartbeat_at()?;
                 Ok(store
-                    .sessions(period)?
+                    .sessions_during(period)?
                     .into_iter()
                     .map(|record| timed(record, alive))
                     .collect())
@@ -254,8 +256,9 @@ impl Source {
                         .collect();
                     for session in &file.document.sessions {
                         let started = session.started_at;
-                        if started < period.start
-                            || started >= period.end
+                        let ended = session.ended_at.unwrap_or(started);
+                        if started >= period.end
+                            || (started < period.start && ended <= period.start)
                             || !seen.insert(session.id)
                         {
                             continue;

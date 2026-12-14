@@ -467,6 +467,7 @@ fn from_columns(mut columns: Vec<Columns>) -> Result<Vec<MinuteRollup>, SyncErro
                     max,
                 },
                 p95,
+                foreground: None,
             });
         }
     }

@@ -137,6 +137,8 @@ struct Open {
     total: f64,
     foreground: f64,
     stats: BTreeMap<Series, Accumulator>,
+    /// The part of `stats` that was read while the program had the foreground, kept for games only.
+    front: BTreeMap<Series, Accumulator>,
     /// Sum and count of the main metrics since the last point of the series.
     pending: BTreeMap<Series, (f64, u32)>,
     series: Vec<SeriesPoint>,
@@ -150,19 +152,18 @@ struct Open {
 }
 
 impl Open {
-    fn add(&mut self, metric: Metric, label: Option<&String>, value: f64) {
+    /// Takes one value; `front` says that it counts as one of the time in the foreground too.
+    fn add(&mut self, metric: Metric, label: Option<&String>, value: f64, front: bool) {
         let series = (metric, label.cloned());
         if MAIN_METRICS.contains(&metric) {
             let slot = self.pending.entry(series.clone()).or_insert((0.0, 0));
             slot.0 += value;
             slot.1 += 1;
         }
-        match self.stats.get_mut(&series) {
-            Some(accumulator) => accumulator.add(value),
-            None => {
-                self.stats.insert(series, Accumulator::new(value));
-            }
+        if front {
+            accumulate(&mut self.front, series.clone(), value);
         }
+        accumulate(&mut self.stats, series, value);
     }
 
     fn tick(&mut self, at: OffsetDateTime, seconds: f64, measure: &Measure, readings: &[Reading]) {
@@ -171,15 +172,21 @@ impl Open {
         if measure.foreground {
             self.foreground += seconds;
         }
+        let front = measure.foreground && is_game(&self.program);
         for reading in readings.iter().filter(|reading| !per_core(reading.metric)) {
-            self.add(reading.metric, reading.label.as_ref(), reading.value);
+            // The driver counts the frames of what is drawing, whichever program that is: they are
+            // the game's while it is in front and no session's otherwise.
+            if reading.metric == Metric::FrameRate && !front {
+                continue;
+            }
+            self.add(reading.metric, reading.label.as_ref(), reading.value, front);
         }
         if let Some(cpu) = measure.cpu {
-            self.add(Metric::ProcessCpu, None, cpu);
+            self.add(Metric::ProcessCpu, None, cpu, front);
         }
-        self.add(Metric::ProcessMem, None, measure.memory as f64);
+        self.add(Metric::ProcessMem, None, measure.memory as f64, front);
         if let Some(gpu) = measure.gpu {
-            self.add(Metric::ProcessGpu, None, gpu);
+            self.add(Metric::ProcessGpu, None, gpu, front);
         }
         if (at - self.last_point).as_seconds_f64() >= self.series_seconds {
             let values = std::mem::take(&mut self.pending)
@@ -235,7 +242,9 @@ impl Open {
             stats: self
                 .stats
                 .iter()
-                .map(|((metric, label), accumulator)| accumulator.series(*metric, label.clone()))
+                .map(|(series, accumulator)| {
+                    accumulator.series(series.0, series.1.clone(), self.front.get(series))
+                })
                 .collect(),
             series,
             series_seconds: self.series_seconds,
@@ -252,6 +261,15 @@ impl Open {
             memory_bytes: measure.memory,
             gpu_percent: measure.gpu,
             processes: measure.processes,
+        }
+    }
+}
+
+fn accumulate(into: &mut BTreeMap<Series, Accumulator>, series: Series, value: f64) {
+    match into.get_mut(&series) {
+        Some(accumulator) => accumulator.add(value),
+        None => {
+            into.insert(series, Accumulator::new(value));
         }
     }
 }
@@ -670,6 +688,7 @@ impl Tracker {
             total: ran,
             foreground: foreground_before,
             stats: BTreeMap::new(),
+            front: BTreeMap::new(),
             pending: BTreeMap::new(),
             series: Vec::new(),
             series_seconds: self.config.series_seconds,
@@ -1108,6 +1127,58 @@ mod tests {
                 "{named} is not {executable}"
             );
         }
+    }
+
+    // Mistake caught: the averages of a game mixed with the time it spent behind another window,
+    // which hides how it ran, or a frame rate that the driver counted for the window in front taken
+    // for the game's or for that other program's.
+    #[test]
+    fn a_game_is_judged_by_its_time_in_front_and_owns_the_frame_rate_only_then() {
+        let mut tracker = tracker();
+        let folder = r"C:\Steam\steamapps\common\Example Game";
+        tracker.set_games(GameLibrary::new(vec![Game::new(
+            Store::Steam,
+            "1000",
+            "Example Game",
+            folder,
+        )]));
+        let processes = vec![
+            desktop(),
+            process(60, 1, &format!(r"{folder}\game.exe"), 30.0, 500),
+            process(10, 1, APP, 30.0, 1000),
+        ];
+        // Both sessions open after 30 s of work. The game is in front until 40 s and behind after.
+        for seconds in (0..=80).step_by(2) {
+            let (front, gpu) = if seconds <= 40 {
+                (60, 90.0)
+            } else {
+                (10, 20.0)
+            };
+            let readings = vec![
+                reading(Metric::GpuUtil, None, gpu),
+                reading(Metric::FrameRate, None, gpu),
+            ];
+            step(&mut tracker, seconds, &processes, Some(front), readings);
+        }
+        let records = tracker.open_sessions();
+        let find = |kind: ActivityKind, metric: Metric| {
+            let record = records
+                .iter()
+                .find(|record| record.program.activity.kind == kind)
+                .expect("a session");
+            record.stats.iter().find(|series| series.metric == metric)
+        };
+
+        let gpu = find(ActivityKind::Game, Metric::GpuUtil).expect("the card");
+        assert!(gpu.stats.mean() < 60.0, "the whole session is kept too");
+        assert_eq!(gpu.judged().stats.mean(), 90.0);
+        assert_eq!(gpu.judged().p95, Some(90.0));
+        let frames = find(ActivityKind::Game, Metric::FrameRate).expect("frames");
+        assert_eq!((frames.stats.min, frames.stats.max), (90.0, 90.0));
+
+        let app = find(ActivityKind::App, Metric::GpuUtil).expect("the card");
+        assert!(app.foreground.is_none(), "told apart for games only");
+        assert!(find(ActivityKind::App, Metric::FrameRate).is_none());
     }
 
     // Mistake caught: frame rate read for a game that is not in front, or not read for one that

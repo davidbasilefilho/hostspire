@@ -63,7 +63,7 @@ A process tree is one activity: a `cargo build` with twenty `rustc` children is 
 
 A session opens when an activity becomes substantial, dated back to when it began, tolerates gaps up to a grace period (default 15 s, and 5 minutes for a program that stays open in the background), and records its foreground time apart from its total time, which counts only while the program runs. It stores:
 
-- duration and, per metric, count, mean, min, max and p95, plus the activity's own CPU, memory and GPU;
+- duration and, per metric, count, mean, min, max and p95, plus the activity's own CPU, memory and GPU; for a game also the same over its time in the foreground alone, which is what it is judged by;
 - a time series of the main metrics every 10 s, kept as long as the session, so a long play session can be examined from start to end;
 - what surrounded it: driver, system and program version, and the events that happened during it.
 
