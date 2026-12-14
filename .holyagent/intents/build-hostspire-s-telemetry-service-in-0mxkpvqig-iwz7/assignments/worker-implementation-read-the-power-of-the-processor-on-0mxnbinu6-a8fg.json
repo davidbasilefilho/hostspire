@@ -1,0 +1,56 @@
+{
+  "id": "assignment-0mxnbinu6-a8fg",
+  "intentId": "intent-0mxkpvqig-iwz7",
+  "intentRevision": 2,
+  "roleTask": "Worker.implementation",
+  "role": {
+    "name": "implementer of the processor power source on Windows",
+    "kind": "writer"
+  },
+  "slug": "read-the-power-of-the-processor-on",
+  "objective": "Read the power of the processor on Windows from the Energy Meter performance counters that Windows itself offers, without elevation or a driver of ours",
+  "state": "Ready",
+  "scope": [
+    "The worktree hostspire-power beside the main checkout, branch release/0.1.0/feat/cpu-power. The Windows sources of crates/hostspire-platform and the texts that say that processor power needs a kernel driver"
+  ],
+  "constraints": [
+    "Compile, test, lint or run nothing of the project on this machine: CI does it. Reading the sources of dependencies and running rustfmt with --edition 2024 on changed files is allowed. Never start mise, npx, node or ctx7",
+    "Work only in the worktree named in the scope; touch no Git state, no other worktree and nothing outside it",
+    "Follow AGENTS.md and the style of the files around: rustdoc on everything public, unsafe only in files named ffi.rs, no panic, unwrap or expect outside tests, plain English texts, only tests that add value, each with a comment that names the mistake it catches",
+    "No home paths, user names, hardware, software or games of the owner in files or in the report",
+    "docs/design.md belongs to another writer: name in the report the lines about processor sensors that need a change, and leave the file"
+  ],
+  "criteria": [
+    {
+      "text": "Where the counter set 'Energy Meter' (English name, read with the English counter function as the other sources do) has package instances named like RAPL_Package0_PKG, their Power in milliwatts, summed over the packages, is recorded as Quantity::CpuPower in watts; the instances of single cores and _Total are not counted into it. On a real machine the package instance read about 30000 at rest and 50000 under load. Without the set, without such instances, or with a value that is not plausible, the source is unavailable with a reason, and never a zero",
+      "blocking": true,
+      "dimension": "behavior"
+    },
+    {
+      "text": "Temperature and voltage stay unavailable with a true reason, and no text of the owned paths says any more that power needs a kernel driver",
+      "blocking": true,
+      "dimension": "behavior"
+    },
+    {
+      "text": "The selection and the sum of the instances are tested apart from the system call, with the instance names above",
+      "blocking": true,
+      "dimension": "tests"
+    },
+    {
+      "text": "The cost of a reading stays that of one more counter in the existing style, and the other counter sources do not change",
+      "blocking": true,
+      "dimension": "regressions"
+    }
+  ],
+  "evidence": [
+    "files changed and why",
+    "each criterion with the file and lines that meet it"
+  ],
+  "ownershipPaths": [
+    "crates/hostspire-platform/src/windows",
+    "docs/data.md"
+  ],
+  "dependencies": [],
+  "independentFrom": [],
+  "createdAt": "2026-12-14T13:38:15.726Z"
+}
