@@ -204,13 +204,7 @@ jobs:
       # slowly beside a compiler for that.
       - name: Start the service conformance suite
         if: ${{ !cancelled() && runner.os == 'Windows' }}
-        shell: bash
-        run: |
-          (
-            status=0
-            mise run test:service > "$RUNNER_TEMP/service.log" 2>&1 || status=$?
-            echo "$status" > "$RUNNER_TEMP/service.status"
-          ) > /dev/null 2>&1 &
+        run: bash .github/scripts/aside.sh start "$RUNNER_TEMP/service" mise run test:service
 
       - name: Install from source
         id: install
@@ -219,12 +213,8 @@ jobs:
 
       - name: Finish the service conformance suite
         if: ${{ !cancelled() && runner.os == 'Windows' }}
-        shell: bash
         timeout-minutes: 15
-        run: |
-          until [ -f "$RUNNER_TEMP/service.status" ]; do sleep 1; done
-          cat "$RUNNER_TEMP/service.log"
-          exit "$(cat "$RUNNER_TEMP/service.status")"
+        run: bash .github/scripts/aside.sh finish "$RUNNER_TEMP/service"
 
       - name: Pack the test build
         id: pack
