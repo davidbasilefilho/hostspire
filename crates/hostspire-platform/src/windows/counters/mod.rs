@@ -312,6 +312,79 @@ impl Source for GpuMemorySource {
     }
 }
 
+const CPU_POWER_NAME: &str = "windows.pdh.cpu-power";
+const CPU_POWER: &[Quantity] = &[Quantity::CpuPower];
+
+/// More than any processor package draws, in milliwatts; a larger value is a counter glitch.
+const MAX_PACKAGE_MILLIWATTS: f64 = 1_000_000.0;
+
+/// Processor package power from the Energy Meter counters, which Windows fills from the
+/// processor's own energy registers on machines that expose them.
+pub(crate) struct CpuPowerSource {
+    state: Result<Query, String>,
+}
+
+impl CpuPowerSource {
+    /// Opens the counter and takes the baseline that the power is measured from.
+    pub(crate) fn new() -> CpuPowerSource {
+        CpuPowerSource {
+            state: Query::open(&[r"\Energy Meter(*)\Power"])
+                .and_then(|query| query.collect().map(|()| query)),
+        }
+    }
+}
+
+/// Whether the instance is the whole of a processor package, such as `RAPL_Package0_PKG`; the
+/// instances of single cores, the memory and `_Total` are parts of it or other sums.
+fn is_package(name: &str) -> bool {
+    name.to_ascii_uppercase()
+        .strip_prefix("RAPL_PACKAGE")
+        .and_then(|rest| rest.strip_suffix("_PKG"))
+        .is_some_and(|number| {
+            !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
+        })
+}
+
+/// The power of all processor packages together, in watts, from the milliwatts of the `Power`
+/// counter. All packages must report a plausible value: a sum without one would be too low.
+pub(crate) fn package_power(items: &[Item]) -> Result<f64, &'static str> {
+    let mut milliwatts = 0.0;
+    let mut packages = 0;
+    for item in items.iter().filter(|item| is_package(&item.name)) {
+        match item.value {
+            Some(value) if value > 0.0 && value <= MAX_PACKAGE_MILLIWATTS => milliwatts += value,
+            _ => return Err("the counter reports no plausible power for a processor package"),
+        }
+        packages += 1;
+    }
+    if packages == 0 {
+        return Err("the counter has no instance for a processor package");
+    }
+    Ok(milliwatts / 1000.0)
+}
+
+impl Source for CpuPowerSource {
+    fn read(&mut self, _context: &mut Context, out: &mut Vec<Observation>) -> SourceStatus {
+        let query = match &self.state {
+            Ok(query) => query,
+            Err(reason) => {
+                return SourceStatus::unavailable(CPU_POWER_NAME, CPU_POWER, reason.clone());
+            }
+        };
+        let power = query
+            .collect()
+            .and_then(|()| query.read(0))
+            .and_then(|array| package_power(&parse_items(&array)).map_err(str::to_owned));
+        match power {
+            Ok(watts) => {
+                out.extend(Observation::new(Quantity::CpuPower, None, watts));
+                SourceStatus::working(CPU_POWER_NAME, CPU_POWER)
+            }
+            Err(reason) => SourceStatus::unavailable(CPU_POWER_NAME, CPU_POWER, reason),
+        }
+    }
+}
+
 /// GPU use of each process from the GPU engine counters. The counters name the process in the
 /// instance, so no process is opened to read them.
 pub(crate) struct ProcessGpu {
@@ -422,6 +495,40 @@ mod tests {
             clocks(&performance, &frequency),
             vec![(0, 4080.0), (2, 3400.0)]
         );
+    }
+
+    // Mistake caught: counting the instances of single cores, the memory or `_Total` into the
+    // power, which would double it, or summing milliwatts as if they were watts.
+    #[test]
+    fn package_power_sums_the_whole_packages_only_and_in_watts() {
+        let items = [
+            item("RAPL_Package0_PKG", 30_000.0),
+            item("RAPL_Package0_CORE", 20_000.0),
+            item("RAPL_Package0_DRAM", 5_000.0),
+            item("_Total", 55_000.0),
+            item("RAPL_Package1_PKG", 20_000.0),
+        ];
+        assert_eq!(package_power(&items), Ok(50.0));
+    }
+
+    // Mistake caught: a zero or a partial sum recorded as the power of the processor when the
+    // counter has no package, or a package without a plausible value.
+    #[test]
+    fn package_power_is_refused_without_a_package_or_a_plausible_value_for_each() {
+        let parts = [
+            item("RAPL_Package0_CORE", 20_000.0),
+            item("_Total", 20_000.0),
+        ];
+        assert!(package_power(&parts).is_err());
+        assert!(package_power(&[]).is_err());
+        for value in [0.0, -5.0, 2_000_000.0] {
+            assert!(package_power(&[item("RAPL_Package0_PKG", value)]).is_err());
+        }
+        let missing = Item {
+            name: "RAPL_Package1_PKG".to_owned(),
+            value: None,
+        };
+        assert!(package_power(&[item("RAPL_Package0_PKG", 30_000.0), missing]).is_err());
     }
 
     proptest! {

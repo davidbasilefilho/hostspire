@@ -13,7 +13,7 @@ A typical machine writes about 6 MB a day of readings, and the whole database st
 
 A reading that cannot be taken is left out, never stored as zero. `hostspire doctor` gives the reason for each. Two limits are worth knowing:
 
-- Windows gives the temperature, voltage and power of the processor only to a kernel driver. hostspire never installs one, so they are unavailable there.
+- Windows gives the temperature and voltage of the processor only to a kernel driver. hostspire never installs one, so they are unavailable there. The power of the processor is read from the Energy Meter counters of Windows, on machines that offer them.
 - The frame rate comes from the graphics driver where it offers one without administrator rights, which today is the AMD driver on Windows.
 
 ## What is never recorded
