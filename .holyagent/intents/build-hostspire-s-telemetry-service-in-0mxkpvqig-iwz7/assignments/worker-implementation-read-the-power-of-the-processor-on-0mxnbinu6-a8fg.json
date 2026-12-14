@@ -9,7 +9,7 @@
   },
   "slug": "read-the-power-of-the-processor-on",
   "objective": "Read the power of the processor on Windows from the Energy Meter performance counters that Windows itself offers, without elevation or a driver of ours",
-  "state": "Ready",
+  "state": "Running",
   "scope": [
     "The worktree hostspire-power beside the main checkout, branch release/0.1.0/feat/cpu-power. The Windows sources of crates/hostspire-platform and the texts that say that processor power needs a kernel driver"
   ],
@@ -52,5 +52,10 @@
   ],
   "dependencies": [],
   "independentFrom": [],
+  "specialist": {
+    "model": "sonnet",
+    "effort": "xhigh",
+    "startedAt": "2026-12-14T13:38:27.962Z"
+  },
   "createdAt": "2026-12-14T13:38:15.726Z"
 }
