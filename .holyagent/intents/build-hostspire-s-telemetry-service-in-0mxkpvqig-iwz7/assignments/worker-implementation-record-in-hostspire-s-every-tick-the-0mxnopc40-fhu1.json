@@ -9,7 +9,7 @@
   },
   "slug": "record-in-hostspire-s-every-tick-the",
   "objective": "Record, in hostspire's every tick, the counters of the system that explain a stutter, on Windows, Linux and macOS, without elevation: disk latency for reads and writes and the disk queue; hard page faults a second; processor time in interrupts and in deferred procedure calls (interrupts and softirqs on Linux); the performance limit of the processor; shared video memory in use; and the use of each engine of the graphics card",
-  "state": "Running",
+  "state": "Succeeded",
   "scope": [],
   "constraints": [
     "Never compile, run Clippy or test on this machine, and start no build tool: AGENTS.md forbids it because hostspire measures this machine while the maintainer uses it. rustfmt on the files you change is fine (the one of toolchain 1.100, edition 2024). CI is the compiler, so check imports, types, dead code on each system and Clippy lints by reading",
@@ -64,7 +64,9 @@
     "effort": "high",
     "tier": "default",
     "kind": "writer",
-    "startedAt": "2026-12-14T19:47:24.266Z"
+    "startedAt": "2026-12-14T19:47:24.266Z",
+    "finishedAt": "2026-12-14T20:02:31.761Z"
   },
+  "result": "result: Implemented, not compiled or tested on this machine. The nine counters are read on Windows from the performance counters, on Linux from /proc and the files of amdgpu, except cpu.limit and gpu.engine.util, and are unavailable with reasons on macOS.\nchanged: model, collection, formatting and resolution of nine metrics; Windows and Linux sources; reasons for macOS; docs/data.md and docs/design.md.\nchecks: rustfmt on the changed files; everything else left to CI.\nblockers: none\nquestions: none\n\nevidence:\nWindows reads them from the performance counters through the existing query code (the PhysicalDisk, Memory, Processor Information, GPU Adapter Memory and GPU Engine sets, by English path), with rates and times computed as the counter type demands and instances summed or labelled so that a value means the same on every machine: windows/counters/stall.rs and mod.rs, by reading.\nLinux reads disk latency and queue from /proc/diskstats, major faults from /proc/vmstat, interrupt and softirq time from /proc/stat and shared video memory from amdgpu's sysfs; what Linux or macOS does not give an ordinary program is Missing with the reason. Parsing is apart from reading, so fixtures test it on any system: linux/counters.rs, by reading.\nNames follow the existing scheme (such as disk.latency.read, mem.faults.hard, cpu.interrupt, cpu.dpc, cpu.limit, gpu.mem.shared, gpu.engine.util labelled with the engine), each with a unit, its resolution in the store and a line in docs/data.md; sessions keep them in their statistics and, where useful to explain a stutter, in their series: model/metric.rs, store/precision.rs, docs/data.md and a test of the tracker.\nA counter that a machine lacks leaves out its reading and says why, and costs no other reading. A tick starts no process, and the number of series for each machine stays bounded (engines are grouped by type, not listed for each process): one query for each set; at most 16 engine types, tested.\nEach parser and each computation has a test that fails for a plausible mistake, as AGENTS.md asks, and there is no test without value: 17 tests, to run in CI.\nAGENTS.md and docs/design.md hold, docs/design.md lists the new samples and their sources, and unsafe code stays in ffi.rs files: one new function in windows/counters/ffi.rs.\n",
   "createdAt": "2026-12-14T19:47:22.128Z"
 }
