@@ -64,6 +64,9 @@ pub struct Sampler {
     /// The processes the last list had, so that a new one has no CPU reading yet.
     #[cfg(not(windows))]
     known_processes: crate::sysinfo_processes::Known,
+    /// When the graphics use of the processes was last read.
+    #[cfg(not(windows))]
+    last_process_gpu: Option<Instant>,
     #[cfg(windows)]
     processes: os::processes::Processes,
 }
@@ -107,7 +110,7 @@ impl Sampler {
         let system = System::new().map(|mut system| {
             system.refresh_cpu_specifics(cpu_refresh());
             #[cfg(not(windows))]
-            crate::sysinfo_processes::refresh(&mut system, true);
+            crate::sysinfo_processes::refresh(&mut system, true, true);
             system
         });
         let disks = Disks::new_with_refreshed_list_specifics(
@@ -143,6 +146,8 @@ impl Sampler {
             logical_cores,
             #[cfg(not(windows))]
             known_processes,
+            #[cfg(not(windows))]
+            last_process_gpu: None,
             #[cfg(windows)]
             processes: os::processes::Processes::new(),
         }
@@ -364,9 +369,17 @@ impl Sampler {
         #[cfg(not(windows))]
         {
             sources.push(SourceStatus::working("processes", &[]));
+            let gpu_due = cpu_ready
+                && self.last_process_gpu.is_none_or(|last| {
+                    now.duration_since(last) >= crate::sysinfo_processes::GPU_INTERVAL
+                });
+            if gpu_due {
+                self.last_process_gpu = Some(now);
+            }
             crate::sysinfo_processes::list(
                 system,
                 cpu_ready,
+                gpu_due,
                 self.logical_cores,
                 &self.config.working_directory_of,
                 &mut self.known_processes,
