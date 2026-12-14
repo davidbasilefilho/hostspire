@@ -1,0 +1,51 @@
+{
+  "id": "assignment-0mxnp8vf8-xtu7",
+  "intentId": "intent-0mxkpvqig-iwz7",
+  "intentRevision": 3,
+  "roleTask": "Reviewer.code",
+  "role": {
+    "name": "reviewer of the stutter counters",
+    "kind": "reader"
+  },
+  "slug": "review-the-branch-release-0-1-0-feat",
+  "objective": "Review the branch release/0.1.0/feat/stutter-counters of hostspire (its whole diff against origin/dev, the pull request 'feat: record the counters that explain a stutter') for correctness, regressions, cost on every tick and test value",
+  "state": "Ready",
+  "scope": [],
+  "constraints": [
+    "Read only. Never compile, run Clippy or test on this machine, and start no build tool: AGENTS.md forbids it because hostspire measures this machine while the maintainer uses it. CI compiles and tests the pull request"
+  ],
+  "criteria": [
+    {
+      "text": "Each reading is what its name and docs/data.md say on Windows and on Linux: the right counter, unit, total or grouping, and absent rather than zero when there was nothing to measure",
+      "blocking": true,
+      "dimension": "behavior"
+    },
+    {
+      "text": "The use of the graphics card by each program, the process list and every other reading behave as before, also when a counter set is missing; older versions read the synchronised files; the stored format does not change",
+      "blocking": true,
+      "dimension": "regressions"
+    },
+    {
+      "text": "The new unsafe code is sound and the work on every tick is bounded: no process started, no handle leaked, no query opened again and again",
+      "blocking": true,
+      "dimension": "behavior"
+    },
+    {
+      "text": "The tests fail for plausible mistakes and none is without value",
+      "blocking": true,
+      "dimension": "tests"
+    },
+    {
+      "text": "AGENTS.md holds, and every reason given for a missing source is true",
+      "blocking": true,
+      "dimension": "repo-standards"
+    }
+  ],
+  "evidence": [],
+  "ownershipPaths": [],
+  "dependencies": [],
+  "independentFrom": [
+    "assignment-0mxnopc40-fhu1"
+  ],
+  "createdAt": "2026-12-14T20:02:33.621Z"
+}
