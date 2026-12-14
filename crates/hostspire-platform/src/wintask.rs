@@ -136,19 +136,24 @@ pub(crate) fn is_enabled(xml: &str) -> bool {
     element(&settings, "Enabled").is_none_or(|text| !text.trim().eq_ignore_ascii_case("false"))
 }
 
-/// Reads `<State> <LastTaskResult> <running instances>` as printed by the status script.
+/// `TASK_STATE_DISABLED` and `TASK_STATE_RUNNING` of the Task Scheduler.
+const DISABLED: &str = "1";
+const RUNNING: &str = "4";
+
+/// Reads `<State> <LastTaskResult> <running instances>` as printed by the status script, the state
+/// as the number that the scheduler gives it.
 pub(crate) fn parse_state(text: &str) -> RunState {
     let mut words = text.split_whitespace();
     let state = words.next().unwrap_or_default();
     let result: i64 = words.next().and_then(|word| word.parse().ok()).unwrap_or(0);
     let running: u32 = words.next().and_then(|word| word.parse().ok()).unwrap_or(0);
-    // A disabled task reports `Disabled` whether or not an instance still runs, and the instance
-    // of a task that was just disabled does run until it is ended: the instances are what say.
-    if state.eq_ignore_ascii_case("Running") || running > 0 {
+    // A disabled task says so whether or not an instance still runs, and the instance of a task
+    // that was just disabled does run until it is ended: the instances are what say.
+    if state == RUNNING || running > 0 {
         return RunState::Running;
     }
     // A disabled task with no instance was stopped on purpose, whatever its last run said.
-    if state.eq_ignore_ascii_case("Disabled") {
+    if state == DISABLED {
         return RunState::Stopped;
     }
     // 0 is success; 0x4130x are the scheduler's informational codes (ready, running, disabled,
@@ -182,23 +187,24 @@ mod tests {
     // status ask the person to repair a service they stopped themselves.
     #[test]
     fn task_states_are_read_from_the_scheduler_text_and_code() {
-        assert_eq!(parse_state("Running 267009"), RunState::Running);
-        assert_eq!(parse_state("Ready 0"), RunState::Stopped);
+        assert_eq!(parse_state("4 267009 1"), RunState::Running);
+        assert_eq!(parse_state("3 0 0"), RunState::Stopped);
         // Terminated by `stop` is informational, not a failure; a real exit code is.
-        assert_eq!(parse_state("Ready 267014"), RunState::Stopped);
-        assert_eq!(parse_state("Ready 1"), RunState::Failed);
+        assert_eq!(parse_state("3 267014 0"), RunState::Stopped);
+        assert_eq!(parse_state("3 1 0"), RunState::Failed);
+        // The scheduler gives the code of a program that Windows ended as a negative number.
+        assert_eq!(parse_state("3 -1073741510 0"), RunState::Failed);
         // Stopped on purpose, whatever the last run said; and never run is not a failure.
-        assert_eq!(parse_state("Disabled 1"), RunState::Stopped);
-        assert_eq!(parse_state("Disabled 267011"), RunState::Stopped);
-        assert_eq!(parse_state("Disabled 267011 0"), RunState::Stopped);
+        assert_eq!(parse_state("1 1 0"), RunState::Stopped);
+        assert_eq!(parse_state("1 267011 0"), RunState::Stopped);
     }
 
     // Mistake caught: a task that was disabled while its instance still runs read as stopped,
     // so that `stop` skipped ending it and `start` ran a second one.
     #[test]
     fn a_disabled_task_whose_instance_still_runs_is_running() {
-        assert_eq!(parse_state("Disabled 267009 1"), RunState::Running);
-        assert_eq!(parse_state("Ready 0 1"), RunState::Running);
+        assert_eq!(parse_state("1 267009 1"), RunState::Running);
+        assert_eq!(parse_state("3 0 1"), RunState::Running);
     }
 
     // Mistake caught: a registration written by an older template kept for ever because its

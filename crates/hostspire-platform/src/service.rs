@@ -596,6 +596,16 @@ mod tests {
         assert!(!registered_program_exists(&present, &Registration::Current));
     }
 
+    // Mistake caught: a registration that is updated while launchd is about to start the program taken
+    // for one of a stopped service, so that nothing starts it again until the next login.
+    #[test]
+    fn an_agent_that_macos_is_about_to_start_counts_as_on() {
+        assert!(macos::service::is_on("\tstate = running\n"));
+        assert!(macos::service::is_on("\tstate = spawn scheduled\n"));
+        assert!(!macos::service::is_on("\tstate = not running\n"));
+        assert!(!macos::service::is_on(""), "nothing is loaded");
+    }
+
     #[test]
     fn run_states_are_read_from_each_systems_own_report() {
         assert_eq!(

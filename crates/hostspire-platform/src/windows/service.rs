@@ -70,14 +70,14 @@ fn query_registration(name: &str) -> Result<Option<String>, ServiceError> {
 
 /// Reads the state, the last result and the number of running instances of the task. The state
 /// of a task that was disabled while it ran stays `Disabled` until its instance ends, so the
-/// instances are counted through the scheduler's own interface, `IRegisteredTask::GetInstances`.
+/// instances are counted through `IRegisteredTask::GetInstances`. All three come from the scheduler's
+/// own interface: the `Get-ScheduledTask` commands say the same and take twice as long.
 fn run_state(name: &str) -> Result<RunState, ServiceError> {
     let script = format!(
-        "$t = Get-ScheduledTask -TaskName '{name}' -ErrorAction Stop; \
-         $i = Get-ScheduledTaskInfo -TaskName '{name}'; \
+        "$ErrorActionPreference = 'Stop'; \
          $s = New-Object -ComObject Schedule.Service; $s.Connect(); \
-         $n = $s.GetFolder('\\').GetTask('{name}').GetInstances(0).Count; \
-         \"$($t.State) $($i.LastTaskResult) $n\""
+         $t = $s.GetFolder('\\').GetTask('{name}'); \
+         \"$($t.State) $($t.LastTaskResult) $($t.GetInstances(0).Count)\""
     );
     let output = run(
         "reading the task state",

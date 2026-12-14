@@ -76,6 +76,16 @@ pub(crate) fn parse_state(print: &str) -> RunState {
     }
 }
 
+/// Whether `launchctl print` shows an agent that runs or that launchd is about to start: right after it
+/// was loaded, and while it waits to be started again after a failure, its state is another than
+/// `running`, such as `spawn scheduled`.
+pub(crate) fn is_on(print: &str) -> bool {
+    print
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("state = "))
+        .is_some_and(|state| state.trim() != "not running")
+}
+
 fn plist_path(name: &str) -> Result<PathBuf, ServiceError> {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
@@ -181,9 +191,9 @@ impl Mechanism for System {
         if outcome != InstallOutcome::Unchanged
             && let Some(previous) = loaded(&spec.name)?
         {
-            let was_running = parse_state(&previous) == RunState::Running;
+            let was_on = is_on(&previous);
             unload("unloading the old definition", &spec.name)?;
-            if was_running {
+            if was_on {
                 // Loading starts it again, as it ran before.
                 checked(
                     "loading the agent",
