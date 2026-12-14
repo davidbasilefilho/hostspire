@@ -48,8 +48,11 @@
     "assignment-0mxnopc40-fhu1"
   ],
   "specialist": {
+    "agentId": "ab5ba4c06355732e6",
     "model": "sonnet",
-    "effort": "xhigh",
+    "effort": "high",
+    "tier": "default",
+    "kind": "reader",
     "startedAt": "2026-12-14T20:02:35.812Z"
   },
   "createdAt": "2026-12-14T20:02:33.621Z"
