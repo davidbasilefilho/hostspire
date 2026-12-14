@@ -194,10 +194,16 @@ jobs:
 
       # Registers, starts, kills, stops and removes a real service, which only a real machine can
       # prove. It is ignored by default, runs from the compilation of the step above and, here,
-      # once per system. It mostly waits for the system to start the service again, so it runs
-      # beside the install from source, and the step after that one takes its result.
+      # once per system.
+      - name: Run the service conformance suite
+        if: ${{ !cancelled() && runner.os != 'Windows' }}
+        run: mise run test:service
+
+      # On Windows it waits minutes for the trigger of the scheduled task, so it runs beside the
+      # install from source, and the step after that one takes its result. macOS starts its agent too
+      # slowly beside a compiler for that.
       - name: Start the service conformance suite
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
         shell: bash
         run: |
           (
@@ -212,7 +218,7 @@ jobs:
         run: mise run install:check
 
       - name: Finish the service conformance suite
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
         shell: bash
         timeout-minutes: 15
         run: |
