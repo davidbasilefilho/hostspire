@@ -1,0 +1,45 @@
+{
+  "id": "assignment-0mxnlvnxn-aboe",
+  "intentId": "intent-0mxkpvqig-iwz7",
+  "intentRevision": 2,
+  "roleTask": "Reviewer.code",
+  "role": {
+    "name": "reviewer of the frame rate source",
+    "kind": "reader"
+  },
+  "slug": "review-the-branch-release-0-1-0-fix",
+  "objective": "Review the branch release/0.1.0/fix/frame-rate of hostspire (range origin/dev..79a9e1b, pull request 8) for correctness, soundness of the unsafe code, regressions and test value",
+  "state": "Ready",
+  "scope": [],
+  "constraints": [
+    "Read only. Never compile, run Clippy or test on this machine, and run no program to try the frame counter: AGENTS.md forbids it because hostspire measures this machine while the maintainer uses it. CI compiles and tests the pull request",
+    "No kernel driver, no handle on another process, no elevation"
+  ],
+  "criteria": [
+    {
+      "text": "The frame rate is the growth of the count of the right display over the tick, is absent whenever the two counts do not belong together, and reaches only the game that was in front at both ends",
+      "blocking": true,
+      "dimension": "behavior"
+    },
+    {
+      "text": "The code in windows/frames/ffi.rs is sound: initialised structures with the right sizes, the union read only after success, the adapter closed once, every SAFETY comment true",
+      "blocking": true,
+      "dimension": "behavior"
+    },
+    {
+      "text": "Nothing else used the removed helper process, its argument or the tracking switch, an update from 0.1.0-dev.3 that still runs the helper of its own copy keeps working, and every system compiles as far as reading can tell",
+      "blocking": true,
+      "dimension": "regressions"
+    },
+    {
+      "text": "Each repaired defect (coverage, impossible values, the message of watch, generated frames) has a test or a stated reason why not",
+      "blocking": true,
+      "dimension": "tests"
+    }
+  ],
+  "evidence": [],
+  "ownershipPaths": [],
+  "dependencies": [],
+  "independentFrom": [],
+  "createdAt": "2026-12-14T18:28:18.540Z"
+}
