@@ -64,6 +64,7 @@ pub(crate) use session::wait_for_session_end;
 pub(crate) fn sources() -> Vec<Box<dyn Source>> {
     vec![
         Box::new(counters::ClockSource::new()),
+        Box::new(counters::CpuPowerSource::new()),
         Box::new(counters::PageFileSource::new()),
         Box::new(adl::AmdSource::new()),
         Box::new(NvidiaSource::new()),
@@ -71,8 +72,8 @@ pub(crate) fn sources() -> Vec<Box<dyn Source>> {
         Box::new(Battery),
         Box::new(Missing::new(
             "windows.cpu-sensors",
-            &[Quantity::CpuTemp, Quantity::CpuPower, Quantity::CpuVoltage],
-            "Windows exposes CPU temperature, voltage and package power only to a kernel driver, which hostspire never installs",
+            &[Quantity::CpuTemp, Quantity::CpuVoltage],
+            "Windows exposes CPU temperature and voltage only to a kernel driver, which hostspire never installs",
         )),
         Box::new(Missing::new(
             "windows.sensors",
@@ -81,7 +82,7 @@ pub(crate) fn sources() -> Vec<Box<dyn Source>> {
                 Quantity::SensorFan,
                 Quantity::BatteryPower,
             ],
-            "Windows has no sensor interface that works without a kernel driver or elevation",
+            "Windows has no sensor interface for these that works without elevation",
         )),
     ]
 }
