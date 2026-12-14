@@ -9,7 +9,7 @@
   },
   "slug": "review-the-branch-release-0-1-0-fix",
   "objective": "Review the branch release/0.1.0/fix/frame-rate of hostspire (range origin/dev..79a9e1b, pull request 8) for correctness, soundness of the unsafe code, regressions and test value",
-  "state": "Ready",
+  "state": "Running",
   "scope": [],
   "constraints": [
     "Read only. Never compile, run Clippy or test on this machine, and run no program to try the frame counter: AGENTS.md forbids it because hostspire measures this machine while the maintainer uses it. CI compiles and tests the pull request",
@@ -41,5 +41,10 @@
   "ownershipPaths": [],
   "dependencies": [],
   "independentFrom": [],
+  "specialist": {
+    "model": "sonnet",
+    "effort": "xhigh",
+    "startedAt": "2026-12-14T18:28:20.839Z"
+  },
   "createdAt": "2026-12-14T18:28:18.540Z"
 }
