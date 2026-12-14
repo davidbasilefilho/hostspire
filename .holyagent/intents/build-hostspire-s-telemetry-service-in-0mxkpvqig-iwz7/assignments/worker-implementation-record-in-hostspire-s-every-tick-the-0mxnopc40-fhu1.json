@@ -1,0 +1,62 @@
+{
+  "id": "assignment-0mxnopc40-fhu1",
+  "intentId": "intent-0mxkpvqig-iwz7",
+  "intentRevision": 3,
+  "roleTask": "Worker.implementation",
+  "role": {
+    "name": "implementer of the counters that explain a stutter",
+    "kind": "writer"
+  },
+  "slug": "record-in-hostspire-s-every-tick-the",
+  "objective": "Record, in hostspire's every tick, the counters of the system that explain a stutter, on Windows, Linux and macOS, without elevation: disk latency for reads and writes and the disk queue; hard page faults a second; processor time in interrupts and in deferred procedure calls (interrupts and softirqs on Linux); the performance limit of the processor; shared video memory in use; and the use of each engine of the graphics card",
+  "state": "Ready",
+  "scope": [],
+  "constraints": [
+    "Never compile, run Clippy or test on this machine, and start no build tool: AGENTS.md forbids it because hostspire measures this machine while the maintainer uses it. rustfmt on the files you change is fine (the one of toolchain 1.100, edition 2024). CI is the compiler, so check imports, types, dead code on each system and Clippy lints by reading",
+    "No kernel driver, no elevation, no handle on another process, and no process started on every tick",
+    "Every metric is cross-platform by default: each system has a source or a Missing source with the true reason, in the style of the existing ones",
+    "The schema of the database does not change; a metric is a name in the model and a resolution in the store",
+    "Nothing in code, tests or docs names the hardware, software, user or folders of a real machine"
+  ],
+  "criteria": [
+    {
+      "text": "Windows reads them from the performance counters through the existing query code (the PhysicalDisk, Memory, Processor Information, GPU Adapter Memory and GPU Engine sets, by English path), with rates and times computed as the counter type demands and instances summed or labelled so that a value means the same on every machine",
+      "blocking": true,
+      "dimension": "behavior"
+    },
+    {
+      "text": "Linux reads disk latency and queue from /proc/diskstats, major faults from /proc/vmstat, interrupt and softirq time from /proc/stat and shared video memory from amdgpu's sysfs; what Linux or macOS does not give an ordinary program is Missing with the reason. Parsing is apart from reading, so fixtures test it on any system",
+      "blocking": true,
+      "dimension": "behavior"
+    },
+    {
+      "text": "Names follow the existing scheme (such as disk.latency.read, mem.faults.hard, cpu.interrupt, cpu.dpc, cpu.limit, gpu.mem.shared, gpu.engine.util labelled with the engine), each with a unit, its resolution in the store and a line in docs/data.md; sessions keep them in their statistics and, where useful to explain a stutter, in their series",
+      "blocking": true,
+      "dimension": "behavior"
+    },
+    {
+      "text": "A counter that a machine lacks leaves out its reading and says why, and costs no other reading. A tick starts no process, and the number of series for each machine stays bounded (engines are grouped by type, not listed for each process)",
+      "blocking": true,
+      "dimension": "regressions"
+    },
+    {
+      "text": "Each parser and each computation has a test that fails for a plausible mistake, as AGENTS.md asks, and there is no test without value",
+      "blocking": true,
+      "dimension": "tests"
+    },
+    {
+      "text": "AGENTS.md and docs/design.md hold, docs/design.md lists the new samples and their sources, and unsafe code stays in ffi.rs files",
+      "blocking": true,
+      "dimension": "repo-standards"
+    }
+  ],
+  "evidence": [],
+  "ownershipPaths": [
+    "apps/hostspire",
+    "crates/hostspire-platform",
+    "docs"
+  ],
+  "dependencies": [],
+  "independentFrom": [],
+  "createdAt": "2026-12-14T19:47:22.128Z"
+}
