@@ -28,6 +28,10 @@ pub enum Asked {
     Io(io::Error),
 }
 
+/// Says whether a text is an answer, and if not why. It is a plain function because the `demand`
+/// library takes nothing else, and it needs nothing but the text.
+pub type Check = fn(&str) -> Result<(), &'static str>;
+
 /// What a person can be asked. Every method takes the question, a line that says what the answer
 /// changes, and what the answer is when the person only confirms.
 pub trait Prompter {
@@ -57,12 +61,7 @@ pub trait Prompter {
     /// # Errors
     ///
     /// As [`Prompter::confirm`].
-    fn text(
-        &mut self,
-        title: &str,
-        help: &str,
-        check: &dyn Fn(&str) -> Result<(), &'static str>,
-    ) -> Result<String, Asked>;
+    fn text(&mut self, title: &str, help: &str, check: Check) -> Result<String, Asked>;
 }
 
 /// How the questions are drawn.

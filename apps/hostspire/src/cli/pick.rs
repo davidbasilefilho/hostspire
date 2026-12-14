@@ -54,7 +54,7 @@ pub fn repository_name(prompter: &mut dyn Prompter) -> Result<String, CliError> 
     Ok(prompter.text(
         "What should the repository be called?",
         "A private repository is made on GitHub with its command line, `gh`, under your account. Use `name` or `owner/name`.",
-        &check_name,
+        check_name,
     )?)
 }
 
@@ -67,7 +67,7 @@ pub fn repository_address(prompter: &mut dyn Prompter) -> Result<String, CliErro
     let address = prompter.text(
         "What is the address of the repository?",
         "An empty private repository, or one that hostspire already uses: https://host/path, ssh://host/path or user@host:path. The address is never shown again.",
-        &check_address,
+        check_address,
     )?;
     Ok(address.trim().to_owned())
 }

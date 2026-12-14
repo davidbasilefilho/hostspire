@@ -339,7 +339,7 @@ mod tests {
     use std::collections::VecDeque;
 
     use super::*;
-    use crate::cli::ask::Asked;
+    use crate::cli::ask::{Asked, Check};
 
     /// What the person does at one question.
     enum Reply {
@@ -388,12 +388,7 @@ mod tests {
             })
         }
 
-        fn text(
-            &mut self,
-            title: &str,
-            _: &str,
-            _: &dyn Fn(&str) -> Result<(), &'static str>,
-        ) -> Result<String, Asked> {
+        fn text(&mut self, title: &str, _: &str, _: Check) -> Result<String, Asked> {
             Ok(match self.next(title)? {
                 Reply::Text(text) => text.to_owned(),
                 _ => String::new(),

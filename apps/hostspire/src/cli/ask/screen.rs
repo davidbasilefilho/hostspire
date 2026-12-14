@@ -2,14 +2,15 @@
 //!
 //! The library draws on a terminal that shows colour and Unicode and reads single keys, so this
 //! drawing is chosen only there (see [`super::drawing_for`]); every other terminal gets plain lines.
-//! Ctrl+C and Escape end a question with an interrupted-input error, which is a cancellation here
-//! and never a failure.
+//! Escape, and Ctrl+C on Linux and macOS, end a question with an interrupted-input error, which is a
+//! cancellation here and never a failure. On Windows the system ends the process on Ctrl+C, which is
+//! as clean, because nothing is changed while questions are asked.
 
 use std::io;
 
 use demand::{Confirm, DemandOption, Input, Select};
 
-use super::{Asked, Prompter};
+use super::{Asked, Check, Prompter};
 
 /// The questions of the `demand` library, in its own theme.
 pub struct Screen;
@@ -52,15 +53,10 @@ impl Prompter for Screen {
         select.run().map_err(asked)
     }
 
-    fn text(
-        &mut self,
-        title: &str,
-        help: &str,
-        check: &dyn Fn(&str) -> Result<(), &'static str>,
-    ) -> Result<String, Asked> {
+    fn text(&mut self, title: &str, help: &str, check: Check) -> Result<String, Asked> {
         Input::new(title)
             .description(help)
-            .validation(|text| check(text))
+            .validation(check)
             .run()
             .map_err(asked)
     }

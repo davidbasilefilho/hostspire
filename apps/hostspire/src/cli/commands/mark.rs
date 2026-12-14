@@ -27,7 +27,7 @@ fn text_of(ctx: &Context, args: &MarkArgs) -> Result<String, CliError> {
         let written = prompter.text(
             "What changed?",
             "It is added to the timeline, such as \"Curve Optimizer -5\".",
-            &|text: &str| {
+            |text: &str| {
                 if one_line(text).is_empty() {
                     Err("write at least a word")
                 } else {

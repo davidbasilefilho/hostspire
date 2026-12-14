@@ -7,7 +7,7 @@
 
 use std::io::{self, BufRead, Stderr, StdinLock, Write};
 
-use super::{Asked, Prompter};
+use super::{Asked, Check, Prompter};
 
 /// Plain lines read from `input` and written to `output`.
 pub struct Lines<R, W> {
@@ -107,12 +107,7 @@ impl<R: BufRead, W: Write> Prompter for Lines<R, W> {
         }
     }
 
-    fn text(
-        &mut self,
-        title: &str,
-        help: &str,
-        check: &dyn Fn(&str) -> Result<(), &'static str>,
-    ) -> Result<String, Asked> {
+    fn text(&mut self, title: &str, help: &str, check: Check) -> Result<String, Asked> {
         self.heading(title, help)?;
         loop {
             let answer = self.read("> ")?;
@@ -171,7 +166,7 @@ mod tests {
     fn a_text_that_the_check_refuses_is_asked_again_with_the_reason() {
         let mut asking = lines("bad\ngood\n");
         let text = asking
-            .text("Name?", "", &|text: &str| {
+            .text("Name?", "", |text: &str| {
                 if text == "good" {
                     Ok(())
                 } else {
