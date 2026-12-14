@@ -648,13 +648,26 @@ mod tests {
     }
 
     /// Writes an executable shell script, the stand-in for a tool or a shim of a manager.
+    ///
+    /// Another process writes it. A program that another test starts at the same moment would inherit
+    /// the file while this process holds it open for writing, and Linux runs no file that is.
     #[cfg(unix)]
     fn write_script(path: &Path, body: &str) {
-        use std::os::unix::fs::PermissionsExt;
+        use std::io::Write;
+        use std::process::{Command, Stdio};
         std::fs::create_dir_all(path.parent().expect("a folder")).expect("create the folder");
-        std::fs::write(path, format!("#!/bin/sh\n{body}\n")).expect("write the script");
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
-            .expect("make it executable");
+        let mut writer = Command::new("/bin/sh")
+            .args(["-c", r#"cat > "$1" && chmod 755 "$1""#, "sh"])
+            .arg(path)
+            .stdin(Stdio::piped())
+            .spawn()
+            .expect("start the writer");
+        let mut input = writer.stdin.take().expect("its input");
+        input
+            .write_all(format!("#!/bin/sh\n{body}\n").as_bytes())
+            .expect("write the script");
+        drop(input);
+        assert!(writer.wait().expect("the writer ends").success());
     }
 
     /// The names and versions in what a probe found.
