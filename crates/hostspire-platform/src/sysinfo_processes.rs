@@ -8,6 +8,7 @@
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::path::Path;
+use std::time::Duration;
 
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use time::OffsetDateTime;
@@ -15,6 +16,16 @@ use time::OffsetDateTime;
 use crate::executable::is_wine_loader;
 use crate::sampler::is_named;
 use crate::types::ProcessInfo;
+
+/// How often the graphics use of the processes is read. macOS has no list of it: the library walks
+/// the whole registry of devices, which was most of what the service cost there when it did so on
+/// every tick. A process keeps its last reading in between, which is its mean over the time between
+/// two walks.
+pub(crate) const GPU_INTERVAL: Duration = if cfg!(target_os = "macos") {
+    Duration::from_secs(10)
+} else {
+    Duration::ZERO
+};
 
 /// What is read about every process. The command line, environment and user are never
 /// requested.
@@ -26,21 +37,24 @@ use crate::types::ProcessInfo;
 /// than this read: on Linux one `readlink` of `/proc/<pid>/exe` for each process and tick, on
 /// macOS nothing for a process whose arguments the library reads anyway (the path comes with
 /// them) and one `proc_pidpath` for each process whose arguments it may not read.
-fn everyone(with_cpu: bool) -> ProcessRefreshKind {
+///
+/// `with_gpu` asks for the graphics use too; see [`GPU_INTERVAL`].
+fn everyone(with_cpu: bool, with_gpu: bool) -> ProcessRefreshKind {
     let kind = ProcessRefreshKind::nothing()
         .with_memory()
         .with_disk_usage()
         .with_exe(UpdateKind::Always);
-    if with_cpu {
-        kind.with_cpu().with_gpu_usage()
+    let kind = if with_cpu { kind.with_cpu() } else { kind };
+    if with_gpu {
+        kind.with_gpu_usage()
     } else {
         kind
     }
 }
 
 /// Reads the list. Called once at the start so that the first tick has a baseline.
-pub(crate) fn refresh(system: &mut System, with_cpu: bool) {
-    system.refresh_processes_specifics(ProcessesToUpdate::All, true, everyone(with_cpu));
+pub(crate) fn refresh(system: &mut System, with_cpu: bool, with_gpu: bool) {
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, everyone(with_cpu, with_gpu));
 }
 
 /// Reads the working directory of the processes named in `wanted`, and of every Windows program
@@ -95,11 +109,12 @@ pub(crate) fn remember(system: &System) -> Known {
 pub(crate) fn list(
     system: &mut System,
     with_cpu: bool,
+    with_gpu: bool,
     cores: usize,
     working_directory_of: &[String],
     known: &mut Known,
 ) -> Vec<ProcessInfo> {
-    refresh(system, with_cpu);
+    refresh(system, with_cpu, with_gpu);
     read_working_directories(system, working_directory_of);
     let earlier = std::mem::replace(known, remember(system));
     let cores = cores.max(1) as f64;
@@ -198,13 +213,13 @@ mod tests {
                 .map(|process| process.cpu_percent)
         };
         let mut known = Known::new();
-        let first = list(&mut system, true, 1, &[], &mut known);
+        let first = list(&mut system, true, true, 1, &[], &mut known);
         assert_eq!(
             cpu_of(&first),
             Some(None),
             "this process is new to the first list"
         );
-        let second = list(&mut system, true, 1, &[], &mut known);
+        let second = list(&mut system, true, true, 1, &[], &mut known);
         assert!(
             matches!(cpu_of(&second), Some(Some(_))),
             "and measured by the second"
