@@ -9,7 +9,7 @@
   },
   "slug": "review-the-pull-request-release-0-1-0",
   "objective": "Review the pull request release/0.1.0/fix/first-week-defects (range d341ab1..28216f0) of hostspire for correctness, regressions on Windows, Linux and macOS, test value and fit with AGENTS.md and docs/design.md",
-  "state": "Ready",
+  "state": "Running",
   "scope": [],
   "constraints": [],
   "criteria": [
@@ -38,5 +38,10 @@
   "ownershipPaths": [],
   "dependencies": [],
   "independentFrom": [],
+  "specialist": {
+    "model": "sonnet",
+    "effort": "xhigh",
+    "startedAt": "2026-12-14T16:31:54.088Z"
+  },
   "createdAt": "2026-12-14T16:31:40.063Z"
 }
