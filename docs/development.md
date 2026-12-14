@@ -25,6 +25,8 @@ The tasks that compile (`lint:rust`, `test`, `test:compile`, `test:service`, `bu
 
 The Rust series is `1.100`: `mise.toml`, `rust-toolchain.toml` and `rust-version` in `Cargo.toml` name it, and a test fails when they disagree. Moving to the next series means editing all three, then `mise lock --platform windows-x64,windows-arm64,linux-x64,linux-arm64,macos-x64,macos-arm64`. The nightly for Miri and AddressSanitizer is `NIGHTLY_TOOLCHAIN` in `mise.toml`, dated so that a broken nightly never breaks a build; nothing else uses it.
 
+The maintainer's own machine is the exception: hostspire measures it while it is used, so nothing is compiled, linted with Clippy or tested there, and the CI run of a pushed branch takes the place of `mise run verify`.
+
 hk 2.16 and `mbx` are not published for Intel macOS, so the git hooks and the cache need an Apple silicon, Linux or Windows machine.
 
 On Windows, paths over 260 characters fail inside a deep checkout. Point `CARGO_TARGET_DIR` at a short folder such as `C:\t\hostspire`.
