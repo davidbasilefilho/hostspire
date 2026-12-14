@@ -194,15 +194,31 @@ jobs:
 
       # Registers, starts, kills, stops and removes a real service, which only a real machine can
       # prove. It is ignored by default, runs from the compilation of the step above and, here,
-      # once per system.
-      - name: Run the service conformance suite
+      # once per system. It mostly waits for the system to start the service again, so it runs
+      # beside the install from source, and the step after that one takes its result.
+      - name: Start the service conformance suite
         if: ${{ !cancelled() }}
-        run: mise run test:service
+        shell: bash
+        run: |
+          (
+            status=0
+            mise run test:service > "$RUNNER_TEMP/service.log" 2>&1 || status=$?
+            echo "$status" > "$RUNNER_TEMP/service.status"
+          ) > /dev/null 2>&1 &
 
       - name: Install from source
         id: install
         if: ${{ !cancelled() }}
         run: mise run install:check
+
+      - name: Finish the service conformance suite
+        if: ${{ !cancelled() }}
+        shell: bash
+        timeout-minutes: 15
+        run: |
+          until [ -f "$RUNNER_TEMP/service.status" ]; do sleep 1; done
+          cat "$RUNNER_TEMP/service.log"
+          exit "$(cat "$RUNNER_TEMP/service.status")"
 
       - name: Pack the test build
         id: pack

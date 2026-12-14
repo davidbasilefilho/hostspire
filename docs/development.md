@@ -74,7 +74,7 @@ For an ordinary change that touches `apps/` only, the pull request runs 7 jobs (
 ### Jobs
 
 - `check` (Linux, once): format, jactionlint and shellcheck, hk, `cargo deny`, rustdoc, and the dry-run packaging of both crates, which builds them from the files crates.io would receive.
-- `build` (each system): Clippy for that system's own modules, `mise run test` (the repository checks run on Linux only), the service conformance suite from the same compilation, then the install from source that `cargo install --locked` performs. That release build is the binary a pull request uploads; nothing is built twice.
+- `build` (each system): Clippy for that system's own modules, `mise run test` (the repository checks run on Linux only), then, side by side, the service conformance suite from the same compilation, which mostly waits, and the install from source that `cargo install --locked` performs. That release build is the binary a pull request uploads; nothing is built twice.
 - `miri` and `asan` (each system): `hostspire-platform` only. AddressSanitizer on Windows needs the runtime that Visual Studio ships and reports without failing the run.
 - Every check of `check` and `build` runs even when an earlier one failed, and no matrix leg cancels another, so one run reports everything that is wrong, with each system's own compiler errors.
 - `cache` (`dev` only, each system): refreshes the build cache that pull requests read. See "Build cache".
