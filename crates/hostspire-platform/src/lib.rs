@@ -81,7 +81,7 @@ pub use inventory::{
 pub use sampler::{Sampler, SamplerConfig};
 pub use service::{
     InstallOutcome, Registration, RunState, ServiceError, ServiceSpec, ServiceStatus, hold,
-    install, restart, restart_self, start, status, stop, uninstall,
+    install, registration, restart, restart_self, start, status, stop, uninstall,
 };
 pub use session::{EndKind, SessionError, wait_for_end};
 pub use types::{

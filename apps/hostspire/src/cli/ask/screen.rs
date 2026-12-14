@@ -81,6 +81,10 @@ mod interrupt {
     static ASKING: AtomicBool = AtomicBool::new(false);
 
     /// Runs `ask`, which draws a question, so that Ctrl+C meanwhile is a cancellation.
+    ///
+    /// From the first question on, this module ends the process on Ctrl+C for as long as it lives,
+    /// between questions and after the last one too. So a command that stops in its own way on
+    /// Ctrl+C, as `hostspire run` does to close its sessions, must not ask anything before.
     pub(super) fn while_asking<T>(ask: impl FnOnce() -> T) -> T {
         static LISTEN: Once = Once::new();
         LISTEN.call_once(listen);

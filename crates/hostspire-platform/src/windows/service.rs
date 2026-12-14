@@ -243,19 +243,15 @@ impl Mechanism for System {
         Ok(true)
     }
 
-    fn status(spec: &ServiceSpec) -> Result<ServiceStatus, ServiceError> {
+    fn registered(spec: &ServiceSpec) -> Result<Registration, ServiceError> {
         let Some(xml) = query_registration(&spec.name)? else {
-            return Ok(ServiceStatus {
-                registration: Registration::NotInstalled,
-                run: RunState::Stopped,
-                program_exists: false,
-            });
+            return Ok(Registration::NotInstalled);
         };
         let wanted = (
             spec.program.to_string_lossy().into_owned(),
             join_arguments(&spec.arguments),
         );
-        let registration = match parse_action(&xml) {
+        Ok(match parse_action(&xml) {
             Some(action) if action == wanted && has_current_revision(&xml) => Registration::Current,
             Some((program, _)) => Registration::Stale {
                 registered_program: Some(program),
@@ -263,7 +259,18 @@ impl Mechanism for System {
             None => Registration::Stale {
                 registered_program: None,
             },
-        };
+        })
+    }
+
+    fn status(spec: &ServiceSpec) -> Result<ServiceStatus, ServiceError> {
+        let registration = Self::registered(spec)?;
+        if registration == Registration::NotInstalled {
+            return Ok(ServiceStatus {
+                registration,
+                run: RunState::Stopped,
+                program_exists: false,
+            });
+        }
         let program_exists = registered_program_exists(spec, &registration);
         Ok(ServiceStatus {
             registration,

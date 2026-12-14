@@ -341,7 +341,8 @@ pub fn restart(paths: &Paths) -> Result<(), Error> {
 /// may take it away. A registration that cannot be read counts as none.
 #[must_use]
 pub fn is_registered(paths: &Paths) -> bool {
-    status(paths).is_ok_and(|status| runs_the_copy_of(paths, &status.registration))
+    hostspire_platform::registration(&spec(paths))
+        .is_ok_and(|registration| runs_the_copy_of(paths, &registration))
 }
 
 /// Whether `registration` runs the copy of the executable in the data folder of `paths`.

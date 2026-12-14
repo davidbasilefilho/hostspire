@@ -152,6 +152,8 @@ pub(crate) trait Mechanism {
     /// and its trigger that fires every minute starts it again, so the new one runs within a
     /// minute there.
     fn restart_self(name: &str) -> Result<(), ServiceError>;
+    /// Reads the registration alone, which is all that asking whether there is one takes.
+    fn registered(spec: &ServiceSpec) -> Result<Registration, ServiceError>;
     /// Reads the registration and the run state.
     fn status(spec: &ServiceSpec) -> Result<ServiceStatus, ServiceError>;
     /// Puts `new` at the path of `target`, which may be running, and keeps the previous file
@@ -369,6 +371,16 @@ pub fn restart_self(name: &str) -> Result<(), ServiceError> {
     os::service::System::restart_self(name)
 }
 
+/// Compares the registration with what this version of hostspire would write. It does not ask
+/// whether the program runs, which takes Windows seconds to say; [`status`] does.
+///
+/// # Errors
+/// As [`status`].
+pub fn registration(spec: &ServiceSpec) -> Result<Registration, ServiceError> {
+    validate(spec)?;
+    os::service::System::registered(spec)
+}
+
 /// Compares the registration with what this version of hostspire would write and reports
 /// whether the program runs.
 ///
@@ -430,6 +442,8 @@ mod tests {
                     <$os::service::System as Mechanism>::stop;
                 let _: fn(&str) -> Result<bool, ServiceError> =
                     <$os::service::System as Mechanism>::hold;
+                let _: fn(&ServiceSpec) -> Result<Registration, ServiceError> =
+                    <$os::service::System as Mechanism>::registered;
                 let _: fn(&ServiceSpec) -> Result<ServiceStatus, ServiceError> =
                     <$os::service::System as Mechanism>::status;
                 let _: fn(&str) -> Result<(), ServiceError> =

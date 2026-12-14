@@ -38,6 +38,14 @@ impl InstanceLock {
     /// Creates the data folder if needed and takes the lock, waiting a moment for a lock that is
     /// held only for a look.
     pub(super) fn acquire(paths: &Paths) -> Result<InstanceLock, LockError> {
+        InstanceLock::acquire_waiting(paths, thread::sleep)
+    }
+
+    /// [`InstanceLock::acquire`] with `wait` to let time pass between two tries.
+    fn acquire_waiting(
+        paths: &Paths,
+        mut wait: impl FnMut(Duration),
+    ) -> Result<InstanceLock, LockError> {
         create_private_dir(paths.data_dir()).map_err(LockError::Unusable)?;
         let file = OpenOptions::new()
             .create(true)
@@ -58,7 +66,7 @@ impl InstanceLock {
                     });
                 }
                 Err(TryLockError::WouldBlock) if waited < PATIENCE => {
-                    thread::sleep(RETRY);
+                    wait(RETRY);
                     waited += RETRY;
                 }
                 Err(TryLockError::WouldBlock) => return Err(LockError::AlreadyRunning),
@@ -116,5 +124,39 @@ pub(super) fn is_held(paths: &Paths) -> io::Result<bool> {
         Ok(()) => Ok(false),
         Err(TryLockError::WouldBlock) => Ok(true),
         Err(TryLockError::Error(error)) => Err(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The lock file of `paths`, locked as another process would.
+    fn held(paths: &Paths) -> File {
+        create_private_dir(paths.data_dir()).expect("the data folder");
+        let file = File::create(paths.lock_file()).expect("the lock file");
+        file.try_lock().expect("a lock that nobody holds");
+        file
+    }
+
+    // Mistake caught: a service that gives up because a command looked at the lock at the moment it
+    // started, which no system answers with another start; or one that waits for ever beside an
+    // instance that runs.
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn a_look_at_the_lock_is_waited_out_and_an_instance_is_not() {
+        let root = tempfile::tempdir().expect("a temporary folder");
+        let paths = Paths::under(root.path());
+
+        let mut look = Some(held(&paths));
+        let taken = InstanceLock::acquire_waiting(&paths, |_| drop(look.take()));
+        assert!(taken.is_ok(), "the look was over after one wait");
+        drop(taken);
+
+        let _instance = held(&paths);
+        let mut waited = Duration::ZERO;
+        let refused = InstanceLock::acquire_waiting(&paths, |time| waited += time);
+        assert!(matches!(refused, Err(LockError::AlreadyRunning)));
+        assert_eq!(waited, PATIENCE);
     }
 }

@@ -196,6 +196,14 @@ impl Paths {
         self.data.join("stop-request")
     }
 
+    /// The file that says that `hostspire setup` was finished here, so that a later setup knows that a
+    /// missing service is what the person chose. A configuration file does not say so, because it
+    /// can be written by hand before any setup.
+    #[must_use]
+    pub fn setup_marker(&self) -> PathBuf {
+        self.data.join("setup-done")
+    }
+
     /// The lock that makes one process at a time change the update state.
     #[must_use]
     pub fn update_lock(&self) -> PathBuf {

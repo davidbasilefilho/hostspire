@@ -55,8 +55,8 @@ pub struct Given {
 pub struct Present {
     /// The service is registered for this data folder.
     pub registered: bool,
-    /// There is a configuration file, so hostspire was set up before.
-    pub configured: bool,
+    /// An earlier setup was finished, so a service that is missing is what the person chose.
+    pub set_up: bool,
     /// The configuration says `updates = "auto"`.
     pub auto_update: bool,
     /// The configuration names a repository.
@@ -127,7 +127,7 @@ impl Questions {
             return Ok(answer);
         }
         // Without a service after an earlier setup, the person chose to record only on request.
-        let default = if present.configured && !present.registered {
+        let default = if present.set_up && !present.registered {
             Record::OnRequest
         } else {
             Record::Always
@@ -418,7 +418,7 @@ mod tests {
     fn nothing_set() -> Present {
         Present {
             registered: false,
-            configured: false,
+            set_up: false,
             auto_update: false,
             remote_set: false,
             programs: false,
@@ -464,7 +464,7 @@ mod tests {
     #[test]
     fn a_person_who_records_on_request_gets_no_service_from_a_second_run() {
         let before = Present {
-            configured: true,
+            set_up: true,
             ..nothing_set()
         };
         let (prompter, _) = person(vec![Reply::Enter, Reply::Enter, Reply::Enter]);
@@ -487,7 +487,7 @@ mod tests {
     fn a_second_run_offers_the_present_settings_as_the_defaults() {
         let present = Present {
             registered: true,
-            configured: true,
+            set_up: true,
             auto_update: true,
             remote_set: true,
             programs: true,
