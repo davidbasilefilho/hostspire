@@ -9,7 +9,7 @@
   },
   "slug": "find-out-how-an-ordinary-user-program",
   "objective": "Find out how an ordinary user program can time every frame that another program presents, as PresentMon does, on Windows, Linux and macOS, without a kernel driver of ours, without injecting into or reading the other program and, where possible, without elevation, so that version 0.2.0 of hostspire can be planned",
-  "state": "Ready",
+  "state": "Running",
   "scope": [],
   "constraints": [],
   "criteria": [
@@ -43,5 +43,10 @@
   "ownershipPaths": [],
   "dependencies": [],
   "independentFrom": [],
+  "specialist": {
+    "model": "sonnet",
+    "effort": "xhigh",
+    "startedAt": "2026-12-14T16:33:27.303Z"
+  },
   "createdAt": "2026-12-14T16:33:20.380Z"
 }
