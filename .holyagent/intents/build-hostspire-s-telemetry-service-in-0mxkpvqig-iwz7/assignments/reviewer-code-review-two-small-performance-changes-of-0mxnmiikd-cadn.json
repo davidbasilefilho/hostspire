@@ -1,0 +1,44 @@
+{
+  "id": "assignment-0mxnmiikd-cadn",
+  "intentId": "intent-0mxkpvqig-iwz7",
+  "intentRevision": 2,
+  "roleTask": "Reviewer.code",
+  "role": {
+    "name": "reviewer of the two performance changes",
+    "kind": "reader"
+  },
+  "slug": "review-two-small-performance-changes-of",
+  "objective": "Review two small performance changes of hostspire: pull request 7 (range origin/dev...origin/release/0.1.0/perf/service-status) and pull request 9 (range origin/dev...origin/release/0.1.0/perf/macos-cost)",
+  "state": "Ready",
+  "scope": [],
+  "constraints": [
+    "Read only. Never compile, run Clippy or test on this machine: AGENTS.md forbids it because hostspire measures this machine while the maintainer uses it. CI passed for both on the three systems (runs of the workflow Validation)"
+  ],
+  "criteria": [
+    {
+      "text": "Pull request 7: the state, the last result and the running instances that the scheduler's own interface gives mean the same as what the Get-ScheduledTask commands gave, for a task that runs, was stopped, was never run, failed or was disabled while it ran, and an error still ends as an error",
+      "blocking": true,
+      "dimension": "behavior"
+    },
+    {
+      "text": "Pull request 7: the conformance suite still decides the job on every system, a suite that fails, hangs or never starts cannot pass, and every check still runs when an earlier one failed",
+      "blocking": true,
+      "dimension": "behavior"
+    },
+    {
+      "text": "Pull request 9: between two readings a program keeps a graphics use that is right for that time, programs that start or end are handled, and Linux and Windows behave as before",
+      "blocking": true,
+      "dimension": "behavior"
+    },
+    {
+      "text": "Both follow AGENTS.md, and docs/development.md and docs/design.md say what the code does",
+      "blocking": true,
+      "dimension": "repo-standards"
+    }
+  ],
+  "evidence": [],
+  "ownershipPaths": [],
+  "dependencies": [],
+  "independentFrom": [],
+  "createdAt": "2026-12-14T18:46:04.669Z"
+}
