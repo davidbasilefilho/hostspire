@@ -19,6 +19,7 @@ use std::env::consts::EXE_SUFFIX;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use hostspire_platform::ServiceSpec;
 
