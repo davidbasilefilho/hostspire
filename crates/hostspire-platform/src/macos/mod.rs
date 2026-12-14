@@ -13,7 +13,6 @@ use time::OffsetDateTime;
 
 use crate::command;
 use crate::events::{EventClass, EventRead, Level, RawEvent};
-use crate::fps::FrameRate;
 use crate::inventory::{
     DiskInfo, DisplayInfo, GpuInfo, InventoryPart, InventoryReport, SoftwareInfo, tidy_software,
 };
@@ -256,6 +255,11 @@ pub(crate) fn sources() -> Vec<Box<dyn Source>> {
         Box::new(Sensors::new()),
         Box::new(Battery::new()),
         Box::new(Missing::new(
+            "macos.frames",
+            &[Quantity::Fps],
+            "macOS tells only a program that may record the screen about the frames that others show, and hostspire does not ask for that",
+        )),
+        Box::new(Missing::new(
             "macos.gpu",
             &[
                 Quantity::GpuPower,
@@ -272,19 +276,6 @@ pub(crate) fn sources() -> Vec<Box<dyn Source>> {
 
 pub(crate) fn foreground() -> Box<dyn ForegroundSource> {
     Box::new(Foreground { known: None })
-}
-
-/// macOS has no frame rate to read: it comes from the AMD driver library of Windows.
-const NO_FRAME_RATE: &str = "the frame rate is read from the AMD driver library of Windows only";
-
-/// The frame rate, which macOS does not have.
-pub(crate) fn frame_rate() -> Result<Box<dyn FrameRate>, String> {
-    Err(NO_FRAME_RATE.to_owned())
-}
-
-/// Whether this machine has what [`frame_rate`] reads, and if not why.
-pub(crate) fn frame_rate_support() -> Result<(), String> {
-    Err(NO_FRAME_RATE.to_owned())
 }
 
 /// The folder that the developer tools are run from: a system folder, where no project file

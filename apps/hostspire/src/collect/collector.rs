@@ -1,6 +1,6 @@
 //! The collector: one object that reads the machine tick after tick and says what it found.
 
-use crate::model::{Event, Inventory, ProcessUsage, Sample};
+use crate::model::{Event, Inventory, Metric, ProcessUsage, Sample};
 use hostspire_platform::{Sampler, SamplerConfig, Tick};
 use time::OffsetDateTime;
 
@@ -19,27 +19,13 @@ use crate::collect::tracker::{Moment, Tracker, Update};
 pub trait TickSource {
     /// Reads the machine once.
     fn tick(&mut self) -> Tick;
-
-    /// Turns on or off the measurements that cost resources while they run, such as the frame
-    /// rate of the AMD driver. The collector turns them on while a game with an open session is
-    /// in the foreground and off otherwise. A source that has none ignores it, which is what the
-    /// default does.
-    fn set_fps_tracking(&mut self, _on: bool) {}
 }
 
 impl TickSource for Sampler {
     fn tick(&mut self) -> Tick {
         Sampler::tick(self)
     }
-
-    fn set_fps_tracking(&mut self, on: bool) {
-        Sampler::set_fps_tracking(self, on);
-    }
 }
-
-/// The least time between two changes of frame rate tracking, in seconds: each change starts or
-/// ends a helper process, so tracking is not switched at every flicker of the foreground.
-const FPS_CHANGE_SECONDS: i64 = 10;
 
 /// How the collector behaves.
 #[derive(Debug, Clone, PartialEq)]
@@ -87,6 +73,9 @@ pub struct Collected {
     pub sessions: Update,
     /// Which sources work and why the others do not.
     pub report: SourceReport,
+    /// Whether a game is in the foreground. The frame rate is in the sample only when the same game
+    /// was there at the tick before too.
+    pub game_in_front: bool,
 }
 
 /// Reads the machine and follows what runs on it.
@@ -98,9 +87,6 @@ pub struct Collector<S = Sampler> {
     refresh_games: bool,
     games_loaded: Option<OffsetDateTime>,
     games_report: SourceReport,
-    /// Whether frame rate tracking is on, and when it was last switched.
-    fps_on: bool,
-    fps_changed: Option<OffsetDateTime>,
 }
 
 impl Collector<Sampler> {
@@ -122,8 +108,6 @@ impl Collector<Sampler> {
             refresh_games: true,
             games_loaded: None,
             games_report: SourceReport::default(),
-            fps_on: false,
-            fps_changed: None,
         };
         collector.tracker.set_redactor(collector.redactor.clone());
         collector
@@ -154,8 +138,6 @@ impl<S: TickSource> Collector<S> {
             refresh_games: false,
             games_loaded: None,
             games_report: SourceReport::default(),
-            fps_on: false,
-            fps_changed: None,
         }
     }
 
@@ -194,7 +176,7 @@ impl<S: TickSource> Collector<S> {
     pub fn tick(&mut self, at: OffsetDateTime) -> Collected {
         self.refresh_games_if_due(at);
         let tick = self.source.tick();
-        let sample = metrics::sample(&tick, at, &self.redactor);
+        let mut sample = metrics::sample(&tick, at, &self.redactor);
         let usage = metrics::top_usage(&tick.processes, self.config.top_processes, &self.redactor);
         let sessions = self.tracker.observe(Moment {
             at,
@@ -202,7 +184,13 @@ impl<S: TickSource> Collector<S> {
             processes: &tick.processes,
             foreground: tick.foreground.as_ref(),
         });
-        self.follow_frame_rate(at);
+        if !self.tracker.frames_are_of_a_game() {
+            // The frames are those of the display, so without a game in front for the whole tick they
+            // say how often the desktop was drawn, which is nobody's frame rate.
+            sample
+                .readings
+                .retain(|reading| reading.metric != Metric::FrameRate);
+        }
         let mut report = SourceReport::from_statuses(&tick.sources, &self.redactor);
         report.merge(self.games_report.clone());
         Collected {
@@ -210,25 +198,8 @@ impl<S: TickSource> Collector<S> {
             usage,
             sessions,
             report,
+            game_in_front: self.tracker.game_in_foreground(),
         }
-    }
-
-    /// Turns frame rate tracking on while a game with an open session has the foreground and off
-    /// otherwise, at most once every [`FPS_CHANGE_SECONDS`]. It takes effect from the next tick.
-    fn follow_frame_rate(&mut self, at: OffsetDateTime) {
-        let wanted = self.tracker.game_in_foreground();
-        if wanted == self.fps_on {
-            return;
-        }
-        if self
-            .fps_changed
-            .is_some_and(|last| (at - last).whole_seconds() < FPS_CHANGE_SECONDS)
-        {
-            return;
-        }
-        self.source.set_fps_tracking(wanted);
-        self.fps_on = wanted;
-        self.fps_changed = Some(at);
     }
 
     fn refresh_games_if_due(&mut self, at: OffsetDateTime) {
@@ -297,7 +268,6 @@ mod tests {
     use std::collections::VecDeque;
     use std::path::{Path, PathBuf};
 
-    use crate::model::Metric;
     use hostspire_platform::{
         ExecutableInfo, Foreground, Observation, ProcessInfo, Quantity, SourceState, SourceStatus,
     };
@@ -319,19 +289,15 @@ mod tests {
         }
     }
 
-    /// Serves the ticks it was given and remembers when it was asked to track frame rate.
+    /// Serves the ticks it was given.
     #[derive(Default)]
     struct Script {
         ticks: VecDeque<Tick>,
-        tracking: Vec<bool>,
     }
 
     impl Script {
         fn of(ticks: VecDeque<Tick>) -> Script {
-            Script {
-                ticks,
-                tracking: Vec::new(),
-            }
+            Script { ticks }
         }
     }
 
@@ -345,10 +311,6 @@ mod tests {
                 logical_cores: 1,
                 sources: Vec::new(),
             })
-        }
-
-        fn set_fps_tracking(&mut self, on: bool) {
-            self.tracking.push(on);
         }
     }
 
@@ -498,15 +460,16 @@ mod tests {
         assert_eq!(collector.open_progress(), full);
     }
 
-    // Mistake caught: frame rate never turned on (nothing called it), turned on for a game that
-    // is not in front, or switched at every flicker of the foreground, which starts and ends a
-    // helper process each time.
+    // Mistake caught: how often the desktop is drawn kept as a frame rate while no game is in front,
+    // or the frames of a game lost until its session opens.
     #[test]
-    fn frame_rate_follows_a_game_in_front_and_changes_at_most_once_every_ten_seconds() {
+    fn the_frame_rate_is_kept_only_for_a_whole_tick_with_a_game_in_front() {
         let folder = r"C:\Steam\steamapps\common\Example Game";
-        let game = |front: bool| Tick {
+        let tick = |front: bool| Tick {
             elapsed: None,
-            observations: Vec::new(),
+            observations: Observation::new(Quantity::Fps, None, 120.0)
+                .into_iter()
+                .collect(),
             processes: vec![ProcessInfo {
                 pid: 60,
                 parent: None,
@@ -514,7 +477,6 @@ mod tests {
                 exe: Some(PathBuf::from(format!(r"{folder}\game.exe"))),
                 cwd: None,
                 started_at: None,
-                // Idle, so that only the minute in front opens the session.
                 cpu_percent: Some(1.0),
                 memory_bytes: 1000,
                 gpu_percent: None,
@@ -528,14 +490,6 @@ mod tests {
             logical_cores: 4,
             sources: Vec::new(),
         };
-        // In front for a minute (the session opens at 60 s), away for one tick, back, then away.
-        let ticks: VecDeque<Tick> = (0..=60)
-            .step_by(2)
-            .map(|_| game(true))
-            .chain([game(false)])
-            .chain((64..=68).step_by(2).map(|_| game(true)))
-            .chain((70..=90).step_by(2).map(|_| game(false)))
-            .collect();
         let games = GameLibrary::new(vec![Game::new(
             Store::Steam,
             "1000",
@@ -543,24 +497,20 @@ mod tests {
             folder,
         )]);
         let mut collector = Collector::with_source(
-            Script::of(ticks),
+            Script::of([false, true, true, false].map(tick).into()),
             CollectorConfig::default(),
             Box::new(Fake),
             games,
             Redactor::default(),
         );
-        let mut changes = Vec::new();
-        for second in (0..=90).step_by(2) {
-            let known = collector.source.tracking.len();
-            collector.tick(OffsetDateTime::UNIX_EPOCH + Duration::seconds(second));
-            if collector.source.tracking.len() > known {
-                changes.push((second, collector.source.tracking[known]));
-            }
-        }
-        assert_eq!(
-            changes,
-            vec![(60, true), (70, false)],
-            "on when the session opens, not off for the tick away, off ten seconds later"
-        );
+        let kept: Vec<(bool, usize)> = (0..4)
+            .map(|second| {
+                let at = OffsetDateTime::UNIX_EPOCH + Duration::seconds(second);
+                let collected = collector.tick(at);
+                (collected.game_in_front, collected.sample.readings.len())
+            })
+            .collect();
+        // The first tick with the game in front began with the desktop.
+        assert_eq!(kept, [(false, 0), (true, 0), (true, 1), (false, 0)]);
     }
 }
