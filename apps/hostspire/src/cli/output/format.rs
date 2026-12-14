@@ -163,6 +163,8 @@ pub fn reading(style: &Style, metric: Metric, value: f64) -> String {
         Unit::BytesPerSecond => format!("{}/s", bytes(value)),
         Unit::Rpm => format!("{value:.0} rpm"),
         Unit::FramesPerSecond => format!("{value:.1} fps"),
+        Unit::Milliseconds => format!("{value:.2} ms"),
+        Unit::PerSecond => format!("{value:.1} /s"),
         Unit::Count => format!("{value:.2}"),
     }
 }

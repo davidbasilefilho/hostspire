@@ -34,10 +34,19 @@ const MAIN_METRICS: &[Metric] = &[
     Metric::MemUsed,
     Metric::DiskRead,
     Metric::DiskWrite,
+    Metric::DiskReadLatency,
+    Metric::DiskWriteLatency,
+    Metric::DiskQueue,
+    Metric::HardFaults,
+    Metric::CpuInterrupt,
+    Metric::CpuDpc,
+    Metric::CpuLimit,
     Metric::NetReceive,
     Metric::NetSend,
     Metric::GpuUtil,
     Metric::GpuMemUsed,
+    Metric::GpuMemShared,
+    Metric::GpuEngineUtil,
     Metric::GpuTemp,
     Metric::GpuHotspotTemp,
     Metric::GpuPower,
@@ -1428,6 +1437,50 @@ mod tests {
         assert_eq!(value(&record.series[0]), Some(65.0));
         assert_eq!(value(&record.series[1]), Some(76.0));
         assert_eq!(record.series_seconds, 10.0);
+    }
+
+    // Mistake caught: a counter that explains a stutter kept in the statistics only, so that a
+    // spike of the disk or of the interrupts cannot be placed in the time of the session, or the
+    // engines of the graphics card merged into one series instead of one for each type.
+    #[test]
+    fn the_counters_of_a_stutter_are_in_the_statistics_and_the_series_each_engine_apart() {
+        let counters = [
+            (Metric::DiskReadLatency, None, 4.0),
+            (Metric::DiskWriteLatency, None, 6.0),
+            (Metric::DiskQueue, None, 2.0),
+            (Metric::HardFaults, None, 12.0),
+            (Metric::CpuInterrupt, None, 0.5),
+            (Metric::CpuDpc, None, 1.5),
+            (Metric::CpuLimit, None, 80.0),
+            (Metric::GpuMemShared, None, 1e9),
+            (Metric::GpuEngineUtil, Some("3D"), 90.0),
+            (Metric::GpuEngineUtil, Some("Copy"), 5.0),
+        ];
+        let mut tracker = tracker();
+        let processes = app(1.0);
+        for seconds in (0..=80).step_by(2) {
+            let readings = counters
+                .iter()
+                .map(|(metric, label, value)| reading(*metric, *label, *value))
+                .collect();
+            step(&mut tracker, seconds, &processes, Some(10), readings);
+        }
+        let record = tracker.open_sessions().remove(0);
+        let point = record.series.last().expect("a point of the series");
+        for (metric, label, value) in counters {
+            let stats = record
+                .stats
+                .iter()
+                .find(|series| series.metric == metric && series.label.as_deref() == label)
+                .unwrap_or_else(|| panic!("{metric:?} {label:?} has no statistics"));
+            assert_eq!(stats.stats.mean(), value);
+            let kept = point
+                .values
+                .iter()
+                .find(|kept| kept.metric == metric && kept.label.as_deref() == label)
+                .unwrap_or_else(|| panic!("{metric:?} {label:?} is not in the series"));
+            assert_eq!(kept.value, value);
+        }
     }
 
     // Mistake caught: the series of a session that lasts for days growing with its length (in

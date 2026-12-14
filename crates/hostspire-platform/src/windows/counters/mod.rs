@@ -1,16 +1,22 @@
-//! Real CPU clocks from the performance counters.
+//! Readings from the performance counters: the CPU clocks, the page file, the memory of the
+//! graphics adapters, the power of the processor and the use of the graphics engines. The
+//! counters that explain a stutter are in [`stall`].
 //!
 //! Windows reports a fixed base frequency to programs that ask the power manager; the actual
 //! clock is that base times the `% Processor Performance` counter, as Task Manager shows it.
 
 mod ffi;
+mod stall;
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use ffi::{Query, RawArray};
 
+pub(crate) use stall::{DiskSource, FaultSource, InterruptSource, LimitSource, SharedMemorySource};
+
 use crate::source::{Context, Source};
 use crate::types::{Observation, Quantity, SourceStatus};
+use crate::wincounters::gpu_by_engine;
 
 const NAME: &str = "windows.pdh.cpu-clock";
 const PROVIDES: &[Quantity] = &[Quantity::CpuClock, Quantity::CpuCoreClock];
@@ -35,6 +41,14 @@ pub(crate) struct Item {
 /// checked against the buffer, and an item that does not fit is skipped.
 pub(crate) fn parse_items(array: &RawArray) -> Vec<Item> {
     parse_array(&array.bytes, array.base, array.count)
+}
+
+/// The instances as name and value, which is what the arithmetic that every system tests takes.
+fn pairs(items: Vec<Item>) -> Vec<(String, Option<f64>)> {
+    items
+        .into_iter()
+        .map(|item| (item.name, item.value))
+        .collect()
 }
 
 fn parse_array(bytes: &[u8], base: usize, count: usize) -> Vec<Item> {
@@ -385,10 +399,23 @@ impl Source for CpuPowerSource {
     }
 }
 
-/// GPU use of each process from the GPU engine counters. The counters name the process in the
-/// instance, so no process is opened to read them.
+/// What the GPU engine counters say, by process and by engine type.
+pub(crate) struct GpuUse {
+    /// Percent of the busiest engine kind, by process id. A process that uses no GPU has no
+    /// entry.
+    pub by_process: HashMap<u32, f64>,
+    /// Percent of the busiest engine of each type, which is what the machine's graphics are
+    /// doing whichever process asks for it.
+    pub by_engine: Vec<(String, f64)>,
+}
+
+/// GPU use of each process and of each kind of engine from the GPU engine counters. The counters
+/// name the process in the instance, so no process is opened to read them, and one read serves
+/// both uses.
 pub(crate) struct ProcessGpu {
     state: Result<Query, String>,
+    /// The engine types seen so far; see [`gpu_by_engine`].
+    engines: BTreeSet<String>,
 }
 
 impl ProcessGpu {
@@ -397,19 +424,19 @@ impl ProcessGpu {
         ProcessGpu {
             state: Query::open(&[r"\GPU Engine(*)\Utilization Percentage"])
                 .and_then(|query| query.collect().map(|()| query)),
+            engines: BTreeSet::new(),
         }
     }
 
-    /// Percent of the busiest engine kind, by process id. A process that uses no GPU has no
-    /// instance and so no entry.
-    pub(crate) fn read(&self) -> Result<HashMap<u32, f64>, String> {
+    /// The use of the processes and of the engines now.
+    pub(crate) fn read(&mut self) -> Result<GpuUse, String> {
         let query = self.state.as_ref().map_err(Clone::clone)?;
         query.collect()?;
-        let instances: Vec<(String, Option<f64>)> = parse_items(&query.read(0)?)
-            .into_iter()
-            .map(|item| (item.name, item.value))
-            .collect();
-        Ok(crate::winproc::gpu_by_process(&instances))
+        let instances = pairs(parse_items(&query.read(0)?));
+        Ok(GpuUse {
+            by_process: crate::winproc::gpu_by_process(&instances),
+            by_engine: gpu_by_engine(&instances, &mut self.engines),
+        })
     }
 }
 

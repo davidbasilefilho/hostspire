@@ -9,7 +9,8 @@ use time::OffsetDateTime;
 ///
 /// Percentages range from 0 to 100 of the machine or device. Clocks are in megahertz,
 /// temperatures in degrees Celsius, power in watts, voltage in volts, sizes in bytes,
-/// throughput in bytes per second and fans in revolutions per minute.
+/// throughput in bytes per second, fans in revolutions per minute, the time of a disk operation
+/// in milliseconds and page faults per second.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Quantity {
     /// Utilisation of the whole CPU.
@@ -40,6 +41,29 @@ pub enum Quantity {
     DiskWrite,
     /// Free space of a volume, labelled with the volume.
     DiskFree,
+    /// Mean time a read took, from the request to the answer, over all disks and the whole tick.
+    /// Absent for a tick in which no disk was read.
+    DiskReadLatency,
+    /// Mean time a write took, over all disks and the whole tick. Absent for a tick in which no
+    /// disk was written.
+    DiskWriteLatency,
+    /// Mean number of requests waiting for or served by the disks, summed over all disks and
+    /// averaged over the tick.
+    DiskQueue,
+    /// Page faults that had to wait for a disk, each second.
+    HardFaults,
+    /// Share of the processor's time spent in hardware interrupts, over all logical cores.
+    CpuInterrupt,
+    /// Share of the processor's time spent in deferred procedure calls (software interrupts on
+    /// Linux), over all logical cores.
+    CpuDpc,
+    /// How much of its full performance the processor may reach; 100 is no limit.
+    CpuLimit,
+    /// System memory in use by the graphics cards, which is shared with the processor.
+    GpuMemShared,
+    /// Utilisation of the busiest engine of one type on any graphics card, labelled with the
+    /// type of engine.
+    GpuEngineUtil,
     /// Bytes received on all network interfaces per second.
     NetReceive,
     /// Bytes sent on all network interfaces per second.

@@ -354,8 +354,9 @@ impl Sampler {
         }
         #[cfg(windows)]
         {
-            // Windows lists processes without opening them; see `windows::processes`.
-            let (processes, statuses) = self.processes.list(self.logical_cores);
+            // Windows lists processes without opening them; see `windows::processes`. The same
+            // counters give the use of each type of graphics engine.
+            let (processes, statuses) = self.processes.list(self.logical_cores, out);
             sources.extend(statuses);
             processes
         }

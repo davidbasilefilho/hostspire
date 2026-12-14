@@ -50,10 +50,31 @@ The database itself, `hostspire.db`, is an SQLite file. Sessions, events and inv
 
 | Group | Names |
 |---|---|
-| Processor | `cpu.util`, `cpu.core.util`, `cpu.clock`, `cpu.core.clock`, `cpu.temp`, `cpu.power`, `cpu.voltage`, `cpu.load1` |
-| Memory | `mem.used`, `mem.available`, `swap.used` |
-| Disks | `disk.read`, `disk.write`, `disk.free` |
+| Processor | `cpu.util`, `cpu.core.util`, `cpu.clock`, `cpu.core.clock`, `cpu.temp`, `cpu.power`, `cpu.voltage`, `cpu.load1`, `cpu.interrupt`, `cpu.dpc`, `cpu.limit` |
+| Memory | `mem.used`, `mem.available`, `swap.used`, `mem.faults.hard` |
+| Disks | `disk.read`, `disk.write`, `disk.free`, `disk.latency.read`, `disk.latency.write`, `disk.queue` |
 | Network | `net.rx`, `net.tx` |
-| Graphics card | `gpu.util`, `gpu.mem.used`, `gpu.temp`, `gpu.temp.hotspot`, `gpu.temp.mem`, `gpu.power`, `gpu.clock`, `gpu.clock.mem`, `gpu.fan` |
+| Graphics card | `gpu.util`, `gpu.mem.used`, `gpu.mem.shared`, `gpu.engine.util`, `gpu.temp`, `gpu.temp.hotspot`, `gpu.temp.mem`, `gpu.power`, `gpu.clock`, `gpu.clock.mem`, `gpu.fan` |
 | Other sensors | `sensor.temp`, `sensor.fan`, `battery.charge`, `battery.power` |
 | Programs | `process.cpu`, `process.mem`, `process.gpu`, `app.fps` |
+
+### Counters that explain a stutter
+
+A stutter is often not a lack of processor or of graphics: it is a disk that answers late, a page that has to be read back, a processor busy with the hardware, a processor held back, or a graphics card that waits on one engine. These readings say which. Each is one value for the whole machine, on the same footing everywhere, and a session keeps them in its statistics and in its curve, each type of graphics engine as a series of its own.
+
+| Name | Unit | Resolution kept | What it is |
+|---|---|---|---|
+| `disk.latency.read`, `disk.latency.write` | ms | 0.01 | The mean time of a read or a write over the tick and over all physical disks, weighted by the operations of each disk. Absent for a tick in which nothing was read or written, because no operation has no time |
+| `disk.queue` | number | 0.01 | The requests waiting for the disks or served by them, averaged over the tick and added over the disks |
+| `mem.faults.hard` | per second | 0.1 | Page faults that had to wait for a disk. Windows counts the reads that resolve them (`Page Reads/sec`) and Linux the major faults (`pgmajfault`) |
+| `cpu.interrupt` | % | 0.01 | The share of the time of all logical processors spent in hardware interrupts |
+| `cpu.dpc` | % | 0.01 | The share spent in deferred procedure calls. On Linux it is the share in soft interrupts, which is the same work: what an interrupt leaves to be done after it |
+| `cpu.limit` | % | 0.1 | How much of its full performance the processor may reach, the mean over the logical processors, as the Windows counter `% Performance Limit` reports it: 100 is no limit, and less means that power, heat or the power plan holds it back |
+| `gpu.mem.shared` | bytes | 1 MiB | The system memory in use by the graphics cards, added over all of them. Windows reports it for any card; on Linux only AMD cards do |
+| `gpu.engine.util` | % | 0.1 | The use of the busiest engine of one type on any card, labelled with the type, such as `3D`, `Copy` or `VideoDecode`. An engine that no program is using is 0. The number of types is bounded, never one series for each program |
+
+Where a system gives no ordinary program a reading, it is unavailable and `hostspire doctor` says why:
+
+- Windows: all of them are read from its performance counters, without elevation.
+- Linux: `cpu.limit` and `gpu.engine.util` are unavailable, because the kernel reports them only to the privileged or in the files of the programs that use the card, which hostspire does not read. `gpu.mem.shared` needs an AMD card.
+- macOS: none of them is read yet. The processor has no interrupt time there, and the speed limit is given only to `pmset` and `powermetrics`.

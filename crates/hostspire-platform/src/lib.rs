@@ -52,6 +52,8 @@ mod wevt;
 #[cfg(windows)]
 mod windows;
 #[cfg(any(windows, test))]
+mod wincounters;
+#[cfg(any(windows, test))]
 mod winproc;
 #[cfg(any(windows, test))]
 mod wintask;

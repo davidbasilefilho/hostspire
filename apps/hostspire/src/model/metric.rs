@@ -59,6 +59,25 @@ metrics! {
     DiskWrite => "disk.write", BytesPerSecond;
     /// Free space of one volume, labelled with the volume.
     DiskFree => "disk.free", Bytes;
+    /// Mean time a disk read took, over all disks. Absent while no disk was read.
+    DiskReadLatency => "disk.latency.read", Milliseconds;
+    /// Mean time a disk write took, over all disks. Absent while no disk was written.
+    DiskWriteLatency => "disk.latency.write", Milliseconds;
+    /// Mean number of requests waiting for the disks or served by them, summed over all disks.
+    DiskQueue => "disk.queue", Count;
+    /// Page faults that had to wait for a disk, each second.
+    HardFaults => "mem.faults.hard", PerSecond;
+    /// Share of the processor's time spent in hardware interrupts.
+    CpuInterrupt => "cpu.interrupt", Percent;
+    /// Share of the processor's time spent in deferred procedure calls, which are the software
+    /// interrupts on Linux.
+    CpuDpc => "cpu.dpc", Percent;
+    /// How much of its full performance the processor may reach; below 100 it is held back.
+    CpuLimit => "cpu.limit", Percent;
+    /// System memory in use by the graphics cards, which is shared with the processor.
+    GpuMemShared => "gpu.mem.shared", Bytes;
+    /// Utilisation of the busiest engine of one type on any graphics card, labelled with the type.
+    GpuEngineUtil => "gpu.engine.util", Percent;
     /// Network receive throughput, over all interfaces.
     NetReceive => "net.rx", BytesPerSecond;
     /// Network send throughput, over all interfaces.
@@ -122,6 +141,10 @@ pub enum Unit {
     Rpm,
     /// Frames presented per second.
     FramesPerSecond,
+    /// Milliseconds.
+    Milliseconds,
+    /// Events per second, such as page faults.
+    PerSecond,
     /// A plain number.
     Count,
 }

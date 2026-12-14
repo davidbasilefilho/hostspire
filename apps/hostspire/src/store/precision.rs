@@ -7,9 +7,10 @@
 //!
 //! | Unit | Resolution |
 //! |---|---|
-//! | percent, degrees Celsius, watts, frames per second | 0.1 |
+//! | percent, degrees Celsius, watts, frames per second, events per second | 0.1 |
+//! | the time in interrupts and in deferred procedure calls (percent) | 0.01 |
 //! | volts | 0.001 |
-//! | plain numbers such as the load average | 0.01 |
+//! | plain numbers such as the load average, milliseconds | 0.01 |
 //! | megahertz, revolutions per minute | 1 |
 //! | bytes | 1 MiB |
 //! | bytes per second | 256 bytes per second |
@@ -30,13 +31,21 @@ pub fn resolution(metric: Metric) -> f64 {
 /// Steps per unit. Powers of ten and of two, so dividing a stored number by it gives back the
 /// closest `f64` to the decimal a person expects, and a power of two exactly.
 pub(super) fn scale(metric: Metric) -> f64 {
-    match metric.unit() {
-        Unit::Percent | Unit::Celsius | Unit::Watts | Unit::FramesPerSecond => 10.0,
-        Unit::Volts => 1000.0,
-        Unit::Count => 100.0,
-        Unit::Megahertz | Unit::Rpm => 1.0,
-        Unit::Bytes => 1.0 / 1_048_576.0,
-        Unit::BytesPerSecond => 1.0 / 256.0,
+    match metric {
+        // These are usually a fraction of a percent, which a step of a tenth would round away.
+        Metric::CpuInterrupt | Metric::CpuDpc => 100.0,
+        _ => match metric.unit() {
+            Unit::Percent
+            | Unit::Celsius
+            | Unit::Watts
+            | Unit::FramesPerSecond
+            | Unit::PerSecond => 10.0,
+            Unit::Volts => 1000.0,
+            Unit::Count | Unit::Milliseconds => 100.0,
+            Unit::Megahertz | Unit::Rpm => 1.0,
+            Unit::Bytes => 1.0 / 1_048_576.0,
+            Unit::BytesPerSecond => 1.0 / 256.0,
+        },
     }
 }
 
@@ -50,4 +59,30 @@ pub(super) fn quantise(value: f64, scale: f64) -> Option<i64> {
 
 pub(super) fn dequantise(steps: i64, scale: f64) -> f64 {
     steps as f64 / scale
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Mistake caught: the time in interrupts and the latency of a disk stored in the tenths of the
+    // other percentages and times, where a healthy machine reads as zero and the readings that
+    // tell a fast disk from a slow one cannot be told apart.
+    #[test]
+    fn small_interrupt_times_and_latencies_survive_storage() {
+        for (metric, value) in [
+            (Metric::CpuInterrupt, 0.03),
+            (Metric::CpuDpc, 0.47),
+            (Metric::DiskReadLatency, 0.05),
+        ] {
+            let scale = scale(metric);
+            let steps = quantise(value, scale).expect("a finite value");
+            let back = dequantise(steps, scale);
+            assert!(
+                (back - value).abs() <= resolution(metric) / 2.0 + 1e-9,
+                "{metric:?}: {value} came back as {back}"
+            );
+            assert!(back > 0.0, "{metric:?}: {value} came back as zero");
+        }
+    }
 }
