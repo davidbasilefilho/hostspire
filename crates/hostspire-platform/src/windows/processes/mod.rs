@@ -21,13 +21,15 @@ use std::time::Instant;
 use ffi::ProcessQuery;
 
 use super::counters::ProcessGpu;
-use crate::types::{ProcessInfo, SourceStatus};
+use crate::types::{Observation, ProcessInfo, Quantity, SourceStatus};
 use crate::winproc::{
     CpuTracker, PathCache, RawProcess, file_time_to_date, now_as_file_time, recognises_layout,
 };
 
 const PROCESSES: &str = "processes";
 const PROCESS_GPU: &str = "processes.gpu";
+const GPU_ENGINE: &str = "windows.pdh.gpu-engine";
+const GPU_ENGINE_PROVIDES: &[Quantity] = &[Quantity::GpuEngineUtil];
 
 /// Lists the processes, tick after tick.
 pub(crate) struct Processes {
@@ -55,18 +57,23 @@ impl Processes {
     }
 
     /// Every process with the readings that were taken now, and the state of the sources that
-    /// provided them. `cores` is the number of logical cores.
-    pub(crate) fn list(&mut self, cores: usize) -> (Vec<ProcessInfo>, Vec<SourceStatus>) {
+    /// provided them. `cores` is the number of logical cores. The GPU engine counters that give
+    /// the use of each process give that of each type of engine too, which is added to `out`.
+    pub(crate) fn list(
+        &mut self,
+        cores: usize,
+        out: &mut Vec<Observation>,
+    ) -> (Vec<ProcessInfo>, Vec<SourceStatus>) {
+        let mut sources = Vec::new();
+        let gpu = self.read_gpu(out, &mut sources);
         let raw = match self.read() {
             Ok(raw) => raw,
             Err(reason) => {
-                return (
-                    Vec::new(),
-                    vec![SourceStatus::unavailable(PROCESSES, &[], reason)],
-                );
+                sources.push(SourceStatus::unavailable(PROCESSES, &[], reason));
+                return (Vec::new(), sources);
             }
         };
-        let mut sources = vec![SourceStatus::working(PROCESSES, &[])];
+        sources.push(SourceStatus::working(PROCESSES, &[]));
 
         let now = Instant::now();
         let elapsed = self.last.map(|last| now.duration_since(last));
@@ -79,17 +86,6 @@ impl Processes {
             .map(|process| (process.pid, process.created))
             .collect();
         self.paths.refresh(&live, ffi::image_path);
-
-        let gpu = match self.gpu.read() {
-            Ok(usage) => {
-                sources.push(SourceStatus::working(PROCESS_GPU, &[]));
-                usage
-            }
-            Err(reason) => {
-                sources.push(SourceStatus::unavailable(PROCESS_GPU, &[], reason));
-                HashMap::new()
-            }
-        };
 
         let processes = raw
             .into_iter()
@@ -112,6 +108,34 @@ impl Processes {
             })
             .collect();
         (processes, sources)
+    }
+
+    /// The GPU use of each process by process id. The use of each engine type goes to `out`, and
+    /// the state of both counters' sources to `sources`, whether they work or not.
+    fn read_gpu(
+        &mut self,
+        out: &mut Vec<Observation>,
+        sources: &mut Vec<SourceStatus>,
+    ) -> HashMap<u32, f64> {
+        match self.gpu.read() {
+            Ok(usage) => {
+                sources.push(SourceStatus::working(PROCESS_GPU, &[]));
+                sources.push(SourceStatus::working(GPU_ENGINE, GPU_ENGINE_PROVIDES));
+                out.extend(usage.by_engine.into_iter().filter_map(|(engine, percent)| {
+                    Observation::new(Quantity::GpuEngineUtil, Some(engine), percent)
+                }));
+                usage.by_process
+            }
+            Err(reason) => {
+                sources.push(SourceStatus::unavailable(PROCESS_GPU, &[], reason.clone()));
+                sources.push(SourceStatus::unavailable(
+                    GPU_ENGINE,
+                    GPU_ENGINE_PROVIDES,
+                    reason,
+                ));
+                HashMap::new()
+            }
+        }
     }
 
     /// The raw list, checked once against the process that asks.
@@ -168,8 +192,8 @@ mod tests {
         .spawn()
         .expect("a child");
         let mut processes = Processes::new();
-        let (first, sources) = processes.list(4);
-        let (second, _) = processes.list(4);
+        let (first, sources) = processes.list(4, &mut Vec::new());
+        let (second, _) = processes.list(4, &mut Vec::new());
         let own = std::process::id();
         let found = second
             .iter()

@@ -153,6 +153,10 @@ pub fn bytes(value: f64) -> String {
 #[must_use]
 pub fn reading(style: &Style, metric: Metric, value: f64) -> String {
     match metric.unit() {
+        // A healthy machine spends less than a tenth of a percent in these.
+        Unit::Percent if matches!(metric, Metric::CpuInterrupt | Metric::CpuDpc) => {
+            format!("{value:.2} %")
+        }
         Unit::Percent => format!("{value:.1} %"),
         Unit::Megahertz if value >= 1000.0 => format!("{:.2} GHz", value / 1000.0),
         Unit::Megahertz => format!("{value:.0} MHz"),
@@ -163,6 +167,8 @@ pub fn reading(style: &Style, metric: Metric, value: f64) -> String {
         Unit::BytesPerSecond => format!("{}/s", bytes(value)),
         Unit::Rpm => format!("{value:.0} rpm"),
         Unit::FramesPerSecond => format!("{value:.1} fps"),
+        Unit::Milliseconds => format!("{value:.2} ms"),
+        Unit::PerSecond => format!("{value:.1} /s"),
         Unit::Count => format!("{value:.2}"),
     }
 }

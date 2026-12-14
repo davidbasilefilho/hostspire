@@ -260,6 +260,35 @@ pub(crate) fn sources() -> Vec<Box<dyn Source>> {
             "macOS tells only a program that may record the screen about the frames that others show, and hostspire does not ask for that",
         )),
         Box::new(Missing::new(
+            "macos.disk",
+            &[
+                Quantity::DiskReadLatency,
+                Quantity::DiskWriteLatency,
+                Quantity::DiskQueue,
+            ],
+            "macOS keeps the time and the count of disk operations in the IOKit registry of the storage drivers, which hostspire does not read yet, and no queue length at all",
+        )),
+        Box::new(Missing::new(
+            "macos.faults",
+            &[Quantity::HardFaults],
+            "macOS counts page-ins in the statistics of the virtual memory manager (host_statistics64), which hostspire does not read yet",
+        )),
+        Box::new(Missing::new(
+            "macos.interrupts",
+            &[Quantity::CpuInterrupt, Quantity::CpuDpc],
+            "macOS divides the time of a processor into user, system, idle and nice, and gives a program no interrupt time",
+        )),
+        Box::new(Missing::new(
+            "macos.cpu-limit",
+            &[Quantity::CpuLimit],
+            "macOS gives the speed limit of the processor through its power management interface, which hostspire does not read yet",
+        )),
+        Box::new(Missing::new(
+            "macos.gpu-memory",
+            &[Quantity::GpuMemShared, Quantity::GpuEngineUtil],
+            "macOS keeps the memory and the engine use of its graphics processor in the IOKit registry of the accelerator, which hostspire does not read yet",
+        )),
+        Box::new(Missing::new(
             "macos.gpu",
             &[
                 Quantity::GpuPower,

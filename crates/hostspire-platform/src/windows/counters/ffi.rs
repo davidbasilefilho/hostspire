@@ -5,8 +5,9 @@
 use std::ffi::c_void;
 
 use windows_sys::Win32::System::Performance::{
-    PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE, PDH_MORE_DATA, PdhAddEnglishCounterW,
-    PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterArrayW, PdhOpenQueryW,
+    PDH_CSTATUS_NEW_DATA, PDH_FMT_COUNTERVALUE, PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE,
+    PDH_MORE_DATA, PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData,
+    PdhGetFormattedCounterArrayW, PdhGetFormattedCounterValue, PdhOpenQueryW,
 };
 
 /// A counter array as the system wrote it: items and the strings they point into.
@@ -76,6 +77,33 @@ impl Query {
                 "the performance counters could not be read ({status:#x})"
             ))
         }
+    }
+
+    /// The value of a counter whose path names one instance (or none, as `\Memory\...` does),
+    /// formatted as a double the way its type demands: a rate is per second and a time is a share
+    /// of the interval between the last two samples. Fails when the counter has not been sampled
+    /// twice or holds no valid value.
+    pub(crate) fn value(&self, counter: usize) -> Result<f64, String> {
+        let handle = *self.counters.get(counter).ok_or("no such counter")? as *mut c_void;
+        let mut kind = 0u32;
+        let mut formatted = PDH_FMT_COUNTERVALUE::default();
+        // SAFETY: `handle` is a counter of the open query, and `kind` and `formatted` are valid
+        // locations that live through the call.
+        let status = unsafe {
+            PdhGetFormattedCounterValue(handle, PDH_FMT_DOUBLE, &raw mut kind, &raw mut formatted)
+        };
+        if status != 0 {
+            return Err(format!("the counter could not be formatted ({status:#x})"));
+        }
+        // The system marks a value it could not work out; only 0 (valid) and 1 (new data) hold one.
+        if formatted.CStatus > PDH_CSTATUS_NEW_DATA {
+            return Err(format!(
+                "the counter holds no valid value ({:#x})",
+                formatted.CStatus
+            ));
+        }
+        // SAFETY: the value was asked for as a double, so that member of the union was written.
+        Ok(unsafe { formatted.Anonymous.doubleValue })
     }
 
     /// The instances of one counter, formatted as doubles.

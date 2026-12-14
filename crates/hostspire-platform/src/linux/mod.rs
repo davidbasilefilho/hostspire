@@ -1,7 +1,8 @@
-//! Linux sources: `hwmon` sensors, the AMD GPU driver's files, the battery, the journal and the
-//! package databases. Every function that reads files takes the root directory, so tests read
-//! a fixture tree instead of the machine.
+//! Linux sources: `hwmon` sensors, the AMD GPU driver's files, the counters of `/proc`, the
+//! battery, the journal and the package databases. Every function that reads files takes the
+//! root directory, so tests read a fixture tree instead of the machine.
 
+mod counters;
 pub(crate) mod service;
 
 use std::fs;
@@ -310,7 +311,21 @@ pub(crate) fn sources() -> Vec<Box<dyn Source>> {
     vec![
         Box::new(Hwmon::new(root.clone())),
         Box::new(NvidiaSource::new()),
+        Box::new(counters::SharedMemory::new(root.clone())),
+        Box::new(counters::Disks::new(root.clone())),
+        Box::new(counters::Faults::new(root.clone())),
+        Box::new(counters::Interrupts::new(root.clone())),
         Box::new(Battery::new(root)),
+        Box::new(Missing::new(
+            "linux.gpu-engines",
+            &[Quantity::GpuEngineUtil],
+            "Linux gives the use of each engine of a graphics card in the files of the programs that use it and through the libraries of the vendors, which hostspire does not read",
+        )),
+        Box::new(Missing::new(
+            "linux.cpu-limit",
+            &[Quantity::CpuLimit],
+            "Linux has no counter of how far power or heat holds the processor back: the maximum frequency of cpufreq is a setting that thermal limits do not change on most drivers",
+        )),
         Box::new(Missing::new(
             "linux.rapl",
             &[Quantity::CpuVoltage],

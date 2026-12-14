@@ -68,6 +68,11 @@ pub(crate) fn sources() -> Vec<Box<dyn Source>> {
         Box::new(adl::AmdSource::new()),
         Box::new(NvidiaSource::new()),
         Box::new(counters::GpuMemorySource::new()),
+        Box::new(counters::SharedMemorySource::new()),
+        Box::new(counters::DiskSource::new()),
+        Box::new(counters::FaultSource::new()),
+        Box::new(counters::InterruptSource::new()),
+        Box::new(counters::LimitSource::new()),
         Box::new(frames::FrameSource::new()),
         Box::new(Battery),
         Box::new(Missing::new(
