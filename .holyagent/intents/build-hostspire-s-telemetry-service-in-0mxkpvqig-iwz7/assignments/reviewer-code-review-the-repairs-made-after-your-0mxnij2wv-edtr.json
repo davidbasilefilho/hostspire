@@ -9,7 +9,7 @@
   },
   "slug": "review-the-repairs-made-after-your",
   "objective": "Review the repairs made after your review of pull request 6 of hostspire: the range 28216f0..05b5b13 and your earlier findings",
-  "state": "Ready",
+  "state": "Running",
   "scope": [],
   "constraints": [
     "Read only. Never compile, run Clippy or test on this machine: AGENTS.md now says so, because hostspire measures it while the maintainer uses it. CI passed on the three systems for 05b5b13 (run 49338359398), so read that run instead"
@@ -36,5 +36,10 @@
   "dependencies": [],
   "independentFrom": [],
   "followUpOf": "assignment-0mxnhpnvj-gtrl",
+  "specialist": {
+    "model": "sonnet",
+    "effort": "xhigh",
+    "startedAt": "2026-12-14T16:54:38.710Z"
+  },
   "createdAt": "2026-12-14T16:54:32.575Z"
 }
