@@ -445,6 +445,20 @@ fn listed(values: &[String]) -> String {
     }
 }
 
+/// What a person has to know to read a frame rate, when any of the sessions has one: a game that
+/// generates frames shows more of them than it draws, and the two cannot be told apart.
+#[must_use]
+pub fn frame_rate_note(rows: &[&Timed]) -> Option<String> {
+    measured_metrics(rows)
+        .contains(&Metric::FrameRate)
+        .then(|| {
+            format!(
+                "{} counts the frames that reached the display, also those that the game or the graphics driver generated between two that were drawn.",
+                Metric::FrameRate.name()
+            )
+        })
+}
+
 /// The metrics that appear in any of the sessions, sorted, for the column of a session table.
 #[must_use]
 pub fn measured_metrics(rows: &[&Timed]) -> BTreeSet<Metric> {

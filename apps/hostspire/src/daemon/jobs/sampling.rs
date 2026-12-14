@@ -22,7 +22,6 @@ use crate::collect::{self, Collector, CollectorConfig};
 use crate::config::Config;
 use crate::daemon::blocking::Confined;
 use crate::daemon::convert::session_record;
-use crate::daemon::frame_rate::frame_rate_helper;
 use crate::daemon::job::{BoxFuture, Context, Job, JobError, JobSpec};
 use crate::model::{
     ActivityKind, Inventory, Metric, ProcessUsage, Reading, Sample, SessionOutcome, Uuid,
@@ -222,10 +221,7 @@ impl Sampling {
         inventory: watch::Receiver<Option<Arc<Inventory>>>,
         busy: watch::Sender<bool>,
     ) -> Sampling {
-        let mut collector = config.collector_config();
-        // The frame rate is read by a copy of this program, which the sampler starts and replaces
-        // while a game is in the foreground.
-        collector.sampler.fps_helper = frame_rate_helper();
+        let collector = config.collector_config();
         Sampling {
             spec: JobSpec {
                 name: SAMPLING,

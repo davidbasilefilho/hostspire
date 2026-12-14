@@ -127,6 +127,28 @@ fn every_view_of_a_game_shows_its_mean_in_front() {
     assert!(front.contains(",77,"), "{front}");
 }
 
+// Mistake caught: a frame rate shown without saying that it counts generated frames, so that a game
+// that draws 60 frames and shows 120 is taken for one that runs twice as fast.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn a_frame_rate_comes_with_what_it_counts() {
+    let home = Home::empty();
+    let mut record = session(&orbit_evenings()[0]);
+    record.session.stats[0].metric = Metric::FrameRate;
+    home.store().record_session(&record).unwrap();
+
+    for args in [
+        &["sessions", "--app", ORBIT][..],
+        &["report", "--app", ORBIT],
+    ] {
+        let envelope = home.envelope(args);
+        assert!(
+            envelope["notes"].to_string().contains("generated"),
+            "{envelope}"
+        );
+    }
+}
+
 // Mistake caught: a session without a reading counting as a reading of zero, which drags a mean
 // down and invents an improvement or a regression that never happened.
 #[test]

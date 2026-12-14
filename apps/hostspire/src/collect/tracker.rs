@@ -124,6 +124,9 @@ struct Measure {
     foreground: bool,
     processes: u32,
     born: Option<OffsetDateTime>,
+    /// Whether the frames that the display showed since the tick before are the program's: it is a
+    /// game that was in front then and is now.
+    owns_frames: bool,
 }
 
 type Series = (Metric, Option<String>);
@@ -174,9 +177,8 @@ impl Open {
         }
         let front = measure.foreground && is_game(&self.program);
         for reading in readings.iter().filter(|reading| !per_core(reading.metric)) {
-            // The driver counts the frames of what is drawing, whichever program that is: they are
-            // the game's while it is in front and no session's otherwise.
-            if reading.metric == Metric::FrameRate && !front {
+            // The frames are those of the display, whichever program drew them.
+            if reading.metric == Metric::FrameRate && !measure.owns_frames {
                 continue;
             }
             self.add(reading.metric, reading.label.as_ref(), reading.value, front);
@@ -289,6 +291,7 @@ fn measure(found: &Found, processes: &[ProcessInfo], foreground: Option<&Foregro
         foreground: false,
         processes: 0,
         born: None,
+        owns_frames: false,
     };
     for process in found
         .members
@@ -460,7 +463,9 @@ pub struct Tracker {
     candidates: HashMap<String, VecDeque<Mark>>,
     open: HashMap<String, Open>,
     recent: VecDeque<SessionRecord>,
-    game_in_front: bool,
+    /// The key of the game that is in front, and of the one that was at the tick before.
+    game_in_front: Option<String>,
+    game_before: Option<String>,
 }
 
 impl std::fmt::Debug for Tracker {
@@ -489,7 +494,8 @@ impl Tracker {
             candidates: HashMap::new(),
             open: HashMap::new(),
             recent: VecDeque::new(),
-            game_in_front: false,
+            game_in_front: None,
+            game_before: None,
         }
     }
 
@@ -547,14 +553,17 @@ impl Tracker {
         );
         let mut update = Update::default();
         let mut present: HashSet<&str> = HashSet::new();
-        self.game_in_front = false;
+        self.game_before = self.game_in_front.take();
         for item in &found {
             let key = item.program.key.as_str();
             present.insert(key);
-            let measure = measure(item, moment.processes, moment.foreground);
+            let mut measure = measure(item, moment.processes, moment.foreground);
+            if measure.foreground && is_game(&item.program) {
+                measure.owns_frames = self.game_before.as_deref() == Some(key);
+                self.game_in_front = Some(key.to_owned());
+            }
             if let Some(open) = self.open.get_mut(key) {
                 open.tick(at, seconds, &measure, &moment.sample.readings);
-                self.game_in_front |= measure.foreground && is_game(&open.program);
                 update.continuing.push(open.live(&measure));
                 continue;
             }
@@ -592,7 +601,6 @@ impl Tracker {
 
             let mut session = self.start(item, began, at, ran, foreground_before);
             session.tick(at, seconds, &measure, &moment.sample.readings);
-            self.game_in_front |= measure.foreground && is_game(&session.program);
             update
                 .opened
                 .push(session.record(None, SessionOutcome::Open));
@@ -637,11 +645,17 @@ impl Tracker {
         update
     }
 
-    /// Whether a session of a game is open and its program has the foreground, as of the last
-    /// tick. Frame rate is read only then.
+    /// Whether a game has the foreground, as of the last tick, also before its session opens.
     #[must_use]
     pub fn game_in_foreground(&self) -> bool {
-        self.game_in_front
+        self.game_in_front.is_some()
+    }
+
+    /// Whether the same game had the foreground at the last tick and at the one before, so that the
+    /// frames shown between them are its own. The frame rate is kept only then.
+    #[must_use]
+    pub fn frames_are_of_a_game(&self) -> bool {
+        self.game_in_front.is_some() && self.game_in_front == self.game_before
     }
 
     /// Opens a session for `item`, dated back to `began`, with the `ran` seconds that the
@@ -1130,7 +1144,7 @@ mod tests {
     }
 
     // Mistake caught: the averages of a game mixed with the time it spent behind another window,
-    // which hides how it ran, or a frame rate that the driver counted for the window in front taken
+    // which hides how it ran, or the frames of the display while another window is in front taken
     // for the game's or for that other program's.
     #[test]
     fn a_game_is_judged_by_its_time_in_front_and_owns_the_frame_rate_only_then() {
@@ -1181,33 +1195,41 @@ mod tests {
         assert!(find(ActivityKind::App, Metric::FrameRate).is_none());
     }
 
-    // Mistake caught: frame rate read for a game that is not in front, or not read for one that
-    // is, or read while the game's session has not opened yet.
+    // Mistake caught: the frame rate kept for a game that is not in front, or lost for one that is,
+    // such as during the first minute, before its session opens, or shared by two games that take
+    // turns in front.
     #[test]
     fn a_game_in_front_is_told_and_a_game_behind_another_program_is_not() {
         let mut tracker = tracker();
         let folder = r"C:\Steam\steamapps\common\Example Game";
-        tracker.set_games(GameLibrary::new(vec![Game::new(
-            Store::Steam,
-            "1000",
-            "Example Game",
-            folder,
-        )]));
+        let other = r"C:\Steam\steamapps\common\Another Game";
+        tracker.set_games(GameLibrary::new(vec![
+            Game::new(Store::Steam, "1000", "Example Game", folder),
+            Game::new(Store::Steam, "2000", "Another Game", other),
+        ]));
         let processes = vec![
             desktop(),
             process(60, 1, &format!(r"{folder}\game.exe"), 30.0, 500),
+            process(70, 1, &format!(r"{other}\other.exe"), 1.0, 500),
             process(10, 1, APP, 1.0, 1000),
         ];
         // The processor use of the game makes it substantial after 30 s.
         for seconds in (0..=28).step_by(2) {
             step(&mut tracker, seconds, &processes, Some(60), Vec::new());
-            assert!(!tracker.game_in_foreground(), "no session yet at {seconds}");
+            assert!(tracker.game_in_foreground(), "in front at {seconds}");
         }
         for seconds in (30..=70).step_by(2) {
             step(&mut tracker, seconds, &processes, Some(60), Vec::new());
         }
         assert!(tracker.game_in_foreground());
-        step(&mut tracker, 72, &processes, Some(10), Vec::new());
+        assert!(tracker.frames_are_of_a_game());
+        step(&mut tracker, 72, &processes, Some(70), Vec::new());
+        assert!(tracker.game_in_foreground());
+        assert!(
+            !tracker.frames_are_of_a_game(),
+            "shared with the other game"
+        );
+        step(&mut tracker, 74, &processes, Some(10), Vec::new());
         assert!(!tracker.game_in_foreground(), "another program is in front");
     }
 

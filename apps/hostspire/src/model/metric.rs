@@ -95,8 +95,8 @@ metrics! {
     ProcessMem => "process.mem", Bytes;
     /// Graphics processor use of one executable.
     ProcessGpu => "process.gpu", Percent;
-    /// Frames per second that an application presents, labelled with its executable, where the
-    /// graphics driver reports them without elevation.
+    /// Frames that the display is given each second while a game is in the foreground, those that
+    /// the game or the graphics driver generated included.
     FrameRate => "app.fps", FramesPerSecond;
 }
 
