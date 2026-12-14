@@ -15,7 +15,7 @@ mod ffi;
 
 use std::time::Instant;
 
-use ffi::{Display, DisplayName};
+use ffi::Display;
 
 use crate::frames::FrameRate;
 use crate::source::{Context, Source};
@@ -26,41 +26,32 @@ const PROVIDES: &[Quantity] = &[Quantity::Fps];
 
 /// The frame rate of the display that shows the window in front.
 pub(super) struct FrameSource {
-    /// The display that was found last, with its name, so that it is looked up only when the window
-    /// in front moves to another one.
-    found: Option<(DisplayName, Display)>,
     rate: FrameRate<Display>,
 }
 
 impl FrameSource {
     pub(super) fn new() -> FrameSource {
         FrameSource {
-            found: None,
             rate: FrameRate::new(),
         }
     }
 
     /// The frames that the display of the window in front was given so far, or `None` when no
     /// window is in front.
-    fn count(&mut self) -> Result<Option<(Display, u32)>, String> {
+    fn count() -> Result<Option<(Display, u32)>, String> {
         let Some(name) = ffi::foreground_display() else {
             return Ok(None);
         };
-        let display = match &self.found {
-            Some((known, display)) if *known == name => *display,
-            _ => {
-                let display = ffi::display(&name)?;
-                self.found = Some((name, display));
-                display
-            }
-        };
+        // Looked up each time, because the same name is another output after a display was added,
+        // removed or rearranged.
+        let display = ffi::display(&name)?;
         Ok(Some((display, ffi::frames(display)?)))
     }
 }
 
 impl Source for FrameSource {
     fn read(&mut self, _context: &mut Context, out: &mut Vec<Observation>) -> SourceStatus {
-        match self.count() {
+        match FrameSource::count() {
             Ok(Some((display, frames))) => {
                 if let Some(rate) = self.rate.take(display, frames, Instant::now()) {
                     out.extend(Observation::new(Quantity::Fps, None, rate));
@@ -72,8 +63,6 @@ impl Source for FrameSource {
                 SourceStatus::working(NAME, PROVIDES)
             }
             Err(reason) => {
-                // A display that was turned off or a driver that started again is looked up anew.
-                self.found = None;
                 self.rate.forget();
                 SourceStatus::unavailable(NAME, PROVIDES, reason)
             }

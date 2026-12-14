@@ -169,3 +169,39 @@ pub fn run(ctx: &Context, args: &WatchArgs, out: &mut Output) -> Result<(), CliE
         thread::sleep(Duration::from_secs(u64::from(seconds)));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::collect::{SourceReport, Update};
+    use crate::model::Sample;
+
+    // Mistake caught: a person told that no game is in front while one is, which sends them looking
+    // for a fault that is not there, or told nothing at all about a frame rate that is missing.
+    #[test]
+    fn a_missing_frame_rate_is_explained_by_whether_a_game_is_in_front() {
+        let reason = |game_in_front: bool, readings: Vec<Reading>| {
+            let collected = Collected {
+                sample: Sample {
+                    at: OffsetDateTime::UNIX_EPOCH,
+                    readings,
+                },
+                usage: Vec::new(),
+                sessions: Update::default(),
+                report: SourceReport::default(),
+                game_in_front,
+            };
+            unavailable(&collected)
+                .into_iter()
+                .find(|(metric, _)| *metric == Metric::FrameRate)
+                .map(|(_, reason)| reason)
+        };
+
+        let away = reason(false, Vec::new()).expect("a reason");
+        assert!(away.contains("none is now"), "{away}");
+        let started = reason(true, Vec::new()).expect("a reason");
+        assert!(!started.contains("none is now"), "{started}");
+        let read = Reading::new(Metric::FrameRate, None, 60.0);
+        assert_eq!(reason(true, read.into_iter().collect()), None);
+    }
+}

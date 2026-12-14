@@ -1196,20 +1196,21 @@ mod tests {
     }
 
     // Mistake caught: the frame rate kept for a game that is not in front, or lost for one that is,
-    // such as during the first minute, before its session opens.
+    // such as during the first minute, before its session opens, or shared by two games that take
+    // turns in front.
     #[test]
     fn a_game_in_front_is_told_and_a_game_behind_another_program_is_not() {
         let mut tracker = tracker();
         let folder = r"C:\Steam\steamapps\common\Example Game";
-        tracker.set_games(GameLibrary::new(vec![Game::new(
-            Store::Steam,
-            "1000",
-            "Example Game",
-            folder,
-        )]));
+        let other = r"C:\Steam\steamapps\common\Another Game";
+        tracker.set_games(GameLibrary::new(vec![
+            Game::new(Store::Steam, "1000", "Example Game", folder),
+            Game::new(Store::Steam, "2000", "Another Game", other),
+        ]));
         let processes = vec![
             desktop(),
             process(60, 1, &format!(r"{folder}\game.exe"), 30.0, 500),
+            process(70, 1, &format!(r"{other}\other.exe"), 1.0, 500),
             process(10, 1, APP, 1.0, 1000),
         ];
         // The processor use of the game makes it substantial after 30 s.
@@ -1221,7 +1222,14 @@ mod tests {
             step(&mut tracker, seconds, &processes, Some(60), Vec::new());
         }
         assert!(tracker.game_in_foreground());
-        step(&mut tracker, 72, &processes, Some(10), Vec::new());
+        assert!(tracker.frames_are_of_a_game());
+        step(&mut tracker, 72, &processes, Some(70), Vec::new());
+        assert!(tracker.game_in_foreground());
+        assert!(
+            !tracker.frames_are_of_a_game(),
+            "shared with the other game"
+        );
+        step(&mut tracker, 74, &processes, Some(10), Vec::new());
         assert!(!tracker.game_in_foreground(), "another program is in front");
     }
 

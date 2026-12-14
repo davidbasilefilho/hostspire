@@ -8,7 +8,8 @@
 use std::time::{Duration, Instant};
 
 /// The longest time between two counts that one frame rate can stand for. A machine that slept, or
-/// was too busy to be read, has no frame rate for that time.
+/// was too busy to be read, has no frame rate for that time. The sessions count no time of a tick
+/// longer than this either.
 const LONGEST: Duration = Duration::from_secs(30);
 
 /// The most frames a second that a display is taken to be given. More than this is a count that

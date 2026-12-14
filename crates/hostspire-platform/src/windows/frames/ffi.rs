@@ -3,9 +3,8 @@
 
 use windows_sys::Wdk::Graphics::Direct3D::{
     D3DKMT_CLOSEADAPTER, D3DKMT_OPENADAPTERFROMGDIDISPLAYNAME, D3DKMT_QUERYSTATISTICS,
-    D3DKMT_QUERYSTATISTICS_0, D3DKMT_QUERYSTATISTICS_QUERY_VIDPNSOURCE,
-    D3DKMT_QUERYSTATISTICS_VIDPNSOURCE, D3DKMTCloseAdapter, D3DKMTOpenAdapterFromGdiDisplayName,
-    D3DKMTQueryStatistics,
+    D3DKMT_QUERYSTATISTICS_QUERY_VIDPNSOURCE, D3DKMT_QUERYSTATISTICS_VIDPNSOURCE,
+    D3DKMTCloseAdapter, D3DKMTOpenAdapterFromGdiDisplayName, D3DKMTQueryStatistics,
 };
 use windows_sys::Win32::Foundation::LUID;
 use windows_sys::Win32::Graphics::Gdi::{
@@ -77,12 +76,10 @@ pub(super) fn frames(display: Display) -> Result<u32, String> {
             LowPart: display.adapter.0,
             HighPart: display.adapter.1,
         },
-        Anonymous: D3DKMT_QUERYSTATISTICS_0 {
-            QueryVidPnSource: D3DKMT_QUERYSTATISTICS_QUERY_VIDPNSOURCE {
-                VidPnSourceId: display.output,
-            },
-        },
         ..Default::default()
+    };
+    query.Anonymous.QueryVidPnSource = D3DKMT_QUERYSTATISTICS_QUERY_VIDPNSOURCE {
+        VidPnSourceId: display.output,
     };
     // SAFETY: `query` is initialised and names one output; the call writes its answer into it, so
     // the pointer comes from a mutable place although the declaration takes a constant one.
