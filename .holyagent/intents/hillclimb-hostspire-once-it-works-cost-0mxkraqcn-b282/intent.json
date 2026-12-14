@@ -77,7 +77,8 @@
     "issued": 9,
     "assumptions": [
       "Thresholds for cost come from docs/design.md; the others are proposals until the first baseline shows what is realistic",
-      "Starts after the service runs end to end, because there is nothing to measure before; the baseline is taken then"
+      "Starts after the service runs end to end, because there is nothing to measure before; the baseline is taken then",
+      "14 December, the owner's words: hostspire 'deve ser o holy grail da telemetria de desempenho', and PresentMon has an important metric that would be great to measure in real time. Read in PresentMon's documentation: one ETW trace gives frame time, CPU busy and wait, GPU busy and wait, displayed time, animation error, dropped frames, display latency and input to photon latency for each frame, in real time; it needs the user to be in the group Performance Log Users, set once with elevation and a new login, and no elevation after that. Today hostspire reads an average frame rate once a second on one vendor's driver only. When to build it is the owner's decision"
     ]
   },
   "createdAt": "2026-12-12T18:36:41.064Z"
