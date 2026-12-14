@@ -11,6 +11,7 @@ pub(crate) struct GpuLabels {
 impl GpuLabels {
     /// The label of the GPU when the machine has exactly one, for sources that cannot tell GPUs
     /// apart: the Windows counters.
+    #[cfg(any(windows, test))]
     pub(crate) fn only(&self) -> Option<String> {
         (self.buses.len() == 1).then(|| "gpu0".to_owned())
     }
