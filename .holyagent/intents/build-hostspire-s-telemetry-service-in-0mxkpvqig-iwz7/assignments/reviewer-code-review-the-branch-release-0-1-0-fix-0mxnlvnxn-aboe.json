@@ -9,7 +9,7 @@
   },
   "slug": "review-the-branch-release-0-1-0-fix",
   "objective": "Review the branch release/0.1.0/fix/frame-rate of hostspire (range origin/dev..79a9e1b, pull request 8) for correctness, soundness of the unsafe code, regressions and test value",
-  "state": "Running",
+  "state": "Succeeded",
   "scope": [],
   "constraints": [
     "Read only. Never compile, run Clippy or test on this machine, and run no program to try the frame counter: AGENTS.md forbids it because hostspire measures this machine while the maintainer uses it. CI compiles and tests the pull request",
@@ -47,7 +47,9 @@
     "effort": "high",
     "tier": "default",
     "kind": "reader",
-    "startedAt": "2026-12-14T18:28:20.839Z"
+    "startedAt": "2026-12-14T18:28:20.839Z",
+    "finishedAt": "2026-12-14T18:34:59.885Z"
   },
+  "result": "result: One blocker, on the fourth criterion: the changed message of watch has no test and no stated reason. The first three criteria hold as far as reading can tell.\nchanged: none\nchecks: built-in code review read against the code; nothing compiled or run on this machine.\nblockers: the message of watch, for the author.\nquestions: none\n\nevidence:\nThe frame rate is the growth of the count of the right display over the tick, is absent whenever the two counts do not belong together, and reaches only the game that was in front at both ends: holds by reading; the cached display could go stale after a display is added or rearranged (optional finding).\nThe code in windows/frames/ffi.rs is sound: initialised structures with the right sizes, the union read only after success, the adapter closed once, every SAFETY comment true: holds, one wording nit about the union.\nNothing else used the removed helper process, its argument or the tracking switch, an update from 0.1.0-dev.3 that still runs the helper of its own copy keeps working, and every system compiles as far as reading can tell: holds by reading; an old service that starts the new copy as a helper gets a usage error and only loses the frame rate until it exits.\nEach repaired defect (coverage, impossible values, the message of watch, generated frames) has a test or a stated reason why not: three of four.\n",
   "createdAt": "2026-12-14T18:28:18.540Z"
 }
