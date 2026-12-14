@@ -67,6 +67,7 @@ fn session(id: u128, ended: Option<OffsetDateTime>, project: Option<&str>) -> Se
             label: None,
             stats: Stats::of(1.0),
             p95: None,
+            foreground: None,
         }],
     })
 }

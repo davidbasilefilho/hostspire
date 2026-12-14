@@ -368,5 +368,13 @@ pub enum ConfigCommand {
     /// Print where the configuration file is
     Path,
     /// Print the configuration in force, with every key and its documentation
-    Show,
+    Show(ShowArgs),
+}
+
+/// Options of `config show`.
+#[derive(Debug, Args)]
+pub struct ShowArgs {
+    /// Print the address of the data repository too, which is hidden otherwise
+    #[arg(long)]
+    pub show_address: bool,
 }

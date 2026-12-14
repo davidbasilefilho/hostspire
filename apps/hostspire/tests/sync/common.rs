@@ -279,6 +279,7 @@ pub fn hour_file(machine: Uuid, hour: i64, revision: u32) -> HourFile {
                         max: 90.0,
                     },
                     p95: None,
+                    foreground: None,
                 }],
             }],
             sessions: Vec::new(),

@@ -24,6 +24,8 @@ To try it without installing anything, `hostspire watch` prints live readings, a
 2. Whether new stable versions install themselves, while no game or build runs.
 3. Whether your machines share their data through a private Git repository: no (the default), a new private repository that the GitHub CLI makes, or an address you have. Only when you share, it then asks whether readings of single programs and the names of your projects may leave this machine.
 
+A configuration file that you wrote by hand before the first setup keeps its settings, and recording always is still what is offered. After a setup, a service that is missing is taken for your choice.
+
 It ends with a summary of what will change and one confirmation. Nothing is written, installed or created before you confirm, and cancelling with Ctrl+C, Escape or by answering no leaves everything as it was and says so. Run it again at any time: it offers the settings you have now as the defaults, so pressing Enter changes nothing.
 
 Every answer has a flag, so the same setup runs without a person:
@@ -58,6 +60,8 @@ hostspire sessions                           # the last 7 days
 hostspire sessions --app "Example Game"      # every session of one program
 hostspire sessions --app "Example Game" --metric gpu.temp
 ```
+
+A session is listed when any part of it falls in the period. For a game, the mean covers only the time it was in the foreground, because a game behind another window draws less; `--json` and `export` hold both.
 
 With `--app` you see the total time, the number of sessions and how the main readings changed between the first and the latest one. A `-` means that the reading could not be taken then. It is never zero.
 
@@ -98,7 +102,7 @@ The list holds crashes and hangs of programs, system crashes, hardware errors, g
 
 ## Configuration
 
-`hostspire config show` prints every key with its meaning and its value, and `hostspire config path` where to save the file. Remove a key to get its default. The service reads the file when it starts, so restart it after a change with `hostspire service restart`.
+`hostspire config show` prints every key with its meaning and its value, and `hostspire config path` where to save the file. The address of the data repository is hidden, because it names you and this output is often pasted elsewhere; `--show-address` prints it. Remove a key to get its default. The service reads the file when it starts, so restart it after a change with `hostspire service restart`.
 
 The last part of the file holds rules, for a program that should never be recorded or that is seen as several:
 

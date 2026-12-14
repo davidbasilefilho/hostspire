@@ -135,6 +135,7 @@ pub fn run(ctx: &Context, args: &SessionsArgs, out: &mut Output) -> Result<(), C
         }
         let mut table = Table::new(columns);
         let mut missing = false;
+        let mut in_front = false;
         for row in shown {
             let session = &row.record.session;
             let mut cells = vec![
@@ -155,9 +156,12 @@ pub fn run(ctx: &Context, args: &SessionsArgs, out: &mut Output) -> Result<(), C
                 ));
             }
             if let Some(metric) = column {
-                let reading = program::pick(&session.stats, metric)
-                    .and_then(|series| Some((program::mean(series.stats)?, series.label.as_ref())));
+                let reading = program::pick(&session.stats, metric).and_then(|series| {
+                    Some((program::mean(series.judged().stats)?, series.label.as_ref()))
+                });
                 missing |= reading.is_none();
+                in_front |= program::pick(&session.stats, metric)
+                    .is_some_and(|series| series.foreground.is_some());
                 cells.push(match reading {
                     Some((mean, None)) => Cell::plain(format::reading(&style, metric, mean)),
                     // One core or one disk of several is not the metric of the machine.
@@ -172,6 +176,10 @@ pub fn run(ctx: &Context, args: &SessionsArgs, out: &mut Output) -> Result<(), C
         }
         page.blank();
         page.table(&table);
+        if in_front {
+            page.blank();
+            page.text("The mean of a game covers the time it was in the foreground.");
+        }
         if missing {
             page.blank();
             page.text("`-` means the session has no reading of that metric: it could not be read then. It is not zero.");

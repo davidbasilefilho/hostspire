@@ -23,6 +23,7 @@ use crate::cli::context::Context;
 use crate::cli::error::CliError;
 use crate::cli::output::{self, Cell, Output};
 use crate::config::{Config, UpdateMode};
+use crate::paths::replace_private;
 use crate::service::{self, InstallOptions, Installed};
 use crate::sync::Setup;
 
@@ -56,7 +57,7 @@ fn answered_by_flags(args: &SetupWizardArgs) -> Given {
 fn present_settings(ctx: &Context, config: &Config) -> Present {
     Present {
         registered: service::is_registered(&ctx.paths),
-        configured: ctx.paths.config_file().is_file(),
+        set_up: ctx.paths.setup_marker().is_file(),
         auto_update: config.updates == UpdateMode::Auto,
         remote_set: !config.sync.remote.is_empty(),
         programs: config.sync.include_processes,
@@ -171,8 +172,6 @@ fn changed(config: &Config, plan: &Plan, remote: String) -> Config {
 pub fn run(ctx: &Context, args: &SetupWizardArgs, out: &mut Output) -> Result<(), CliError> {
     // Before anything is asked or made: a configuration that cannot be used ends the setup.
     let config = ctx.config()?;
-    // The system takes a few seconds to say whether the service is registered.
-    ctx.interaction.working("Looking at what is set up now...");
     let present = present_settings(ctx, &config);
     let answers = answered_by_flags(args);
     let plan = decide(&answers, &present, ctx.prompter())?;
@@ -219,6 +218,12 @@ pub fn run(ctx: &Context, args: &SetupWizardArgs, out: &mut Output) -> Result<()
             None
         }
     };
+
+    if replace_private(&ctx.paths.setup_marker(), b"").is_err() {
+        output::note(
+            "The setup could not be remembered, so the next one offers to record always. Check that the data folder is writable.",
+        );
+    }
 
     let mut page = out.page();
     page.text("Setup is done.");
@@ -292,8 +297,14 @@ pub fn run(ctx: &Context, args: &SetupWizardArgs, out: &mut Output) -> Result<()
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
+    use time::OffsetDateTime;
+
     use super::*;
-    use crate::cli::ask::{Asked, Check};
+    use crate::cli::args::ColorChoice;
+    use crate::cli::ask::{Asked, Check, Interaction};
+    use crate::paths::Paths;
 
     /// A person who gives the same answer to the confirmation.
     struct Answers(Result<bool, ()>);
@@ -312,6 +323,33 @@ mod tests {
         }
     }
 
+    // Mistake caught: a configuration that the person wrote by hand before the first setup taken for an
+    // earlier setup that chose to record only on request, so that Enter leaves the service out.
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn a_configuration_written_by_hand_is_not_an_earlier_setup() {
+        let root = tempfile::tempdir().expect("a temporary folder");
+        let ctx = Context {
+            paths: Paths::under(root.path()),
+            now: OffsetDateTime::UNIX_EPOCH,
+            interaction: Interaction::detect(true, ColorChoice::Never, true),
+        };
+        ctx.paths.create_private_folders().expect("the folders");
+        fs::write(ctx.paths.config_file(), "updates = \"auto\"\n").expect("written");
+        let config = ctx.config().expect("a configuration");
+
+        let present = present_settings(&ctx, &config);
+
+        assert!(!present.set_up);
+        let yes = Given {
+            yes: true,
+            ..Given::default()
+        };
+        let plan = decide(&yes, &present, None).expect("a plan");
+        assert_eq!(plan.record, Record::Always);
+        assert!(plan.auto_update, "what the file says is kept");
+    }
+
     // Mistake caught: a person who answers no, or cancels the last question, getting the changes
     // anyway, the removal of the service among them.
     #[test]
@@ -325,7 +363,7 @@ mod tests {
         };
         let present = Present {
             registered: true,
-            configured: true,
+            set_up: true,
             auto_update: false,
             remote_set: false,
             programs: false,

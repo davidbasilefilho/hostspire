@@ -15,7 +15,7 @@ pub use inventory::{
     Board, Cpu, Disk, Display, Gpu, Inventory, MemoryModule, Os, SecurityState, Software, Toolchain,
 };
 pub use metric::{Metric, Reading, Sample, Stats, Unit};
-pub use sync::{HourDocument, MachineDocument, MinuteRollup, SeriesStats};
+pub use sync::{ForegroundStats, HourDocument, MachineDocument, MinuteRollup, SeriesStats};
 
 pub use time::OffsetDateTime;
 pub use uuid::Uuid;

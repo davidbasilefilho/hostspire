@@ -87,13 +87,42 @@ fn stopping_the_sharing_empties_the_address_and_leaves_the_other_settings() {
     )
     .unwrap();
 
-    let done = home.envelope(&["setup", "--yes", "--no-sync"]);
+    let done = home.envelope(&["setup", "--yes", "--record", "on-request", "--no-sync"]);
 
     assert_eq!(done["data"]["sharing"], "off", "{done}");
     let config = config_of(&home);
     assert_eq!(config["sync"]["remote"], "");
     assert_eq!(config["sync"]["include_processes"], true);
     assert_eq!(config["updates"], "off");
+}
+
+// Mistake caught: the address of the data repository, which names its owner, in the output that people
+// paste when they ask for help, as text or as JSON; or no way left to read it.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn the_configuration_is_shown_without_the_address_unless_it_is_asked_for() {
+    let home = Home::empty();
+    let file = home.config_file();
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(
+        &file,
+        "[sync]\nremote = \"https://example.com/someone/data.git\"\n",
+    )
+    .unwrap();
+
+    for args in [&["config", "show"][..], &["config", "show", "--json"]] {
+        let run = home.run(args);
+        assert_eq!(run.code, 0, "{}", run.stderr);
+        assert!(!run.stdout.contains("someone"), "{}", run.stdout);
+        assert!(!run.stderr.contains("someone"), "{}", run.stderr);
+    }
+
+    let run = home.run(&["config", "show", "--show-address"]);
+    assert!(
+        run.stdout.contains("https://example.com/someone/data.git"),
+        "{}",
+        run.stdout
+    );
 }
 
 // Mistake caught: a command that lacks an answer failing with a code other than 2 or with a

@@ -228,6 +228,7 @@ fn pending_minutes(
             label: series.label.clone(),
             stats: rollup.stats(series.scale)?,
             p95: None,
+            foreground: None,
         });
     }
     by_minute

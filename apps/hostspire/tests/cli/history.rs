@@ -2,8 +2,10 @@
 
 use serde_json::Value;
 
-use super::common::{AWKWARD, Home, ORBIT, seed};
-use super::model::Metric;
+use time::Duration;
+
+use super::common::{AWKWARD, Home, ORBIT, Played, orbit_evenings, seed, session};
+use super::model::{ForegroundStats, Metric, OffsetDateTime, SessionOutcome, Stats};
 
 fn trend(overview: &Value, metric: Metric) -> &Value {
     overview["trends"]
@@ -42,6 +44,87 @@ fn one_program_is_followed_over_its_whole_history_by_name() {
     assert_eq!(cpu["latest_mean"], 60.0);
     assert_eq!(cpu["change"], 20.0);
     assert_eq!(cpu["change_percent"], 50.0);
+}
+
+// Mistake caught: a period that leaves out what was running when it began, such as the game that is
+// open now or one that ended in it, or that lists what had already ended.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn a_period_lists_the_sessions_that_ran_in_it_also_when_they_began_before_it() {
+    let home = Home::empty();
+    let now = OffsetDateTime::now_utc();
+    let mut store = home.store();
+    store.start_run(now, now - Duration::days(1)).unwrap();
+    for (id, program, minutes) in [(1, "before", 60), (2, "across", 150), (3, "open", 0)] {
+        let mut record = session(&Played {
+            id,
+            program,
+            name: program,
+            start: now - Duration::hours(3),
+            minutes,
+            cpu: 5.0,
+            gpu_temp: None,
+            version: "1.0",
+        });
+        if minutes == 0 {
+            record.session.ended_at = None;
+            record.session.outcome = SessionOutcome::Open;
+        }
+        store.record_session(&record).unwrap();
+    }
+    drop(store);
+
+    let envelope = home.envelope(&["sessions", "--since", "1h"]);
+
+    let mut listed: Vec<&str> = envelope["data"]["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|row| row["activity"]["name"].as_str())
+        .collect();
+    listed.sort_unstable();
+    assert_eq!(listed, ["across", "open"], "{envelope}");
+}
+
+// Mistake caught: one of the places that show a game's mean taking the whole session, so that the same
+// session has one number in the list and another in the trend, the comparison or the export.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn every_view_of_a_game_shows_its_mean_in_front() {
+    let home = Home::empty();
+    let mut record = session(&orbit_evenings()[0]);
+    record.session.stats[0].foreground = Some(ForegroundStats {
+        stats: Stats::of(77.0),
+        p95: None,
+    });
+    home.store().record_session(&record).unwrap();
+
+    let list = home.run(&["sessions", "--app", ORBIT, "--metric", "cpu.util"]);
+    assert!(list.stdout.contains("77.0"), "{}", list.stdout);
+    assert!(!list.stdout.contains("40.0"), "{}", list.stdout);
+    let data = home.envelope(&["sessions", "--app", ORBIT])["data"].clone();
+    assert_eq!(
+        trend(&data["overview"], Metric::CpuUtil)["latest_mean"],
+        77.0
+    );
+    let report = home.envelope(&[
+        "report",
+        "--app",
+        ORBIT,
+        "--first",
+        "2026-03-01..2026-03-05",
+        "--second",
+        "2026-03-15..2026-03-18",
+    ]);
+    let readings = report["data"]["readings"].as_array().unwrap();
+    assert_eq!(readings[0]["first"]["mean"], 77.0, "{report}");
+    let csv = home.run(&["export", "--format", "csv"]);
+    let front = csv
+        .stdout
+        .lines()
+        .find(|line| line.starts_with("session_stat_foreground,"))
+        .unwrap();
+    assert!(front.contains(",77,"), "{front}");
 }
 
 // Mistake caught: a session without a reading counting as a reading of zero, which drags a mean

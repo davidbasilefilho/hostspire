@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use rusqlite::{OptionalExtension, Row, TransactionBehavior};
+use rusqlite::{OptionalExtension, Row, Rows, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -308,6 +308,26 @@ impl Store {
         self.records(None, Some(period))
     }
 
+    /// The sessions that ran at any time of the period, oldest first, without their series: also one
+    /// that began before it and ended in it, after it or not yet. A session that is open ran until the
+    /// service last reported being alive.
+    ///
+    /// One session can belong to several periods this way, so it is for showing what happened and not
+    /// for adding periods up, which [`Store::sessions`] is for.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the period is invalid, or SQLite fails, or a stored value cannot be read.
+    pub fn sessions_during(&self, period: Period) -> Result<Vec<SessionRecord>, StoreError> {
+        let (start, end) = period.bounds()?;
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {SESSION_COLUMNS} FROM session
+             WHERE started_at < ?2 AND (started_at >= ?1 OR coalesce(ended_at, ?3) > ?1)
+             ORDER BY started_at, id"
+        ))?;
+        collect_records(statement.query((start, end, self.last_alive()?))?)
+    }
+
     /// The sessions of one program that started in the period, or in all time, oldest first, without
     /// their series. Read one session's series with [`Store::session_series`].
     ///
@@ -333,17 +353,7 @@ impl Store {
              WHERE (?1 IS NULL OR program = ?1) AND (?2 IS NULL OR started_at >= ?2) AND (?3 IS NULL OR started_at < ?3)
              ORDER BY started_at, id"
         ))?;
-        let mut rows = statement.query((program, start, end))?;
-        let mut records = Vec::new();
-        let mut skipped = 0;
-        while let Some(row) = rows.next()? {
-            match record_from_row(row, &mut skipped)? {
-                Some(record) => records.push(record),
-                None => skipped += 1,
-            }
-        }
-        warn_skipped(skipped);
-        Ok(records)
+        collect_records(statement.query((program, start, end))?)
     }
 
     /// The 10 second series of one session, if it has one.
@@ -479,8 +489,8 @@ impl Store {
                 program_version: record.detail.program_version,
                 driver_version: record.detail.driver_version,
                 system_version: record.detail.system_version,
-                stats: series.stats,
-                p95: series.p95,
+                stats: series.judged().stats,
+                p95: series.judged().p95,
             });
         }
         Ok(points)
@@ -552,9 +562,10 @@ impl Store {
             group.seconds += seconds(started_at, ended_at, last_alive);
             group.foreground_seconds += foreground as f64;
             if let Some(found) = find_series(&stats, metric, label) {
+                let stats = found.judged().stats;
                 match &mut group.stats {
-                    Some(merged) => merged.merge(&found.stats),
-                    none => *none = Some(found.stats),
+                    Some(merged) => merged.merge(&stats),
+                    none => *none = Some(stats),
                 }
             }
         }
@@ -578,6 +589,20 @@ impl Store {
         })
         .transpose()
     }
+}
+
+/// The sessions of `rows`, without those that only a newer version can name.
+fn collect_records(mut rows: Rows<'_>) -> Result<Vec<SessionRecord>, StoreError> {
+    let mut records = Vec::new();
+    let mut skipped = 0;
+    while let Some(row) = rows.next()? {
+        match record_from_row(row, &mut skipped)? {
+            Some(record) => records.push(record),
+            None => skipped += 1,
+        }
+    }
+    warn_skipped(skipped);
+    Ok(records)
 }
 
 fn find_series<'a>(

@@ -5,8 +5,8 @@ use time::Duration;
 
 use super::common::{TempDir, at, open, reading, record, sample};
 use super::model::{
-    Activity, ActivityKind, Event, EventKind, Inventory, Metric, SeriesStats, Session,
-    SessionOutcome, Severity, Stats, Uuid,
+    Activity, ActivityKind, Event, EventKind, ForegroundStats, Inventory, Metric, SeriesStats,
+    Session, SessionOutcome, Severity, Stats, Uuid,
 };
 use super::store::{
     ExportOptions, InventoryRecord, JobStatus, Lifecycle, Period, PreviousRun, PruneReport,
@@ -225,6 +225,10 @@ fn session(
             label: None,
             stats: Stats::of(40.0),
             p95: Some(41.0),
+            foreground: Some(ForegroundStats {
+                stats: Stats::of(45.0),
+                p95: Some(46.0),
+            }),
         }],
     }
 }

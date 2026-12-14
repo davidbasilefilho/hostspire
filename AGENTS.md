@@ -4,7 +4,9 @@ Rules for changing this repository. The architecture is `docs/design.md` and the
 
 ## Commands
 
-`mise.toml` is the source of commands; never spell out a cargo command line in a workflow, hook or document. Run `mise run verify` before pushing. On Windows, build into a short `CARGO_TARGET_DIR`: paths over 260 characters fail.
+`mise.toml` is the source of commands; never spell out a cargo command line in a workflow, hook or document.
+
+Never compile, run Clippy or test on the maintainer's machine: push the branch and read its CI run. hostspire measures that machine while the maintainer uses it, so a build spoils both the use and the readings. This holds for reviewers and subagents too, so write it in every brief. Formatting is fine.
 
 ## Conventions
 

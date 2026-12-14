@@ -220,6 +220,7 @@ impl Store {
                 label: (!label.is_empty()).then_some(label),
                 stats: fold.stats(scale)?,
                 p95: None,
+                foreground: None,
             });
         }
         series.sort_by(|a, b| (a.metric.name(), &a.label).cmp(&(b.metric.name(), &b.label)));

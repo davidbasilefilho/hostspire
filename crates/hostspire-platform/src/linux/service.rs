@@ -209,10 +209,14 @@ impl Mechanism for System {
         Ok(false)
     }
 
-    fn status(spec: &ServiceSpec) -> Result<ServiceStatus, ServiceError> {
+    fn registered(spec: &ServiceSpec) -> Result<Registration, ServiceError> {
         let expected = Self::registration(spec)?;
         let registered = std::fs::read_to_string(unit_path(&spec.name)?).ok();
-        let registration = compare(&expected, registered.as_deref(), parse_program);
+        Ok(compare(&expected, registered.as_deref(), parse_program))
+    }
+
+    fn status(spec: &ServiceSpec) -> Result<ServiceStatus, ServiceError> {
+        let registration = Self::registered(spec)?;
         if registration == Registration::NotInstalled {
             return Ok(ServiceStatus {
                 registration,

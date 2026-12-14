@@ -216,6 +216,20 @@ fn write_csv(out: &mut Output, item: &Stored) -> Result<(), CliError> {
                         .set_some("p95", series.p95)
                         .line(),
                 )?;
+                if let Some(front) = &series.foreground {
+                    out.line(
+                        &base("session_stat_foreground")
+                            .set("metric", series.metric.name())
+                            .set_some("label", series.label.as_deref())
+                            .set("unit", name_of(&series.metric.unit()))
+                            .set("count", front.stats.count)
+                            .set("sum", front.stats.sum)
+                            .set("min", front.stats.min)
+                            .set("max", front.stats.max)
+                            .set_some("p95", front.p95)
+                            .line(),
+                    )?;
+                }
             }
             if let Some(series) = &detail.series {
                 for track in &series.tracks {

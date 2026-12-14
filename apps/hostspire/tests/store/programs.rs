@@ -30,6 +30,7 @@ fn gpu(count: u64, mean: f64) -> Vec<SeriesStats> {
         label: None,
         stats,
         p95: None,
+        foreground: None,
     }]
 }
 
