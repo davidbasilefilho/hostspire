@@ -1,4 +1,4 @@
-# An experiment, never merged: what the service of one release costs at rest and beside a build.
+# An experiment, never merged: where the service spends its time on macOS.
 name: Measure
 on:
   push:
@@ -9,42 +9,28 @@ concurrency:
 permissions:
   contents: read
 env:
-  RELEASE: hostspire-0.1.0-dev.6
+  RELEASE: hostspire-0.1.0-dev.7
 jobs:
-  cost:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
-        run: [1, 2, 3]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+  profile:
+    runs-on: macos-latest
+    timeout-minutes: 15
     steps:
-      - name: Check out
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Set up Rust
-        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
-        with:
-          version: 2026.11.14
-          install_args: rust
-      - name: Get the release
-        shell: pwsh
+      - name: Profile the service
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          $target = if ($IsWindows) { 'x86_64-pc-windows-msvc' } elseif ($IsMacOS) { 'aarch64-apple-darwin' } else { 'x86_64-unknown-linux-gnu' }
-          gh release download $env:RELEASE --pattern "*$target*" --dir release
-          $archive = Get-ChildItem release | Where-Object Name -NotLike '*.sha256' | Select-Object -First 1
-          if ($archive.Name -like '*.zip') { Expand-Archive $archive release/out } else { New-Item -ItemType Directory release/out | Out-Null; tar -xzf $archive -C release/out }
-          (Get-ChildItem release/out -Directory | Select-Object -First 1).FullName | Out-File programs.txt
-      - name: Measure
-        shell: pwsh
-        run: .github/scripts/measure.ps1 -Programs (Get-Content programs.txt) -Minutes 30 -Report cost.csv
-      - name: Keep the result
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: cost-${{ matrix.os }}-${{ matrix.run }}
-          path: cost.csv
-          retention-days: 14
+          gh release download "$RELEASE" --pattern "*aarch64-apple-darwin*.tar.gz" --dir release
+          tar -xzf release/*.tar.gz -C release
+          program=$(ls -d release/*/)hostspire
+          "$program" run > run.out 2> run.err &
+          pid=$!
+          sleep 45
+          ps -o pid,time,rss -p $pid
+          ps ax | wc -l
+          sample $pid 60 10 -file profile.txt > /dev/null
+          ps -o pid,time,rss -p $pid
+          grep -n "Sort by top of stack" -A 45 profile.txt
+          echo ------------------------------------------------
+          grep -E "hostspire|sysinfo|rusqlite" profile.txt | head -150 | cut -c1-220
+          kill $pid
