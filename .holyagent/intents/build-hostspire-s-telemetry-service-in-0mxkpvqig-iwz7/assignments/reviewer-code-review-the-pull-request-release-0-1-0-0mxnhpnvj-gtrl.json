@@ -1,0 +1,42 @@
+{
+  "id": "assignment-0mxnhpnvj-gtrl",
+  "intentId": "intent-0mxkpvqig-iwz7",
+  "intentRevision": 2,
+  "roleTask": "Reviewer.code",
+  "role": {
+    "name": "reviewer of the sessions, setup and registration fixes",
+    "kind": "reader"
+  },
+  "slug": "review-the-pull-request-release-0-1-0",
+  "objective": "Review the pull request release/0.1.0/fix/first-week-defects (range d341ab1..28216f0) of hostspire for correctness, regressions on Windows, Linux and macOS, test value and fit with AGENTS.md and docs/design.md",
+  "state": "Ready",
+  "scope": [],
+  "constraints": [],
+  "criteria": [
+    {
+      "text": "Each of the six repairs named in the pull request does what it says, its error paths included, and no period, comparison or export counts a session wrongly",
+      "blocking": true,
+      "dimension": "behavior"
+    },
+    {
+      "text": "Existing readings, the stored format, synchronised files read by an older version, the setup and the service status behave as before where the pull request does not name a change",
+      "blocking": true,
+      "dimension": "regressions"
+    },
+    {
+      "text": "Every repair has a test that fails without it, and no test could install or remove a real service on the machine that runs it",
+      "blocking": true,
+      "dimension": "tests"
+    },
+    {
+      "text": "The change follows AGENTS.md, and the code compiles with Clippy warnings denied as far as reading can tell",
+      "blocking": true,
+      "dimension": "repo-standards"
+    }
+  ],
+  "evidence": [],
+  "ownershipPaths": [],
+  "dependencies": [],
+  "independentFrom": [],
+  "createdAt": "2026-12-14T16:31:40.063Z"
+}
