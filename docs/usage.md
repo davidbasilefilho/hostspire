@@ -47,7 +47,7 @@ A question is asked only when standard input and standard error are both termina
 
 Questions go to standard error, so that standard output holds the result alone. They are drawn with colour and a cursor you move with the arrow keys only where colour and Unicode are on. With `--color never`, `NO_COLOR`, `--ascii` or a locale that is not UTF-8 they are plain lines, answered by typing a number or `y` or `n` and Enter; there Ctrl+D cancels. Ctrl+C always stops, and Escape also stops where the keys are read one by one.
 
-Other commands ask where they would otherwise fail on a terminal: the program when `--app` fits several, the machine when `--machine` has no id and for `sync pull` without one, the repository for `sync setup`, the text for `mark`, and a confirmation for `service uninstall`, which `--yes` skips. A command that works without a question never starts to ask. Commands that wait for seconds, such as those that reach the repository, say what they are doing on standard error.
+Other commands also ask on a terminal: the program when `--app` fits several, the machine when `--machine` has no id and for `sync pull` without one, the repository for `sync setup`, the text for `mark`, and a confirmation for `service uninstall`, which `--yes` skips. Only the last of them would also work without the question; it asks because it ends the recording. Commands that wait for seconds, such as those that reach the repository, say what they are doing on standard error.
 
 ## Follow a game, a build or a program
 

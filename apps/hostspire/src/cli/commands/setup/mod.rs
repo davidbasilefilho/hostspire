@@ -16,13 +16,14 @@ use serde_json::json;
 
 use self::plan::{Given, Plan, Present, Record, Sharing, decide};
 use crate::cli::args::{RecordChoice, SetupWizardArgs};
+use crate::cli::ask::Prompter;
 use crate::cli::commands::service::outcome_word;
 use crate::cli::commands::sync::{connect, make_repository};
 use crate::cli::context::Context;
 use crate::cli::error::CliError;
 use crate::cli::output::{self, Cell, Output};
 use crate::config::{Config, UpdateMode};
-use crate::service::{self, InstallOptions, Installed, Registration};
+use crate::service::{self, InstallOptions, Installed};
 use crate::sync::Setup;
 
 /// What the flags already answered.
@@ -53,10 +54,9 @@ fn answered_by_flags(args: &SetupWizardArgs) -> Given {
 
 /// What is set now: the configuration and whether the service is registered.
 fn present_settings(ctx: &Context, config: &Config) -> Present {
-    let registered = service::status(&ctx.paths)
-        .is_ok_and(|status| !matches!(status.registration, Registration::NotInstalled));
     Present {
-        registered,
+        registered: service::is_registered(&ctx.paths),
+        configured: ctx.paths.config_file().is_file(),
         auto_update: config.updates == UpdateMode::Auto,
         remote_set: !config.sync.remote.is_empty(),
         programs: config.sync.include_processes,
@@ -75,14 +75,18 @@ fn show_summary(plan: &Plan, present: &Present) {
 }
 
 /// Asks the one confirmation, where a person can answer it.
-fn confirm(ctx: &Context, plan: &Plan, present: &Present) -> Result<(), CliError> {
-    let Some(mut prompter) = ctx.prompter() else {
+fn confirm(
+    prompter: Option<Box<dyn Prompter>>,
+    plan: &Plan,
+    present: &Present,
+) -> Result<(), CliError> {
+    let Some(mut prompter) = prompter else {
         return Ok(());
     };
     show_summary(plan, present);
     let confirmed = prompter.confirm(
         "Make these changes?",
-        "Nothing has been changed yet. Answer no, or press Ctrl+C or Escape, to leave everything as it is.",
+        "Nothing has been changed yet. Answer no to leave everything as it is.",
         true,
     )?;
     if confirmed {
@@ -131,7 +135,7 @@ fn share(ctx: &Context, plan: &Plan, config: &Config) -> Result<Shared, CliError
                 }),
                 Err(error) => {
                     output::note(&format!(
-                        "The private repository {address} was created. Finish with `hostspire sync setup {address}`."
+                        "The private repository {address} was created. Finish with `hostspire setup --remote {address}`."
                     ));
                     Err(error)
                 }
@@ -171,7 +175,7 @@ pub fn run(ctx: &Context, args: &SetupWizardArgs, out: &mut Output) -> Result<()
     let answers = answered_by_flags(args);
     let plan = decide(&answers, &present, ctx.prompter())?;
     if !answers.yes {
-        confirm(ctx, &plan, &present)?;
+        confirm(ctx.prompter(), &plan, &present)?;
     }
 
     let shared = share(ctx, &plan, &config)?;
@@ -179,7 +183,7 @@ pub fn run(ctx: &Context, args: &SetupWizardArgs, out: &mut Output) -> Result<()
     if let Err(error) = ctx.save_config(&updated) {
         if shared.how == "created" {
             output::note(
-                "The private repository was made; `hostspire sync setup` with its address finishes the setup.",
+                "The private repository was made; `hostspire setup --remote` with its address finishes the setup.",
             );
         }
         return Err(error);
@@ -203,7 +207,12 @@ pub fn run(ctx: &Context, args: &SetupWizardArgs, out: &mut Output) -> Result<()
             if present.registered {
                 ctx.interaction
                     .working("Stopping the service and removing it...");
-                service::uninstall(&ctx.paths)?;
+                if let Err(error) = service::uninstall(&ctx.paths) {
+                    output::note(
+                        "The configuration was saved, and the service may still run with the settings it started with. `hostspire service uninstall` finishes the setup.",
+                    );
+                    return Err(error.into());
+                }
             }
             None
         }
@@ -277,4 +286,53 @@ pub fn run(ctx: &Context, args: &SetupWizardArgs, out: &mut Output) -> Result<()
         "configuration_written": true,
     });
     out.result("setup", ctx.now, &data, &page, &notes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cli::ask::{Asked, Check};
+
+    /// A person who gives the same answer to the confirmation.
+    struct Answers(Result<bool, ()>);
+
+    impl Prompter for Answers {
+        fn confirm(&mut self, _: &str, _: &str, _: bool) -> Result<bool, Asked> {
+            self.0.map_err(|()| Asked::Cancelled)
+        }
+
+        fn select(&mut self, _: &str, _: &str, _: &[String], at: usize) -> Result<usize, Asked> {
+            Ok(at)
+        }
+
+        fn text(&mut self, _: &str, _: &str, _: Check) -> Result<String, Asked> {
+            Ok(String::new())
+        }
+    }
+
+    // Mistake caught: a person who answers no, or cancels the last question, getting the changes
+    // anyway, the removal of the service among them.
+    #[test]
+    fn the_changes_are_made_only_after_a_yes() {
+        let plan = Plan {
+            record: Record::OnRequest,
+            auto_update: false,
+            sharing: Sharing::Off,
+            programs: false,
+            projects: false,
+        };
+        let present = Present {
+            registered: true,
+            configured: true,
+            auto_update: false,
+            remote_set: false,
+            programs: false,
+            projects: false,
+        };
+        let answer = |answer| confirm(Some(Box::new(Answers(answer))), &plan, &present);
+
+        assert!(answer(Ok(true)).is_ok());
+        assert!(matches!(answer(Ok(false)), Err(CliError::Cancelled)));
+        assert!(matches!(answer(Err(())), Err(CliError::Cancelled)));
+    }
 }

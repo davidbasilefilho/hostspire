@@ -53,8 +53,10 @@ pub struct Given {
 /// What is set now, which a second run offers as the defaults.
 #[derive(Debug, Clone, Copy)]
 pub struct Present {
-    /// The service is registered.
+    /// The service is registered for this data folder.
     pub registered: bool,
+    /// There is a configuration file, so hostspire was set up before.
+    pub configured: bool,
     /// The configuration says `updates = "auto"`.
     pub auto_update: bool,
     /// The configuration names a repository.
@@ -120,16 +122,22 @@ impl Questions {
         }
     }
 
-    fn record(&mut self, given: Option<Record>) -> Result<Record, CliError> {
+    fn record(&mut self, given: Option<Record>, present: &Present) -> Result<Record, CliError> {
         if let Some(answer) = given {
             return Ok(answer);
         }
+        // Without a service after an earlier setup, the person chose to record only on request.
+        let default = if present.configured && !present.registered {
+            Record::OnRequest
+        } else {
+            Record::Always
+        };
         if self.yes {
-            return Ok(Record::Always);
+            return Ok(default);
         }
         let Some(prompter) = self.prompter.as_mut() else {
             self.missing.push(RECORD_FLAG);
-            return Ok(Record::Always);
+            return Ok(default);
         };
         let options = [
             "Always, from every login (recommended)".to_owned(),
@@ -139,7 +147,7 @@ impl Questions {
             "When should hostspire record?",
             "Recording from every login keeps one history of what you play, build and work on. It runs as a service of your user and needs no administrator rights.",
             &options,
-            0,
+            usize::from(default == Record::OnRequest),
         )?;
         Ok(if at == 0 {
             Record::Always
@@ -216,7 +224,7 @@ pub fn decide(
         yes: given.yes,
         missing: Vec::new(),
     };
-    let record = questions.record(given.record)?;
+    let record = questions.record(given.record, present)?;
     let auto_update = questions.yes_no(
         given.auto_update,
         UPDATES_FLAG,
@@ -292,7 +300,7 @@ impl Plan {
         lines.push(if self.auto_update {
             "Updates: new stable versions are installed automatically.".to_owned()
         } else {
-            "Updates: a new version is only reported in `hostspire status`.".to_owned()
+            "Updates: new versions are not installed automatically.".to_owned()
         });
         lines.push(match &self.sharing {
             Sharing::Off if present.remote_set => {
@@ -410,6 +418,7 @@ mod tests {
     fn nothing_set() -> Present {
         Present {
             registered: false,
+            configured: false,
             auto_update: false,
             remote_set: false,
             programs: false,
@@ -450,12 +459,35 @@ mod tests {
         assert!(position("single programs") < position("projects"));
     }
 
+    // Mistake caught: a service installed and started at every login for a person who chose to
+    // record only on request, because they ran the setup again with Enter or `--yes`.
+    #[test]
+    fn a_person_who_records_on_request_gets_no_service_from_a_second_run() {
+        let before = Present {
+            configured: true,
+            ..nothing_set()
+        };
+        let (prompter, _) = person(vec![Reply::Enter, Reply::Enter, Reply::Enter]);
+        let entered = decide(&Given::default(), &before, prompter).unwrap();
+        assert_eq!(entered.record, Record::OnRequest);
+
+        let yes = Given {
+            yes: true,
+            ..Given::default()
+        };
+        let again = decide(&yes, &before, None).unwrap();
+        assert_eq!(again.record, Record::OnRequest);
+        let first = decide(&yes, &nothing_set(), None).unwrap();
+        assert_eq!(first.record, Record::Always);
+    }
+
     // Mistake caught: a second run that starts from the factory defaults and turns off what the
     // person had chosen, such as automatic updates or a repository, when they only press Enter.
     #[test]
     fn a_second_run_offers_the_present_settings_as_the_defaults() {
         let present = Present {
             registered: true,
+            configured: true,
             auto_update: true,
             remote_set: true,
             programs: true,
