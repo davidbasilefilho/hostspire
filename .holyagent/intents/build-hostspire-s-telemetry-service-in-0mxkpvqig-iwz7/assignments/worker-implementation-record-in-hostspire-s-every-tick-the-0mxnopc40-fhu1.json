@@ -9,7 +9,7 @@
   },
   "slug": "record-in-hostspire-s-every-tick-the",
   "objective": "Record, in hostspire's every tick, the counters of the system that explain a stutter, on Windows, Linux and macOS, without elevation: disk latency for reads and writes and the disk queue; hard page faults a second; processor time in interrupts and in deferred procedure calls (interrupts and softirqs on Linux); the performance limit of the processor; shared video memory in use; and the use of each engine of the graphics card",
-  "state": "Ready",
+  "state": "Running",
   "scope": [],
   "constraints": [
     "Never compile, run Clippy or test on this machine, and start no build tool: AGENTS.md forbids it because hostspire measures this machine while the maintainer uses it. rustfmt on the files you change is fine (the one of toolchain 1.100, edition 2024). CI is the compiler, so check imports, types, dead code on each system and Clippy lints by reading",
@@ -58,5 +58,10 @@
   ],
   "dependencies": [],
   "independentFrom": [],
+  "specialist": {
+    "model": "sonnet",
+    "effort": "xhigh",
+    "startedAt": "2026-12-14T19:47:24.266Z"
+  },
   "createdAt": "2026-12-14T19:47:22.128Z"
 }
