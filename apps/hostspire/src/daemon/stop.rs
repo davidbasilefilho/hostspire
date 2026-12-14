@@ -242,6 +242,27 @@ pub fn stop_instance(paths: &Paths) -> bool {
     }
 }
 
+/// Waits until an instance of the service runs in `paths` and has said who it is, for at most
+/// `patience`, and returns whether one does. An instance says so once it has the lock and a
+/// configuration that it can use, before it opens the database.
+///
+/// The system answers that a service was started when it accepted the request, which says nothing
+/// about a program that cannot be found or that ends at once.
+#[must_use]
+pub fn wait_for_instance(paths: &Paths, patience: Duration) -> bool {
+    let deadline = Instant::now() + patience;
+    loop {
+        // The file alone can be one that an instance left when it was ended by force.
+        if paths.instance_file().is_file() && matches!(lock::is_held(paths), Ok(true)) {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        thread::sleep(LOOK);
+    }
+}
+
 /// Who the instance that holds the lock says it is. An instance that starts says so within a
 /// moment of taking the lock.
 fn instance_name(paths: &Paths) -> Option<String> {
