@@ -335,6 +335,36 @@ pub fn restart(paths: &Paths) -> Result<(), Error> {
     confirm(paths)
 }
 
+/// Whether the service is registered for this data folder: the registration runs the copy of the
+/// executable that is in it, however old the registration is. Its name is the same for every data
+/// folder of a user, so one that runs another copy belongs to another installation, and nothing here
+/// may take it away. A registration that cannot be read counts as none.
+#[must_use]
+pub fn is_registered(paths: &Paths) -> bool {
+    status(paths).is_ok_and(|status| runs_the_copy_of(paths, &status.registration))
+}
+
+/// Whether `registration` runs the copy of the executable in the data folder of `paths`.
+fn runs_the_copy_of(paths: &Paths, registration: &Registration) -> bool {
+    match registration {
+        Registration::Current => true,
+        Registration::Stale {
+            registered_program: Some(program),
+        } => {
+            let own = paths.service_executable();
+            if cfg!(windows) {
+                own.to_string_lossy().eq_ignore_ascii_case(program)
+            } else {
+                own == Path::new(program)
+            }
+        }
+        Registration::NotInstalled
+        | Registration::Stale {
+            registered_program: None,
+        } => false,
+    }
+}
+
 /// Compares the registration with what this version would write and says whether the service
 /// runs, and whether the copy it points to exists.
 ///
@@ -343,4 +373,32 @@ pub fn restart(paths: &Paths) -> Result<(), Error> {
 /// [`Error::Platform`] when the system cannot be asked.
 pub fn status(paths: &Paths) -> Result<ServiceStatus, Error> {
     Ok(hostspire_platform::status(&spec(paths))?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Mistake caught: the service of another data folder taken for the one of this folder, so that
+    // a setup in a folder of its own, such as one of the tests, stops and removes the service that
+    // the person really uses.
+    #[test]
+    fn only_a_registration_that_runs_the_copy_of_this_folder_is_its_own() {
+        let root = std::env::temp_dir();
+        let paths = Paths::under(root.join("one"));
+        let runs = |program: PathBuf| Registration::Stale {
+            registered_program: Some(program.to_string_lossy().into_owned()),
+        };
+
+        assert!(runs_the_copy_of(&paths, &Registration::Current));
+        assert!(runs_the_copy_of(&paths, &runs(paths.service_executable())));
+
+        let other = Paths::under(root.join("other"));
+        assert!(!runs_the_copy_of(&paths, &runs(other.service_executable())));
+        assert!(!runs_the_copy_of(&paths, &Registration::NotInstalled));
+        let unreadable = Registration::Stale {
+            registered_program: None,
+        };
+        assert!(!runs_the_copy_of(&paths, &unreadable));
+    }
 }

@@ -6,17 +6,22 @@
 //! alone. Every command reads the database while the service writes, and says so when the service
 //! is not running. Only the commands that are named for it install, publish or delete anything.
 //!
-//! Exit codes: 0 done (a reader that closes the pipe early is not a failure), 1 failed, 2 the
-//! command line is wrong, 3 the configuration cannot be used, 4 another service holds the lock,
-//! 5 the database cannot be used.
+//! A command may ask a question, on standard error, only where a person can answer it, as the
+//! `ask` module decides. Everywhere else a missing answer is a usage error that names the flag.
+//!
+//! Exit codes: 0 done (a reader that closes the pipe early is not a failure), 1 failed, or
+//! cancelled by the person at a question (nothing was changed), 2 the command line is wrong, 3 the
+//! configuration cannot be used, 4 another service holds the lock, 5 the database cannot be used.
 
 mod args;
+mod ask;
 mod commands;
 mod context;
 mod error;
 mod history;
 mod output;
 mod period;
+mod pick;
 mod program;
 
 use std::process::ExitCode;
@@ -25,6 +30,7 @@ use clap::Parser;
 use time::OffsetDateTime;
 
 use self::args::{Cli, Command};
+use self::ask::Interaction;
 use self::context::Context;
 use self::error::CliError;
 use self::output::{Clock, Output, Style};
@@ -48,11 +54,13 @@ pub fn main() -> ExitCode {
         Style::detect(cli.color, cli.ascii)
     };
     let mut out = Output::new(style, clock, cli.json);
+    let interaction = Interaction::detect(cli.json, cli.color, cli.ascii);
     let outcome = Paths::for_user()
         .map_err(CliError::from)
         .map(|paths| Context {
             paths,
             now: OffsetDateTime::now_utc(),
+            interaction,
         })
         .and_then(|ctx| execute(&ctx, &cli.command, &mut out))
         .and_then(|exit| out.flush().map(|()| exit));
@@ -73,6 +81,7 @@ pub fn main() -> ExitCode {
 fn execute(ctx: &Context, command: &Command, out: &mut Output) -> Result<Exit, CliError> {
     match command {
         Command::Run => return commands::run::run(ctx, out),
+        Command::Setup(args) => commands::setup::run(ctx, args, out)?,
         Command::Status => commands::status::run(ctx, out)?,
         Command::Inventory(args) => commands::inventory::run(ctx, args, out)?,
         Command::Watch(args) => commands::watch::run(ctx, args, out)?,

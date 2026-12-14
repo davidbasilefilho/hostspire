@@ -49,6 +49,9 @@ impl InstanceLock {
         loop {
             match file.try_lock() {
                 Ok(()) => {
+                    // An instance that was ended by force left its name, which is not this one's:
+                    // whoever reads it would take that instance for the one that holds the lock.
+                    let _ = fs::remove_file(paths.instance_file());
                     return Ok(InstanceLock {
                         _file: file,
                         announced: None,

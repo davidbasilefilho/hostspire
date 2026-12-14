@@ -53,6 +53,8 @@ pub struct Cli {
 /// What hostspire can do.
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Choose what is recorded, whether it updates itself and whether the machines share it, in a few questions
+    Setup(SetupWizardArgs),
     /// Record in this terminal until you press Ctrl+C, without installing the service
     Run,
     /// Show whether the service runs, what each of its jobs does and what needs your attention
@@ -79,6 +81,58 @@ pub enum Command {
     Service(ServiceArgs),
     /// Show where the configuration is and what it says
     Config(ConfigArgs),
+}
+
+/// When hostspire records.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum RecordChoice {
+    /// From every login, with the service that `service install` registers.
+    Always,
+    /// Only while `hostspire run` is open; no service is installed.
+    OnRequest,
+}
+
+/// Options of `setup`. Every answer has a flag, so that the same setup runs without a person.
+#[derive(Debug, Args)]
+pub struct SetupWizardArgs {
+    /// When to record: always, from every login (recommended), or only when you run `hostspire run`
+    #[arg(long, value_enum, value_name = "WHEN")]
+    pub record: Option<RecordChoice>,
+    /// Install new stable versions automatically
+    #[arg(long, conflicts_with = "no_auto_update")]
+    pub auto_update: bool,
+    /// Only report new versions in `hostspire status`
+    #[arg(long)]
+    pub no_auto_update: bool,
+    /// Share with your other machines through the repository at this address
+    #[arg(
+        long,
+        value_name = "ADDRESS",
+        value_parser = NonEmptyStringValueParser::new(),
+        conflicts_with_all = ["create", "no_sync"]
+    )]
+    pub remote: Option<String>,
+    /// Share through a new private repository, made with the GitHub CLI
+    #[arg(long, value_name = "NAME", conflicts_with = "no_sync")]
+    pub create: Option<String>,
+    /// Keep the data on this machine only
+    #[arg(long)]
+    pub no_sync: bool,
+    /// Let readings of single programs outside sessions leave this machine
+    #[arg(long, conflicts_with = "no_share_programs")]
+    pub share_programs: bool,
+    /// Keep readings of single programs on this machine
+    #[arg(long)]
+    pub no_share_programs: bool,
+    /// Let the project names of builds leave this machine
+    #[arg(long, conflicts_with = "no_share_projects")]
+    pub share_projects: bool,
+    /// Keep the project names of builds on this machine
+    #[arg(long)]
+    pub no_share_projects: bool,
+    /// Take the present settings, or the defaults, for every answer that no flag gives, and do not ask for the confirmation
+    #[arg(short, long)]
+    pub yes: bool,
 }
 
 /// A span of time. Dates and times without an offset are in the time zone of this computer.
@@ -118,9 +172,9 @@ pub struct SessionsArgs {
     /// Follow one program through its whole history, by name or by key
     #[arg(long, value_name = "NAME", value_parser = NonEmptyStringValueParser::new())]
     pub app: Option<String>,
-    /// Read the data of another machine, as listed by `sync machines` and fetched by `sync pull`
-    #[arg(long, value_name = "ID")]
-    pub machine: Option<String>,
+    /// Read the data of another machine, as listed by `sync machines` and fetched by `sync pull`; without an id, a terminal asks which
+    #[arg(long, value_name = "ID", num_args = 0..=1)]
+    pub machine: Option<Option<String>>,
     /// The period; the default is the last 7 days, or the whole history with --app
     #[command(flatten)]
     pub period: PeriodArgs,
@@ -135,9 +189,9 @@ pub struct SessionsArgs {
 /// Options of `events`.
 #[derive(Debug, Args)]
 pub struct EventsArgs {
-    /// Read the data of another machine, as listed by `sync machines` and fetched by `sync pull`
-    #[arg(long, value_name = "ID")]
-    pub machine: Option<String>,
+    /// Read the data of another machine, as listed by `sync machines` and fetched by `sync pull`; without an id, a terminal asks which
+    #[arg(long, value_name = "ID", num_args = 0..=1)]
+    pub machine: Option<Option<String>>,
     /// The period; the default is the last 7 days
     #[command(flatten)]
     pub period: PeriodArgs,
@@ -152,9 +206,9 @@ pub struct ReportArgs {
     /// Follow one program through its whole history, by name or by key
     #[arg(long, value_name = "NAME", value_parser = NonEmptyStringValueParser::new())]
     pub app: Option<String>,
-    /// Read the data of another machine, as listed by `sync machines` and fetched by `sync pull`
-    #[arg(long, value_name = "ID")]
-    pub machine: Option<String>,
+    /// Read the data of another machine, as listed by `sync machines` and fetched by `sync pull`; without an id, a terminal asks which
+    #[arg(long, value_name = "ID", num_args = 0..=1)]
+    pub machine: Option<Option<String>>,
     /// The first period as START..END, in the forms of --since; the default is the week before the last
     #[arg(
         long,
@@ -184,7 +238,7 @@ pub struct ReportArgs {
 pub struct MarkArgs {
     /// What changed, such as "Curve Optimizer -5"
     #[arg(value_name = "TEXT")]
-    pub text: String,
+    pub text: Option<String>,
 }
 
 /// Options of `export`.
@@ -252,11 +306,7 @@ pub struct PreviewArgs {
 #[derive(Debug, Args)]
 pub struct PullArgs {
     /// The machine to fetch, by the id that `sync machines` lists
-    #[arg(
-        value_name = "MACHINE",
-        required_unless_present = "all",
-        conflicts_with = "all"
-    )]
+    #[arg(value_name = "MACHINE", conflicts_with = "all")]
     pub machine: Option<String>,
     /// Fetch every other machine of the repository
     #[arg(long)]
@@ -277,7 +327,7 @@ pub enum ServiceCommand {
     /// Register the service for your user and start it
     Install(InstallArgs),
     /// Stop the service and remove its registration; the data stays
-    Uninstall,
+    Uninstall(UninstallArgs),
     /// Start the service
     Start,
     /// Stop the service and keep it stopped
@@ -286,6 +336,14 @@ pub enum ServiceCommand {
     Restart,
     /// Show whether the service is registered and running
     Status,
+}
+
+/// Options of `service uninstall`.
+#[derive(Debug, Args)]
+pub struct UninstallArgs {
+    /// Do not ask for a confirmation
+    #[arg(short, long)]
+    pub yes: bool,
 }
 
 /// Options of `service install`.

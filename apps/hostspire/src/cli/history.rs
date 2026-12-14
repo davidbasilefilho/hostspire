@@ -9,6 +9,7 @@ use std::ops::ControlFlow;
 use crate::cli::context::{Context, Heartbeat};
 use crate::cli::error::CliError;
 use crate::cli::output::format::{ago, name_of};
+use crate::cli::pick;
 use crate::model::{Event, Metric, OffsetDateTime, SeriesStats, SessionOutcome, Stats, Uuid};
 use crate::store::{
     EventTotals, Period, PeriodSummary, SessionDetail, SessionExtras, SessionRecord, SessionTotals,
@@ -17,7 +18,7 @@ use crate::store::{
 use crate::sync::{Config as SyncConfig, Document, HourFile, Identity, Synchroniser};
 
 /// What a command says when the database does not exist: the next step to take.
-pub const NOTHING_RECORDED: &str = "Nothing has been recorded yet. Run `hostspire service install` to record at every login, or `hostspire run` to record in this terminal.";
+pub const NOTHING_RECORDED: &str = "Nothing has been recorded yet. Run `hostspire setup` to record at every login, or `hostspire run` to record in this terminal.";
 
 /// A session with its length, which a session that is still open takes from the last heartbeat.
 #[derive(Debug, Clone)]
@@ -46,27 +47,30 @@ pub enum Source {
 }
 
 /// Opens the history of the machine whose id is `requested`, or of this one when there is none.
+/// `--machine` without an id, which is `Some(None)`, asks which machine on a terminal.
 ///
 /// # Errors
 ///
-/// [`CliError::Usage`] when `requested` is not an id, [`CliError::Missing`] when synchronisation is
-/// not set up, and the errors of opening the database or the repository.
-pub fn open(ctx: &Context, requested: Option<&str>) -> Result<Source, CliError> {
+/// [`CliError::Usage`] when `requested` is not an id or is missing where nothing may be asked,
+/// [`CliError::Missing`] when synchronisation is not set up, [`CliError::Cancelled`] when the person
+/// cancels the question, and the errors of opening the database or the repository.
+pub fn open(ctx: &Context, requested: &Option<Option<String>>) -> Result<Source, CliError> {
     let own = |ctx: &Context| -> Result<Source, CliError> {
         Ok(match ctx.read_store()? {
             Some(store) => Source::Local(store),
             None => Source::Nothing,
         })
     };
-    let Some(text) = requested else {
-        return own(ctx);
+    let id = match requested {
+        None => return own(ctx),
+        Some(Some(text)) => Uuid::parse_str(text.trim()).map_err(|_| {
+            CliError::usage(
+                format!("`{text}` is not a machine id"),
+                "use an id that `hostspire sync machines` lists",
+            )
+        })?,
+        Some(None) => pick::machine(ctx, "--machine")?,
     };
-    let id = Uuid::parse_str(text.trim()).map_err(|_| {
-        CliError::usage(
-            format!("`{text}` is not a machine id"),
-            "use an id that `hostspire sync machines` lists",
-        )
-    })?;
     if Identity::peek(ctx.paths.data_dir()) == Some(id) {
         return own(ctx);
     }

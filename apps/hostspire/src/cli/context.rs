@@ -4,6 +4,7 @@ use std::io;
 
 use time::OffsetDateTime;
 
+use crate::cli::ask::{Interaction, Prompter};
 use crate::cli::error::CliError;
 use crate::config::Config;
 use crate::paths::{Paths, replace_private};
@@ -20,9 +21,18 @@ pub struct Context {
     pub paths: Paths,
     /// When the command started, which is the "now" of every period.
     pub now: OffsetDateTime,
+    /// Whether and how the command may ask the person a question.
+    pub interaction: Interaction,
 }
 
 impl Context {
+    /// Where questions can be asked, or `None` when nothing may be asked: a script, a pipe, a
+    /// terminal that cannot draw, or `--json`.
+    #[must_use]
+    pub fn prompter(&self) -> Option<Box<dyn Prompter>> {
+        self.interaction.prompter()
+    }
+
     /// The configuration, or the error that says what is wrong with the file.
     ///
     /// # Errors

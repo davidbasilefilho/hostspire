@@ -2,6 +2,7 @@
 
 use std::io;
 
+use crate::cli::ask::Asked;
 use crate::config::ConfigError;
 use crate::exit::Exit;
 use crate::paths::PathsError;
@@ -45,9 +46,24 @@ pub enum CliError {
         #[source]
         source: io::Error,
     },
+    /// The person cancelled a question, or answered no to the last one. Nothing was changed.
+    #[error("cancelled; nothing was changed")]
+    Cancelled,
     /// The reader of the output went away, as `head` does. This is not a failure.
     #[error("the output was closed")]
     Closed,
+}
+
+impl From<Asked> for CliError {
+    fn from(asked: Asked) -> CliError {
+        match asked {
+            Asked::Cancelled => CliError::Cancelled,
+            Asked::Io(source) => CliError::Io {
+                action: "a question cannot be asked on this terminal; answer with the flags of the command instead",
+                source,
+            },
+        }
+    }
 }
 
 impl CliError {
@@ -82,7 +98,8 @@ impl CliError {
                 }
             }
             CliError::Closed => Exit::Success,
-            CliError::Missing(_)
+            CliError::Cancelled
+            | CliError::Missing(_)
             | CliError::Sync(_)
             | CliError::Service(_)
             | CliError::Json(_)

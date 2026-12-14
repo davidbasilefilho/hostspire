@@ -10,6 +10,7 @@ pub mod report;
 pub mod run;
 pub mod service;
 pub mod sessions;
+pub mod setup;
 pub mod status;
 pub mod sync;
 pub mod watch;

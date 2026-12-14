@@ -60,7 +60,13 @@ impl Style {
     /// The style for this terminal. `ascii` limits the glyphs to ASCII whatever the locale says.
     #[must_use]
     pub fn detect(choice: ColorChoice, ascii: bool) -> Style {
-        let terminal = std::io::stdout().is_terminal();
+        Style::detect_on(choice, ascii, std::io::stdout().is_terminal())
+    }
+
+    /// The style for a stream that is a terminal or not, as `terminal` says: the questions go to
+    /// standard error, which can be a terminal while standard output is a pipe.
+    #[must_use]
+    pub fn detect_on(choice: ColorChoice, ascii: bool, terminal: bool) -> Style {
         let dumb = variable("TERM").is_some_and(|term| term == "dumb");
         // The consoles of Windows show escape sequences only when they say so.
         let understands = !cfg!(windows)
@@ -99,6 +105,18 @@ impl Style {
             unicode: false,
             width: None,
         }
+    }
+
+    /// Whether colour is shown.
+    #[must_use]
+    pub fn colored(&self) -> bool {
+        self.color
+    }
+
+    /// Whether Unicode glyphs are shown.
+    #[must_use]
+    pub fn unicode(&self) -> bool {
+        self.unicode
     }
 
     /// The width that text has to fit, which a terminal has and a pipe does not.

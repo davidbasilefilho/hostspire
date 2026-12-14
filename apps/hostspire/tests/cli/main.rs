@@ -17,4 +17,6 @@ mod history;
 #[cfg(test)]
 mod machine;
 #[cfg(test)]
+mod setup;
+#[cfg(test)]
 mod sync;
