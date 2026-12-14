@@ -9,7 +9,7 @@
   },
   "slug": "review-the-pull-request-release-0-1-0",
   "objective": "Review the pull request release/0.1.0/fix/first-week-defects (range d341ab1..28216f0) of hostspire for correctness, regressions on Windows, Linux and macOS, test value and fit with AGENTS.md and docs/design.md",
-  "state": "Running",
+  "state": "Succeeded",
   "scope": [],
   "constraints": [],
   "criteria": [
@@ -44,7 +44,9 @@
     "effort": "high",
     "tier": "default",
     "kind": "reader",
-    "startedAt": "2026-12-14T16:31:54.088Z"
+    "startedAt": "2026-12-14T16:31:54.088Z",
+    "finishedAt": "2026-12-14T16:42:45.585Z"
   },
+  "result": "result: One blocker, plus optional findings. The synced-machine session listing still drops an open session that began before the period, so repair 1 is only half applied. The other five repairs do what they say. Clippy and the new tests pass on Windows.\nchanged: none\nblockers: none for my own work; the one blocker is a defect for the root to send back to the author.\nquestions: none\nnotes: the first finding is the only one I would send back before merge.\n\nevidence:\nEach of the six repairs named in the pull request does what it says, its error paths included, and no period, comparison or export counts a session wrongly: five repairs verified by reading and by the 7 passing tests. Repair 1 is discrepant on the synced path (cli/history.rs, Source::Machine, open session). Optional finding 1 is the game-never-in-front fallback.\nExisting readings, the stored format, synchronised files read by an older version, the setup and the service status behave as before where the pull request does not name a change: no regression found, read in the diff.\nEvery repair has a test that fails without it, and no test could install or remove a real service on the machine that runs it: repairs 1 to 4 and 6 have tests, with gaps in optional findings 2 and 3 (no seam for the PowerShell repair; consumers of judged() untested). No test registers or removes a service.\nThe change follows AGENTS.md, and the code compiles with Clippy warnings denied as far as reading can tell: no allow or expect attributes added; every new test names the mistake it catches.\n",
   "createdAt": "2026-12-14T16:31:40.063Z"
 }
