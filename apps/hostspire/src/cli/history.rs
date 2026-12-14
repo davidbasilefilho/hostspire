@@ -256,9 +256,10 @@ impl Source {
                         .collect();
                     for session in &file.document.sessions {
                         let started = session.started_at;
-                        let ended = session.ended_at.unwrap_or(started);
+                        // A session without an end was still open when it was published.
+                        let over = session.ended_at.is_some_and(|end| end <= period.start);
                         if started >= period.end
-                            || (started < period.start && ended <= period.start)
+                            || (started < period.start && over)
                             || !seen.insert(session.id)
                         {
                             continue;

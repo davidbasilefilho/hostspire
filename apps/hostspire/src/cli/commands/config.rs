@@ -7,8 +7,8 @@ use crate::cli::context::Context;
 use crate::cli::error::CliError;
 use crate::cli::output::Output;
 
-/// What stands for the address of the data repository where it is not shown. It is no address, so a
-/// file that this text was saved in is refused instead of turning the synchronisation off.
+/// What stands for the address of the data repository where it is not shown. It is no address, so the
+/// synchronisation refuses a file that this text was saved in, where an empty one would turn it off.
 const HIDDEN: &str = "(set, not shown)";
 
 /// Runs the command.

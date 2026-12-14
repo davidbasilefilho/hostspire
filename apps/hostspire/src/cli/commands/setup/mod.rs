@@ -219,10 +219,11 @@ pub fn run(ctx: &Context, args: &SetupWizardArgs, out: &mut Output) -> Result<()
         }
     };
 
-    replace_private(&ctx.paths.setup_marker(), b"").map_err(|source| CliError::Io {
-        action: "everything was set up, but not remembered, so the next setup offers the defaults; check that the data folder is writable",
-        source,
-    })?;
+    if replace_private(&ctx.paths.setup_marker(), b"").is_err() {
+        output::note(
+            "The setup could not be remembered, so the next one offers to record always. Check that the data folder is writable.",
+        );
+    }
 
     let mut page = out.page();
     page.text("Setup is done.");
