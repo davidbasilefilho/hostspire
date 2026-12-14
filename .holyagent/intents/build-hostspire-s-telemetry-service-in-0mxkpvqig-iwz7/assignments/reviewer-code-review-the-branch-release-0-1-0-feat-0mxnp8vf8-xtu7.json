@@ -9,7 +9,7 @@
   },
   "slug": "review-the-branch-release-0-1-0-feat",
   "objective": "Review the branch release/0.1.0/feat/stutter-counters of hostspire (its whole diff against origin/dev, the pull request 'feat: record the counters that explain a stutter') for correctness, regressions, cost on every tick and test value",
-  "state": "Ready",
+  "state": "Running",
   "scope": [],
   "constraints": [
     "Read only. Never compile, run Clippy or test on this machine, and start no build tool: AGENTS.md forbids it because hostspire measures this machine while the maintainer uses it. CI compiles and tests the pull request"
@@ -47,5 +47,10 @@
   "independentFrom": [
     "assignment-0mxnopc40-fhu1"
   ],
+  "specialist": {
+    "model": "sonnet",
+    "effort": "xhigh",
+    "startedAt": "2026-12-14T20:02:35.812Z"
+  },
   "createdAt": "2026-12-14T20:02:33.621Z"
 }
