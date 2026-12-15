@@ -1,0 +1,344 @@
+name: Validation
+
+# Validates a pull request, and stable.yml and dev.yml call it for a push to main or dev only when no
+# run has validated that Git tree yet (see validated.sh), so no check runs twice for the same content.
+# docs/development.md has the table of what each event runs.
+#
+# The two jobs that rulesets require are `pull-request`, in pull-request.yml, and `validation`, which
+# is the one gate over everything here: it reports on every pull request, whether the builds ran or were
+# skipped on purpose, so a skipped job never leaves a required check pending and never turns a failed
+# one into a pass.
+#
+# A pull request also uploads its test builds, and that is the whole preview channel: nothing from a
+# pull request is ever published, since a published version is permanent.
+#
+# Every job and every step that checks something runs even when another one failed, and the matrix
+# legs never cancel each other, so a failing run reports everything that is wrong at once, with
+# each system's own compiler errors.
+on:
+  # Never `edited`: for a required check GitHub reads only the newest run of a workflow on the commit,
+  # so a run for a changed title or description would hide the `validation` that passed and block
+  # the merge until the next push. pull-request.yml checks what an edit can change.
+  pull_request:
+    types: [opened, synchronize, reopened]
+  workflow_call:
+
+permissions:
+  contents: read
+
+# A newer commit cancels the older run of its pull request. A push run (called from stable.yml or
+# dev.yml) is never cancelled.
+concurrency:
+  group: validation-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Install only what mise.lock names, with the checksums it holds.
+  MISE_LOCKED: "1"
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # Decides how much of the rest runs, from what the change touches. Anything it cannot decide
+  # means everything runs. A release pull request into main carries the tree that dev validated,
+  # so it runs the checks above only, unless nothing proves that dev's tree passed.
+  changes:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      heavy: ${{ steps.decide.outputs.heavy }}
+      platform: ${{ steps.decide.outputs.platform }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Decide what needs validating
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          heavy=true
+          platform=true
+          if [ "$BASE_REF" = main ]; then
+            if bash .github/scripts/validated.sh "$HEAD_SHA" | grep -qx 'validated=true'; then
+              heavy=false
+              platform=false
+            fi
+          else
+            # A list that cannot be read counts as everything changed.
+            result=$(bash .github/scripts/changes.sh pull-request "$PR_NUMBER")
+            heavy=$(sed -n 's/^code=//p' <<<"$result")
+            platform=$(sed -n 's/^platform=//p' <<<"$result")
+          fi
+          # Only these literal words reach the outputs, whatever the scripts printed.
+          {
+            if [ "$heavy" = false ]; then echo "heavy=false"; else echo "heavy=true"; fi
+            if [ "$platform" = false ]; then echo "platform=false"; else echo "platform=true"; fi
+          } | tee -a "$GITHUB_OUTPUT"
+
+  # Everything that does not depend on the system runs here, once: format, workflows and scripts,
+  # git hooks, dependency policy, the documentation build and the packaging of both crates.
+  check:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.result != 'failure' && (github.event_name != 'pull_request' || needs.changes.outputs.heavy == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up the tools
+        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          version: 2026.11.14
+          install_args: rust hk jactionlint shellcheck cargo-deny
+
+      # Each check below runs even when an earlier one failed, so one run lists every problem.
+      - name: Check the format
+        if: ${{ !cancelled() }}
+        run: mise run fmt:check
+
+      - name: Lint the workflows and the scripts
+        if: ${{ !cancelled() }}
+        run: mise run lint:ci
+
+      - name: Validate the git hooks
+        if: ${{ !cancelled() }}
+        run: mise run hooks:validate
+
+      - name: Check the dependencies for advisories and licenses
+        if: ${{ !cancelled() }}
+        run: mise run deny
+
+      - name: Build the documentation
+        if: ${{ !cancelled() }}
+        run: mise run doc
+
+      # Both packages are built again from the files that crates.io would receive, so a file that
+      # the manifest leaves out of the package fails here and not after the release.
+      - name: Package the crates in publishing order without uploading
+        if: ${{ !cancelled() }}
+        run: mise run publish:check
+
+  # What can differ by system: the code compiled with lints for this system's own modules, the
+  # tests, and the install from source that cargo install --locked does. The release build of that
+  # install is the one binary of the system, and a pull request uploads exactly those files. The
+  # repository checks only read files, so they run on Linux alone.
+  build:
+    name: build (${{ matrix.name }})
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.result != 'failure' && (github.event_name != 'pull_request' || needs.changes.outputs.heavy == 'true') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows
+            os: windows-latest
+          - name: linux
+            os: ubuntu-latest
+          - name: macos
+            os: macos-latest
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # mbx, the build cache that the tasks run their cargo commands through, comes from mise.
+      - name: Set up Rust
+        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          version: 2026.11.14
+          install_args: rust mr-boxington
+
+      # Restores the compiled dependencies of the nearest entry, after the compiler is installed
+      # because the key follows it. A pull request from this repository saves its own entry (forks
+      # never save), and the refresh job of dev.yml saves dev's after a push that changed the
+      # dependencies. The environment of this workflow and of that job must stay equal: the key
+      # digest includes the RUST* and CARGO_* variables.
+      - name: Restore and save the build cache
+        uses: jdx/mr-boxington-action@3f106fb3da31d787c9c05b5b3fdb3f9b4ffca0b6 # v1.10.0
+        with:
+          save-on-pull-request: "true"
+
+      # The steps below run even when an earlier one failed, so each system reports every problem.
+      - name: Lint the code
+        if: ${{ !cancelled() }}
+        run: mise run lint:rust
+
+      - name: Test
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: mise run test
+
+      - name: Test without the repository checks
+        if: ${{ !cancelled() && runner.os != 'Linux' }}
+        run: mise run test -- --skip "repository::"
+
+      # Registers, starts, kills, stops and removes a real service, which only a real machine can
+      # prove. It is ignored by default, runs from the compilation of the step above and, here,
+      # once per system.
+      - name: Run the service conformance suite
+        if: ${{ !cancelled() && runner.os != 'Windows' }}
+        run: mise run test:service
+
+      # On Windows it waits minutes for the trigger of the scheduled task, so it runs beside the
+      # install from source, and the step after that one takes its result. macOS starts its agent too
+      # slowly beside a compiler for that.
+      - name: Start the service conformance suite
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        run: bash .github/scripts/aside.sh start "$RUNNER_TEMP/service" mise run test:service
+
+      - name: Install from source
+        id: install
+        if: ${{ !cancelled() }}
+        run: mise run install:check
+
+      - name: Finish the service conformance suite
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        timeout-minutes: 15
+        run: bash .github/scripts/aside.sh finish "$RUNNER_TEMP/service"
+
+      - name: Pack the test build
+        id: pack
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.install.outcome == 'success' }}
+        run: bash .github/scripts/package.sh host test-build target/install-check/bin
+
+      # Retention is short on purpose: a test build is for trying a change, not for keeping.
+      - name: Upload the test build
+        if: ${{ !cancelled() && steps.pack.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-build-${{ matrix.name }}
+          path: test-build/*
+          retention-days: 3
+          if-no-files-found: error
+
+  # The tests of hostspire-platform that do not call the system, under Miri, on each system, because
+  # each system compiles its own module. The nightly is dated and used by this job and asan only.
+  miri:
+    name: miri (${{ matrix.name }})
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.result != 'failure' && (github.event_name != 'pull_request' || needs.changes.outputs.platform == 'true') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows
+            os: windows-latest
+          - name: linux
+            os: ubuntu-latest
+          - name: macos
+            os: macos-latest
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust
+        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          version: 2026.11.14
+          install_args: rust
+
+      - name: Run the tests under Miri
+        run: mise run miri
+
+  # The real system calls of hostspire-platform under AddressSanitizer, where the toolchain
+  # supports it. On Windows the sanitizer needs the runtime that Visual Studio ships, which the
+  # hosted image may not carry, so a failure there is reported without failing the run.
+  asan:
+    name: asan (${{ matrix.name }})
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.result != 'failure' && (github.event_name != 'pull_request' || needs.changes.outputs.platform == 'true') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux
+            os: ubuntu-latest
+            experimental: false
+          - name: macos
+            os: macos-latest
+            experimental: false
+          - name: windows
+            os: windows-latest
+            experimental: true
+    runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.experimental }}
+    timeout-minutes: 45
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust
+        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          version: 2026.11.14
+          install_args: rust
+
+      # Recent kernels randomise memory more widely than the sanitizer's shadow memory allows.
+      - name: Lower the address randomisation
+        if: runner.os == 'Linux'
+        run: sudo sysctl -w vm.mmap_rnd_bits=28
+
+      - name: Find the AddressSanitizer runtime of Visual Studio
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          $msvc = Get-ChildItem "$vs\VC\Tools\MSVC" | Sort-Object Name -Descending | Select-Object -First 1
+          Add-Content -Path $env:GITHUB_PATH -Value "$($msvc.FullName)\bin\Hostx64\x64"
+
+      - name: Run the tests under AddressSanitizer
+        run: mise run asan
+
+  # The one check that rulesets require for everything above. It runs for every run, fails when any
+  # job it waits for failed or was cancelled, and records the proof that validated.sh looks for only
+  # when the checks of the tree really ran.
+  validation:
+    needs: [changes, check, build, miri, asan]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every job to pass or to be skipped on purpose
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          for result in $RESULTS; do
+            case $result in
+              success | skipped) ;;
+              *)
+                echo "::error::A job ended as $result."
+                exit 1
+                ;;
+            esac
+          done
+
+      # A run whose builds were skipped proves nothing about the tree, so it records nothing.
+      - name: Whole tree validated
+        if: needs.check.result == 'success' && needs.build.result == 'success'
+        run: echo "The checks of this tree passed on every system."

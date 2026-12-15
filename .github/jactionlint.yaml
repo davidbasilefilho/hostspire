@@ -1,0 +1,25 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/jdx/jactionlint/main/schema/jactionlint-config.json
+#
+# The default profile already holds the correctness rules, the security rules and the rule that
+# actions are pinned to a commit (unpinned-uses), so a workflow that fails to pin never passes.
+# The rules below turn on the pedantic security and policy rules that this repository meets, so a
+# regression is caught where it is introduced. No rule is silenced to make a finding go away.
+profile: default
+
+rules:
+  # Text that an outsider controls reaches the shell, a program's options or the outputs of a step.
+  command-injection: error
+  argument-injection: error
+  output-clobbering: error
+  # A secret is read by a job that names an environment, and never sits in the env of a workflow.
+  secrets-outside-env: error
+  workflow-secret-scope: error
+  # An action pinned to a commit says which release the commit is.
+  missing-version-comment: error
+  checkout-static-credentials:
+    level: error
+    # The reconcile job pushes main into dev, which the dev ruleset protects. Only a ruleset bypass
+    # can allow that push, and a bypass can name a deploy key or an app. The deploy key is the
+    # smaller credential: it belongs to this repository, it sits in the "reconcile" environment that
+    # only main may use, and the ruleset lets it bypass nothing but dev's pull request rule.
+    allow: [RECONCILE_DEPLOY_KEY]

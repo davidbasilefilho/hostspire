@@ -1,0 +1,6 @@
+# For tools that start from rustup and not from mise: the same release series that mise.toml pins
+# and Cargo.toml's rust-version names. The newest patch of the series is what rustup installs.
+[toolchain]
+channel = "1.100"
+profile = "minimal"
+components = ["rustfmt", "clippy"]
