@@ -4,15 +4,13 @@
 # that adds it.
 
 [graph]
-# Only what ships: the six release targets. Dependencies that other systems would pull in are not
+# Only what ships: the four release targets. Dependencies that other systems would pull in are not
 # part of any binary.
 targets = [
     "x86_64-pc-windows-msvc",
     "aarch64-pc-windows-msvc",
     "x86_64-unknown-linux-gnu",
     "aarch64-unknown-linux-gnu",
-    "x86_64-apple-darwin",
-    "aarch64-apple-darwin",
 ]
 
 [advisories]

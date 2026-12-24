@@ -15,7 +15,7 @@ pub struct Clock {
 }
 
 impl Clock {
-    /// The offset of this computer now. Ask it before any thread starts: on Linux and macOS the
+    /// The offset of this computer now. Ask it before any thread starts: on Linux the
     /// system cannot say it safely once the process has more than one.
     #[must_use]
     pub fn detect() -> Clock {

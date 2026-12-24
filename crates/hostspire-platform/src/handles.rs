@@ -3,7 +3,7 @@
 
 use crate::os;
 
-/// Number of handles (Windows) or file descriptors (Linux, macOS) this process holds open, or
+/// Number of handles (Windows) or file descriptors (Linux) this process holds open, or
 /// `None` where the system does not say.
 #[must_use]
 pub fn open_handle_count() -> Option<usize> {

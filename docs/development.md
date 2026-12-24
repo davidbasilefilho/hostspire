@@ -23,11 +23,9 @@ How to build, check and release hostspire. The architecture is in [design.md](de
 
 The tasks that compile (`lint:rust`, `test`, `test:compile`, `test:service`, `build`, `install:check`) run through [Mr Boxington](https://github.com/jdx/mr-boxington), `mbx`, which caches compiled work. The command is the single `cargo` variable of `[vars]` in `mise.toml`; set it to `"cargo"` to run Cargo itself, which gives the same results. Nothing depends on `mbx` for correctness, and releases never use it.
 
-The Rust series is `1.100`: `mise.toml`, `rust-toolchain.toml` and `rust-version` in `Cargo.toml` name it, and a test fails when they disagree. Moving to the next series means editing all three, then `mise lock --platform windows-x64,windows-arm64,linux-x64,linux-arm64,macos-x64,macos-arm64`. The nightly for Miri and AddressSanitizer is `NIGHTLY_TOOLCHAIN` in `mise.toml`, dated so that a broken nightly never breaks a build; nothing else uses it.
+The Rust series is `1.100`: `mise.toml`, `rust-toolchain.toml` and `rust-version` in `Cargo.toml` name it, and a test fails when they disagree. Moving to the next series means editing all three, then `mise lock --platform windows-x64,windows-arm64,linux-x64,linux-arm64`. The nightly for Miri and AddressSanitizer is `NIGHTLY_TOOLCHAIN` in `mise.toml`, dated so that a broken nightly never breaks a build; nothing else uses it.
 
 The maintainer's own machine is the exception: hostspire measures it while it is used, so nothing is compiled, linted with Clippy or tested there, and the CI run of a pushed branch takes the place of `mise run verify`.
-
-hk 2.16 and `mbx` are not published for Intel macOS, so the git hooks and the cache need an Apple silicon, Linux or Windows machine.
 
 On Windows, paths over 260 characters fail inside a deep checkout. Point `CARGO_TARGET_DIR` at a short folder such as `C:\t\hostspire`.
 
@@ -60,18 +58,18 @@ Nothing runs twice for the same content. `validated.sh` finds proof that a Git t
 
 | Event | Jobs that run | Notes |
 |---|---|---|
-| Pull request into `dev`, code changed | `pull-request`, `changes`, `check`, `build` on Windows, Linux and macOS, `validation`; `miri` and `asan` on the three systems when anything outside `apps/` and documentation changed | A newer commit cancels the older run of the same pull request. Each `build` restores and saves the build cache of the pull request, and uploads its release binary as a test build for 3 days; nothing from a pull request is published |
+| Pull request into `dev`, code changed | `pull-request`, `changes`, `check`, `build` on Windows and Linux, `validation`; `miri` and `asan` on both systems when anything outside `apps/` and documentation changed | A newer commit cancels the older run of the same pull request. Each `build` restores and saves the build cache of the pull request, and uploads its release binary as a test build for 3 days; nothing from a pull request is published |
 | Pull request into `dev`, documentation only (`docs/`, `AGENTS.md`) | `pull-request`, `changes`, `validation` | The required checks still report, and the version rule does not apply |
 | Pull request edited (title, description, base) | `pull-request` | It is a workflow of its own, so it never cancels, reruns or hides the builds: for a required check GitHub reads only the newest run of a workflow |
 | Pull request from `dev` into `main` | `pull-request`, `changes`, `validation` | `dev` already validated this tree. With no proof, everything runs |
-| Push to `dev`: squash of a pull request that was up to date | `lookup`, `plan`, `package` for six targets, `attest`, `release`, `binstall`; `crates` when `CRATES_PUBLISH_ENABLED` is true; `cache` on three systems when `Cargo.lock`, a `Cargo.toml`, `mise.toml` or `mise.lock` changed | The pre-release `0.Y.Z-dev.N` |
+| Push to `dev`: squash of a pull request that was up to date | `lookup`, `plan`, `package` for four targets, `attest`, `release`, `binstall`; `crates` when `CRATES_PUBLISH_ENABLED` is true; `cache` on both systems when `Cargo.lock`, a `Cargo.toml`, `mise.toml` or `mise.lock` changed | The pre-release `0.Y.Z-dev.N` |
 | Push to `dev`: no proof for the tree | the same, after `validation` | |
 | Push to `dev`: main merged back, or documentation only | `lookup` | No release, no validation and no cache refresh |
-| Push to `main`: the release | `lookup`, `plan`, `package` for six targets, `attest`, `release`, `binstall`, `crates` when enabled, `reconcile` | `validation` too, when no proof exists. `reconcile` depends only on the push |
+| Push to `main`: the release | `lookup`, `plan`, `package` for four targets, `attest`, `release`, `binstall`, `crates` when enabled, `reconcile` | `validation` too, when no proof exists. `reconcile` depends only on the push |
 
 A tag never starts a release, and release tags cannot be updated or deleted. The only way to release is a merge into `dev` or `main`.
 
-For an ordinary change that touches `apps/` only, the pull request runs 7 jobs (13 when it touches the platform package, 3 when it changes documentation only), and each release adds 3 on the release pull request. Merging into `dev` runs 11 jobs, 12 with crates publishing on, and 3 more `cache` jobs when the dependencies changed; the release on `main` runs 12, 13 with crates publishing on, and the push back into `dev` runs 1.
+For an ordinary change that touches `apps/` only, the pull request runs 6 jobs (10 when it touches the platform package, 3 when it changes documentation only), and each release adds 3 on the release pull request. Merging into `dev` runs 9 jobs, 10 with crates publishing on, and 2 more `cache` jobs when the dependencies changed; the release on `main` runs 10, 11 with crates publishing on, and the push back into `dev` runs 1.
 
 ### Jobs
 
@@ -80,7 +78,7 @@ For an ordinary change that touches `apps/` only, the pull request runs 7 jobs (
 - `miri` and `asan` (each system): `hostspire-platform` only. AddressSanitizer on Windows needs the runtime that Visual Studio ships and reports without failing the run.
 - Every check of `check` and `build` runs even when an earlier one failed, and no matrix leg cancels another, so one run reports everything that is wrong, with each system's own compiler errors.
 - `cache` (`dev` only, each system): refreshes the build cache that pull requests read. See "Build cache".
-- `package` (release only): an archive for each of Windows x64 and arm64, Linux x64 and arm64, and macOS x64 and arm64. Cross-architecture archives are built only here, from a clean checkout with no build cache. On `dev`, the job first sets the development version.
+- `package` (release only): an archive for each of Windows x64 and arm64 and Linux x64 and arm64. Cross-architecture archives are built only here, from a clean checkout with no build cache. On `dev`, the job first sets the development version.
 - `binstall` (release only): `cargo binstall` installs the release that was just created, for each target.
 
 ## Releases

@@ -191,7 +191,7 @@ pub struct ProcessInfo {
     /// that executes another program changes it.
     pub exe: Option<PathBuf>,
     /// Working directory. Always `None` on Windows, which cannot give it without reading the
-    /// memory of the process, and on Linux and macOS read only for the programs that
+    /// memory of the process, and on Linux read only for the programs that
     /// [`SamplerConfig::working_directory_of`](crate::SamplerConfig::working_directory_of) names
     /// and for those that run under Wine or Proton.
     pub cwd: Option<PathBuf>,
