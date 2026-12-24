@@ -5,7 +5,7 @@ use crate::model::{ForegroundStats, Metric, SeriesStats, Stats};
 /// The most values kept for the percentile of one series.
 const CAPACITY: usize = 1024;
 
-/// Keeps an evenly spaced subset of the values it was given, so that the 95th percentile of a
+/// Keeps an evenly spaced subset of the values it was given, so that a percentile of a
 /// session of many hours costs the same memory as one of a few minutes. When the subset is full
 /// it keeps every second value and from then on every second value it is given, and so on.
 #[derive(Debug, Clone)]
@@ -39,16 +39,18 @@ impl Quantiles {
         self.seen += 1;
     }
 
-    /// The value below which 95% of the values fall (nearest rank).
-    pub(in crate::collect) fn p95(&self) -> Option<f64> {
-        if self.kept.is_empty() {
-            return None;
-        }
+    /// The values below which each of `percents` of the values fall (nearest rank).
+    pub(in crate::collect) fn percentiles<const N: usize>(
+        &self,
+        percents: [usize; N],
+    ) -> [Option<f64>; N] {
         let mut sorted = self.kept.clone();
         sorted.sort_by(f64::total_cmp);
-        // Nearest rank: the smallest value with at least 95% of the values at or below it.
-        let rank = (sorted.len() * 95).div_ceil(100).max(1);
-        sorted.get(rank - 1).copied()
+        // Nearest rank: the smallest value with at least that share of the values at or below it.
+        percents.map(|percent| {
+            let rank = (sorted.len() * percent).div_ceil(100).max(1);
+            sorted.get(rank - 1).copied()
+        })
     }
 }
 
@@ -82,14 +84,20 @@ impl Accumulator {
         label: Option<String>,
         foreground: Option<&Accumulator>,
     ) -> SeriesStats {
+        let [p05, p95] = self.quantiles.percentiles([5, 95]);
         SeriesStats {
             metric,
             label,
             stats: self.stats,
-            p95: self.quantiles.p95(),
-            foreground: foreground.map(|part| ForegroundStats {
-                stats: part.stats,
-                p95: part.quantiles.p95(),
+            p05,
+            p95,
+            foreground: foreground.map(|part| {
+                let [p05, p95] = part.quantiles.percentiles([5, 95]);
+                ForegroundStats {
+                    stats: part.stats,
+                    p05,
+                    p95,
+                }
             }),
         }
     }
@@ -107,15 +115,19 @@ mod tests {
         for value in 1..=100 {
             quantiles.add(f64::from(value));
         }
-        assert_eq!(quantiles.p95(), Some(95.0));
+        assert_eq!(quantiles.percentiles([5, 95]), [Some(5.0), Some(95.0)]);
+        assert_eq!(Quantiles::new().percentiles([5]), [None]);
 
         let mut long = Quantiles::new();
         for value in 0..100_000 {
             long.add(f64::from(value));
         }
         assert!(long.kept.len() < CAPACITY);
-        let p95 = long.p95().expect("values");
-        assert!((p95 - 95_000.0).abs() < 1_500.0, "{p95}");
+        let [p05, p95] = long.percentiles([5, 95]);
+        let near = |value: Option<f64>, wanted: f64| {
+            value.is_some_and(|value| (value - wanted).abs() < 1_500.0)
+        };
+        assert!(near(p05, 5_000.0) && near(p95, 95_000.0), "{p05:?} {p95:?}");
     }
 
     // Mistake caught: minimum, maximum and mean computed from the kept subset, which loses the

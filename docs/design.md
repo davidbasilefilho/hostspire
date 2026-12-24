@@ -21,7 +21,7 @@ A monorepo and one Cargo workspace, edition 2024, with one version in `[workspac
 | Package | Responsibility |
 |---|---|
 | `apps/hostspire` | Library and executables. Everything that is the same on every system: data model, activity classification and sessions, SQLite storage, rollups and retention, Git synchronisation, the async daemon (tokio), configuration and CLI, each in its own module. The daemon and CLI sit behind a default Cargo feature that a library user turns off. A second windowless executable, `hostspired`, runs the daemon on Windows without a console window. |
-| `crates/hostspire-platform` | Everything that depends on the operating system, behind one safe interface that is identical on Windows, Linux and macOS: inventory, sensors, processes, foreground application, stability logs and service installation. One module per system; Cargo compiles only the current one and its dependencies. |
+| `crates/hostspire-platform` | Everything that depends on the operating system, behind one safe interface that is identical on Windows and Linux: inventory, sensors, processes, foreground application, stability logs and service installation. One module per system; Cargo compiles only the current one and its dependencies. |
 
 Two packages and no more until a real need appears. Parsing of system output is separate from the calls that obtain it, so fixtures test it on any system. Repository checks are ordinary tests of `apps/hostspire`.
 
@@ -33,13 +33,14 @@ Two packages and no more until a real need appears. Parsing of system output is 
 **Samples** (default every 2 s):
 
 - CPU: total and per core utilisation, frequency; load average where it exists.
-- Memory and swap: used, available, total.
+- Memory and swap: used, available, total. On Linux also where the memory went: the files kept in memory (`statfs` of each tmpfs), the shared memory (`/proc/meminfo`) and what the compressed swap takes (`mm_stat` of zram).
+- Waiting: the share of the time in which programs waited for the processor, a disk or memory, from the pressure files of Linux (`/proc/pressure`). The counts are read and not the averages beside them, so that a wait of milliseconds is in the reading of its tick. It is the most direct measure of a stutter that a system offers without elevation; Windows has none.
 - Disk: read and write throughput, free space per volume (free space every minute).
 - Network: received and sent throughput, the total of the physical interfaces only.
-- GPU: utilisation, VRAM used, temperature, power, clocks, fan, hot spot. Sources: NVML for NVIDIA; the AMD driver library (`atiadlxx.dll`, ADL PMLog) on Windows; `amdgpu` hwmon and sysfs on Linux; Windows performance counters as the vendor-neutral fallback and for per-process GPU use. macOS gives the GPU use of a process only through a walk of all its devices, so it is read every 10 s there, and a process keeps its last reading, the mean over that time, in between.
-- Stalls, the counters that explain a stutter: how long disk reads and writes take and how many requests wait for the disks (`disk.latency.read`, `disk.latency.write`, `disk.queue`), how often pages are read from a disk each second (`mem.faults.hard`), the time the processor spends in interrupts and in deferred procedure calls (`cpu.interrupt`, `cpu.dpc`), the limit on its performance (`cpu.limit`), the system memory the graphics cards use (`gpu.mem.shared`) and the use of each type of graphics engine (`gpu.engine.util`, labelled with the type, the busiest engine of that type on any card; never one series for each process). Each is one value for the whole machine, so that it means the same on one disk and on five. Sources: on Windows the performance counters (`PhysicalDisk`, `Memory`, `Processor Information`, `GPU Adapter Memory` and `GPU Engine`), which Windows formats as the type of each counter demands and which need no elevation; on Linux `/proc/diskstats` for the physical disks, `/proc/vmstat` for the major faults, `/proc/stat` for the interrupts and soft interrupts (the Linux form of deferred procedure calls) and the files of `amdgpu` in sysfs for the shared memory. What Linux or macOS give no ordinary program is reported as unavailable with the reason: the processor limit and the engines on Linux, and all of them on macOS for now. A tick starts no process; a latency is absent while no disk did that kind of operation, never zero.
-- Frames: how many the display of the window in front was given since the tick before, from the graphics kernel of Windows (`D3DKMTQueryStatistics`), without elevation, driver library or handle on the game. It is kept only when the same game was in front at both ends of the tick. Linux and macOS offer an ordinary program nothing like it.
-- Sensors: Linux `hwmon` including CPU temperature and power where readable; macOS through `sysinfo` components. Windows gives the CPU temperature and voltage only to a kernel driver, so there they are reported as unavailable; the package power comes from the Energy Meter counters of Windows, which need no elevation. No other monitoring program is required or read.
+- GPU: utilisation, VRAM used, temperature, power, clocks, fan, hot spot. Sources: NVML for NVIDIA; the AMD driver library (`atiadlxx.dll`, ADL PMLog) on Windows; `amdgpu` hwmon and sysfs on Linux; Windows performance counters as the vendor-neutral fallback and for per-process GPU use.
+- Stalls, the counters that explain a stutter: how long disk reads and writes take and how many requests wait for the disks (`disk.latency.read`, `disk.latency.write`, `disk.queue`), how often pages are read from a disk each second (`mem.faults.hard`), the time the processor spends in interrupts and in deferred procedure calls (`cpu.interrupt`, `cpu.dpc`), the limit on its performance (`cpu.limit`), the system memory the graphics cards use (`gpu.mem.shared`) and the use of each type of graphics engine (`gpu.engine.util`, labelled with the type, the busiest engine of that type on any card; never one series for each process). Each is one value for the whole machine, so that it means the same on one disk and on five. Sources: on Windows the performance counters (`PhysicalDisk`, `Memory`, `Processor Information`, `GPU Adapter Memory` and `GPU Engine`), which Windows formats as the type of each counter demands and which need no elevation; on Linux `/proc/diskstats` for the physical disks, `/proc/vmstat` for the major faults, the swap and the direct reclaims, with the sectors read from zram taken from the faults, because the kernel counts a page unpacked from memory as a major fault, `/proc/stat` for the interrupts and soft interrupts (the Linux form of deferred procedure calls) and the files of `amdgpu` in sysfs for the shared memory. What Linux gives no ordinary program is reported as unavailable with the reason: the processor limit and the engines. A tick starts no process; a latency is absent while no disk did that kind of operation, never zero.
+- Frames: how many the display of the window in front was given since the tick before, from the graphics kernel of Windows (`D3DKMTQueryStatistics`), without elevation, driver library or handle on the game. It is kept only when the same game was in front at both ends of the tick. Linux offers an ordinary program nothing like it.
+- Sensors: Linux `hwmon` including CPU temperature, and the power of the CPU from its energy counter where the person may read it. Windows gives the CPU temperature and voltage only to a kernel driver, so there they are reported as unavailable; the package power comes from the Energy Meter counters of Windows, which need no elevation. No other monitoring program is required or read.
 - Battery when present.
 
 **Processes** (same tick, only what matters is stored): the top consumers of CPU, memory and GPU, aggregated by executable name, with a small configurable limit.
@@ -65,7 +66,7 @@ A process tree is one activity: a `cargo build` with twenty `rustc` children is 
 
 A session opens when an activity becomes substantial, dated back to when it began, tolerates gaps up to a grace period (default 15 s, and 5 minutes for a program that stays open in the background), and records its foreground time apart from its total time, which counts only while the program runs. It stores:
 
-- duration and, per metric, count, mean, min, max and p95, plus the activity's own CPU, memory and GPU; for a game also the same over its time in the foreground alone, which is what it is judged by;
+- duration and, per metric, count, mean, min, max, p05 and p95, plus the activity's own CPU, memory and GPU; for a game also the same over its time in the foreground alone, which is what it is judged by;
 - a time series of the main metrics every 10 s, kept as long as the session, so a long play session can be examined from start to end; the counters that explain a stutter are among them, each type of graphics engine as a series of its own;
 - what surrounded it: driver, system and program version, and the events that happened during it.
 
@@ -78,7 +79,6 @@ Events carry a stable deduplication key, so re-reading a log never duplicates th
 - **Unclean shutdown**: a heartbeat with a clean-shutdown flag, combined with the boot time, distinguishes a machine that went down from a service that was killed. When the log of the system reports the same shutdown, the two become one event.
 - **Windows** (Event Log, no elevation): WHEA hardware errors, Kernel-Power 41, bug checks, display driver resets, application crashes and hangs, disk errors.
 - **Linux** (journal, as far as the user can read): machine checks, EDAC, out-of-memory kills, kernel oops, GPU resets, I/O errors, core dumps.
-- **macOS**: crash, hang and panic reports.
 - An application crash is linked to the session it ended.
 
 `hostspire mark "text"` adds a manual marker such as "Curve Optimizer -5", and `hostspire report` compares any two periods, so a change can be judged by before and after.
@@ -141,14 +141,14 @@ Exit codes are fixed and documented: success, failure, wrong usage, invalid conf
 
 `hostspire service install [--auto-update] | uninstall | start | stop | restart | status` behaves the same everywhere:
 
-| Guarantee | Windows | Linux | macOS |
-|---|---|---|---|
-| Mechanism | Scheduled Task | `systemd --user` unit | LaunchAgent |
-| Starts | at logon | at login | at login |
-| Runs as | the user, limited rights | the user | the user |
-| After a failure | starts again within a minute | starts again after 30 s, at most 3 times in 10 min | starts again after 30 s |
-| Priority | below normal | below normal | background |
-| Window or console | none | none | none |
+| Guarantee | Windows | Linux |
+|---|---|---|
+| Mechanism | Scheduled Task | `systemd --user` unit |
+| Starts | at logon | at login |
+| Runs as | the user, limited rights | the user |
+| After a failure | starts again within a minute | starts again after 30 s, at most 3 times in 10 min |
+| Priority | below normal | below normal |
+| Window or console | none | none |
 
 Installing registers the service and starts it. Installing twice updates the registration and changes nothing else. `stop` keeps it stopped until `start`, across logins too on Windows, where the task is disabled meanwhile. Uninstalling removes it and keeps the data. `status` compares the registration with what this version expects and says how to repair a stale path after an upgrade. A per-user service can see the foreground application and the person's Git credentials, which a system service cannot, and needs no elevation.
 
@@ -188,11 +188,11 @@ One way to do each thing, across both packages:
 - **Paths:** the data, configuration and log folders come from one function, following each system's convention.
 - **Output:** every read command has the same `--json` envelope and the same exit codes.
 - **Names:** a metric, state, event or job has one name everywhere.
-- **Platform code:** the same module names and function signatures on the three systems, so a missing one fails to compile.
+- **Platform code:** the same module names and function signatures on both systems, so a missing one fails to compile.
 
 ## Quality gates
 
-`mise.toml` is the source of commands and pins tools to a release series that still receives fixes (`rust = "1.100"`), with exact versions in `mise.lock`. `hk` runs formatting and linting on commit. Type checks, tests, documentation and builds are validated in CI on Windows, Linux and macOS. Lints deny `unsafe`, undocumented public items, undocumented errors and panics, and every Clippy warning.
+`mise.toml` is the source of commands and pins tools to a release series that still receives fixes (`rust = "1.100"`), with exact versions in `mise.lock`. `hk` runs formatting and linting on commit. Type checks, tests, documentation and builds are validated in CI on Windows and Linux. Lints deny `unsafe`, undocumented public items, undocumented errors and panics, and every Clippy warning.
 
 Every test earns its place: it protects a behavior someone relies on, and it would fail for a plausible mistake that no other test catches. Cases in a table differ in the behavior they reach, not only in their values. Nothing tests the language, a dependency, a constant, a getter or a derived trait, and nothing repeats the implementation. One test of real behavior is worth more than several of its parts. Coverage is not a goal.
 
@@ -222,6 +222,6 @@ Only files named `ffi.rs` inside `hostspire-platform` may contain `unsafe`. Thei
 - Each `unsafe` block holds one operation and a `SAFETY` comment that says why it is sound. Every handle and library has an owner that releases it exactly once.
 - Data from outside is untrusted: lengths are checked before use, versions and sizes are validated, and buffers are initialised.
 - Vendor libraries load only from the system directory by full path, never from the working directory or `PATH`.
-- The same safe interface exists on Windows, Linux and macOS. Where a system has nothing to offer, it says so.
+- The same safe interface exists on Windows and Linux. Where a system has nothing to offer, it says so.
 
 Tests run the code that can be separated from the system under Miri, feed malformed buffers with property tests, run the real calls under AddressSanitizer, and repeat open, read and close many times to catch leaks. A repository check fails when `unsafe` is allowed in any file not named `ffi.rs`, when `hostspire` stops forbidding it, or when a package does not inherit or restate the workspace lints.

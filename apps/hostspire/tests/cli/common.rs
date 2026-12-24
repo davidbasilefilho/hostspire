@@ -126,6 +126,7 @@ fn mean_of(metric: Metric, mean: f64) -> SeriesStats {
             min: mean - 5.0,
             max: mean + 5.0,
         },
+        p05: None,
         p95: None,
         foreground: None,
     }

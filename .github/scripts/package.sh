@@ -43,11 +43,7 @@ case $target in
 esac
 
 sha256() {
-  if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$1" | cut -d' ' -f1
-  else
-    shasum -a 256 "$1" | cut -d' ' -f1
-  fi
+  sha256sum "$1" | cut -d' ' -f1
 }
 
 make_zip() { # <archive> <folder>, from the folder's parent

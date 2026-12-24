@@ -1,4 +1,4 @@
-//! The process list from `sysinfo`, for Linux and macOS only.
+//! The process list from `sysinfo`, for Linux only.
 //!
 //! This module is never compiled for Windows. There `sysinfo` opens every process with the right
 //! to read its memory, and refreshing the working directory reads that memory, which a program
@@ -8,7 +8,6 @@
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::path::Path;
-use std::time::Duration;
 
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use time::OffsetDateTime;
@@ -17,44 +16,33 @@ use crate::executable::is_wine_loader;
 use crate::sampler::is_named;
 use crate::types::ProcessInfo;
 
-/// How often the graphics use of the processes is read. macOS has no list of it: the library walks
-/// the whole registry of devices, which was most of what the service cost there when it did so on
-/// every tick. A process keeps its last reading in between, which is its mean over the time between
-/// two walks.
-pub(crate) const GPU_INTERVAL: Duration = if cfg!(target_os = "macos") {
-    Duration::from_secs(10)
-} else {
-    Duration::ZERO
-};
-
 /// What is read about every process. The command line, environment and user are never
 /// requested.
 ///
-/// The executable is read again on every tick. A process seen between `fork` and `exec` still
-/// has the executable of its parent, and is another program once it has executed (launchd
-/// starts `xpcproxy`, which then becomes the service), so an executable kept from the first
-/// sight would stay wrong for as long as the process lives. A later `exec` costs nothing more
-/// than this read: on Linux one `readlink` of `/proc/<pid>/exe` for each process and tick, on
-/// macOS nothing for a process whose arguments the library reads anyway (the path comes with
-/// them) and one `proc_pidpath` for each process whose arguments it may not read.
+/// The threads are left out by name, because the library lists them as processes of their own unless
+/// it is told not to, each with the memory of the whole process.
 ///
-/// `with_gpu` asks for the graphics use too; see [`GPU_INTERVAL`].
-fn everyone(with_cpu: bool, with_gpu: bool) -> ProcessRefreshKind {
+/// The executable is read again on every tick. A process seen between `fork` and `exec` still
+/// has the executable of its parent, and is another program once it has executed, so an
+/// executable kept from the first sight would stay wrong for as long as the process lives. A later
+/// `exec` costs nothing more than this read, one `readlink` of `/proc/<pid>/exe` for each process
+/// and tick.
+fn everyone(with_cpu: bool) -> ProcessRefreshKind {
     let kind = ProcessRefreshKind::nothing()
+        .without_tasks()
         .with_memory()
         .with_disk_usage()
         .with_exe(UpdateKind::Always);
-    let kind = if with_cpu { kind.with_cpu() } else { kind };
-    if with_gpu {
-        kind.with_gpu_usage()
+    if with_cpu {
+        kind.with_cpu().with_gpu_usage()
     } else {
         kind
     }
 }
 
 /// Reads the list. Called once at the start so that the first tick has a baseline.
-pub(crate) fn refresh(system: &mut System, with_cpu: bool, with_gpu: bool) {
-    system.refresh_processes_specifics(ProcessesToUpdate::All, true, everyone(with_cpu, with_gpu));
+pub(crate) fn refresh(system: &mut System, with_cpu: bool) {
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, everyone(with_cpu));
 }
 
 /// Reads the working directory of the processes named in `wanted`, and of every Windows program
@@ -63,7 +51,7 @@ pub(crate) fn refresh(system: &mut System, with_cpu: bool, with_gpu: bool) {
 ///
 /// It is read on every tick for those processes, because a process seen between `fork` and the
 /// move to its folder would otherwise keep the folder of its parent. That is one `readlink` of
-/// `/proc/<pid>/cwd` (Linux) or one `proc_pidinfo` (macOS) for each such process.
+/// `/proc/<pid>/cwd` for each such process.
 fn read_working_directories(system: &mut System, wanted: &[String]) {
     let pids: Vec<Pid> = system
         .processes()
@@ -78,7 +66,9 @@ fn read_working_directories(system: &mut System, wanted: &[String]) {
         system.refresh_processes_specifics(
             ProcessesToUpdate::Some(&pids),
             false,
-            ProcessRefreshKind::nothing().with_cwd(UpdateKind::Always),
+            ProcessRefreshKind::nothing()
+                .without_tasks()
+                .with_cwd(UpdateKind::Always),
         );
     }
 }
@@ -109,12 +99,11 @@ pub(crate) fn remember(system: &System) -> Known {
 pub(crate) fn list(
     system: &mut System,
     with_cpu: bool,
-    with_gpu: bool,
     cores: usize,
     working_directory_of: &[String],
     known: &mut Known,
 ) -> Vec<ProcessInfo> {
-    refresh(system, with_cpu, with_gpu);
+    refresh(system, with_cpu);
     read_working_directories(system, working_directory_of);
     let earlier = std::mem::replace(known, remember(system));
     let cores = cores.max(1) as f64;
@@ -213,16 +202,47 @@ mod tests {
                 .map(|process| process.cpu_percent)
         };
         let mut known = Known::new();
-        let first = list(&mut system, true, true, 1, &[], &mut known);
+        let first = list(&mut system, true, 1, &[], &mut known);
         assert_eq!(
             cpu_of(&first),
             Some(None),
             "this process is new to the first list"
         );
-        let second = list(&mut system, true, true, 1, &[], &mut known);
+        let second = list(&mut system, true, 1, &[], &mut known);
         assert!(
             matches!(cpu_of(&second), Some(Some(_))),
             "and measured by the second"
         );
+    }
+
+    // Mistake caught: a program listed once more for each of its threads, so that one with thirty
+    // threads takes thirty times its memory and twice its processor time.
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn a_thread_is_not_a_process() {
+        let (told, id) = std::sync::mpsc::channel();
+        let (stop, stopped) = std::sync::mpsc::channel::<()>();
+        let thread = std::thread::spawn(move || {
+            // `<process>/task/<thread>`
+            let link = std::fs::read_link("/proc/thread-self").expect("a thread");
+            let thread = link.file_name().expect("its number").to_string_lossy();
+            told.send(thread.parse::<u32>().expect("a number"))
+                .expect("heard");
+            let _ = stopped.recv();
+        });
+        let id = id.recv().expect("the number of the thread");
+        let mut system = System::new().expect("the system");
+        // The folder of this program is asked for too, which is a second reading of it.
+        let own = std::env::current_exe().expect("this program");
+        let own = [executable_name(Some(&own), OsStr::new(""))];
+        let listed = list(&mut system, true, 1, &own, &mut Known::new());
+        drop(stop);
+        thread.join().expect("no panic");
+        assert!(
+            listed
+                .iter()
+                .any(|process| process.pid == std::process::id())
+        );
+        assert!(listed.iter().all(|process| process.pid != id));
     }
 }

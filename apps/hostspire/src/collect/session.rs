@@ -91,7 +91,7 @@ pub struct SessionRecord {
     pub total_seconds: f64,
     /// How long it was in the foreground.
     pub foreground_seconds: f64,
-    /// Count, mean, minimum, maximum and p95 of each metric read while the session was open,
+    /// Count, mean, minimum, maximum, p05 and p95 of each metric read while the session was open,
     /// and of the program's own CPU, memory and GPU use. Per-core readings are left out.
     /// Statistics cover the time since the session was recognised, never the time before it,
     /// when nothing was measured for it.

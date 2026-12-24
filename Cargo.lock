@@ -527,6 +527,7 @@ dependencies = [
  "libloading",
  "nvml-wrapper",
  "proptest",
+ "rustix",
  "serde_json",
  "sysinfo",
  "tempfile",

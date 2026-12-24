@@ -4,7 +4,7 @@
 
 | Data | When | Kept for |
 |---|---|---|
-| Readings of the processor, memory, disks, network and graphics card | every 2 s | 7 days, then as minute averages, peaks and lows for 400 days |
+| Readings of the processor, memory, disks, network and graphics card | every 2 s | 7 days, then as the average, the peak and the low of each minute for 400 days |
 | Sessions of games, builds and applications, with the statistics and the curve of each reading | when you use a program | ever |
 | Events: crashes, hangs, hardware errors, resets, unclean shutdowns, changes and your marks | when they happen | ever |
 | Inventory: system, processor, board and BIOS, memory, graphics cards, disks, displays, developer tools and installed programs | every 6 hours, stored only when it changed | ever |
@@ -14,7 +14,7 @@ A typical machine writes about 6 MB a day of readings, and the whole database st
 A reading that cannot be taken is left out, never stored as zero. `hostspire doctor` gives the reason for each. Two limits are worth knowing:
 
 - Windows gives the temperature and voltage of the processor only to a kernel driver. hostspire never installs one, so they are unavailable there. The power of the processor is read from the Energy Meter counters of Windows, on machines that offer them.
-- The frame rate is kept while a game is in the foreground, on Windows only. Windows counts the frames that it gives to each display, and hostspire reads the count of the display that the game is on, with any graphics card and without administrator rights. It is the number of frames shown, so those that the game or the driver generated between two drawn ones count too, and for a game in a window it is how often the whole display was drawn. Linux and macOS tell an ordinary program nothing about the frames of another.
+- The frame rate is kept while a game is in the foreground, on Windows only. Windows counts the frames that it gives to each display, and hostspire reads the count of the display that the game is on, with any graphics card and without administrator rights. It is the number of frames shown, so those that the game or the driver generated between two drawn ones count too, and for a game in a window it is how often the whole display was drawn. Linux tells an ordinary program nothing about the frames of another.
 
 ## What is never recorded
 
@@ -30,7 +30,6 @@ The names of the programs you use are recorded, because the history is about the
 |---|---|---|---|
 | Windows | `%LOCALAPPDATA%\hostspire` | `%APPDATA%\hostspire\config.toml` | `%LOCALAPPDATA%\hostspire\logs` |
 | Linux | `~/.local/share/hostspire` | `~/.config/hostspire/config.toml` | `~/.local/state/hostspire` |
-| macOS | `~/Library/Application Support/hostspire` | `~/Library/Application Support/hostspire/config.toml` | `~/Library/Logs/hostspire` |
 
 On Linux the `XDG_DATA_HOME`, `XDG_CONFIG_HOME` and `XDG_STATE_HOME` variables are followed. The folders can be read by your user alone.
 
@@ -50,31 +49,54 @@ The database itself, `hostspire.db`, is an SQLite file. Sessions, events and inv
 
 | Group | Names |
 |---|---|
-| Processor | `cpu.util`, `cpu.core.util`, `cpu.clock`, `cpu.core.clock`, `cpu.temp`, `cpu.power`, `cpu.voltage`, `cpu.load1`, `cpu.interrupt`, `cpu.dpc`, `cpu.limit` |
-| Memory | `mem.used`, `mem.available`, `swap.used`, `mem.faults.hard` |
-| Disks | `disk.read`, `disk.write`, `disk.free`, `disk.latency.read`, `disk.latency.write`, `disk.queue` |
+| Processor | `cpu.util`, `cpu.core.util`, `cpu.clock`, `cpu.core.clock`, `cpu.temp`, `cpu.power`, `cpu.voltage`, `cpu.load1`, `cpu.stall`, `cpu.interrupt`, `cpu.dpc`, `cpu.limit` |
+| Memory | `mem.used`, `mem.available`, `mem.tmpfs`, `mem.shmem`, `mem.stall`, `mem.stall.full`, `mem.faults.hard`, `mem.faults.compressed`, `mem.reclaim.direct`, `swap.used`, `swap.in`, `swap.out`, `swap.compressed`, `swap.ratio` |
+| Disks | `disk.read`, `disk.write`, `disk.free`, `disk.latency.read`, `disk.latency.write`, `disk.queue`, `disk.stall`, `disk.stall.full` |
 | Network | `net.rx`, `net.tx` |
-| Graphics card | `gpu.util`, `gpu.mem.used`, `gpu.mem.shared`, `gpu.engine.util`, `gpu.temp`, `gpu.temp.hotspot`, `gpu.temp.mem`, `gpu.power`, `gpu.clock`, `gpu.clock.mem`, `gpu.fan` |
+| Graphics card | `gpu.util`, `gpu.mem.used`, `gpu.mem.shared`, `gpu.mem.util`, `gpu.engine.util`, `gpu.temp`, `gpu.temp.hotspot`, `gpu.temp.mem`, `gpu.power`, `gpu.power.limit`, `gpu.voltage`, `gpu.clock`, `gpu.clock.mem`, `gpu.fan` |
 | Other sensors | `sensor.temp`, `sensor.fan`, `battery.charge`, `battery.power` |
 | Programs | `process.cpu`, `process.mem`, `process.gpu`, `app.fps` |
 
 ### Counters that explain a stutter
 
-A stutter is often not a lack of processor or of graphics: it is a disk that answers late, a page that has to be read back, a processor busy with the hardware, a processor held back, or a graphics card that waits on one engine. These readings say which. Each is one value for the whole machine, and a session keeps them in its statistics and in its curve, each type of graphics engine as a series of its own.
+A stutter is often not a lack of processor or of graphics: it is a program that waits for memory or for a disk, a disk that answers late, a page that has to be read back, a processor busy with the hardware, a processor held back, or a graphics card that waits on one engine. These readings say which. Each is one value for the whole machine, and a session keeps them in its statistics and in its curve, each type of graphics engine as a series of its own.
 
 | Name | Unit | Resolution kept | What it is |
 |---|---|---|---|
+| `cpu.stall`, `disk.stall`, `mem.stall` | % | 0.01 | The share of the time in which at least one program that had work waited for the processor, a disk or memory. Linux only. Nothing between two readings is missed: one wait of 75 ms in 2 seconds is 3.75% |
+| `disk.stall.full`, `mem.stall.full` | % | 0.01 | The same when every program that had work was waiting, so the machine got nothing done |
 | `disk.latency.read`, `disk.latency.write` | ms | 0.01 | The mean time of a read or a write over the tick and over all physical disks, weighted by the operations of each disk. Absent for a tick in which nothing was read or written, because no operation has no time |
 | `disk.queue` | number | 0.01 | The requests waiting for the disks or served by them, averaged over the tick and added over the disks |
-| `mem.faults.hard` | per second | 0.1 | How often pages had to be read from a disk. Windows counts every paging read, those of files through the cache included (`Page Reads/sec`), so a game that loads its files raises it too. Linux counts only the faults that waited for a disk (`pgmajfault`). Compare a machine with itself, not the two systems |
+| `mem.faults.hard` | per second | 0.1 | How often pages had to be read from a disk. Windows counts every paging read, those of files through the cache included (`Page Reads/sec`), so a game that loads its files raises it too. On Linux it is the major faults (`pgmajfault`) less those that memory answered, and so the fewest that can have waited for a disk. Compare a machine with itself, not the two systems |
+| `mem.faults.compressed` | per second | 0.1 | How often a page was unpacked from memory that Linux had compressed (zram or zswap). Linux calls these major faults too, but they cost the processor some microseconds and no disk |
+| `mem.reclaim.direct` | per second | 0.1 | How often a program that asked for memory had to free some itself before it got it. Linux only |
+| `swap.in`, `swap.out` | bytes per second | 256 | What came back from the swap and what went to it, whether the swap is on a disk or compressed in memory. Linux only |
 | `cpu.interrupt` | % | 0.01 | The share of the time of all logical processors spent in hardware interrupts |
 | `cpu.dpc` | % | 0.01 | The share spent in deferred procedure calls. On Linux it is the share in soft interrupts, which is the same work: what an interrupt leaves to be done after it |
 | `cpu.limit` | % | 0.1 | How much of its full performance the processor may reach, the mean over the logical processors, as the Windows counter `% Performance Limit` reports it: 100 is no limit, and less means that power, heat or the power plan holds it back |
 | `gpu.mem.shared` | bytes | 1 MiB | The system memory in use by the graphics cards, added over all of them. Windows reports it for any card; on Linux only AMD cards do |
 | `gpu.engine.util` | % | 0.1 | The use of the busiest engine of one type on any card, labelled with the type, such as `3D`, `Copy` or `VideoDecode`. An engine that no program is using is 0. The number of types is bounded, never one series for each program |
 
+### Where the memory went
+
+`mem.used` can be far more than all programs add up to. These readings of Linux say where the rest is:
+
+| Name | Unit | Resolution kept | What it is |
+|---|---|---|---|
+| `mem.tmpfs` | bytes | 1 MiB | The size of the files that are kept in memory, such as those in `/tmp` on many systems. They belong to no program. What of them went to the swap is counted too |
+| `mem.shmem` | bytes | 1 MiB | The memory that those files and the memory shared between programs take now, without what is in the swap |
+| `swap.compressed` | bytes | 1 MiB | The memory that a compressed swap (zram) takes for what it holds |
+| `swap.ratio` | number | 0.01 | How many bytes of the swap fit in one of them. Absent while the swap is empty |
+
+### What holds a graphics card back
+
+A card whose `gpu.power` stays at `gpu.power.limit` is held back by its power. `gpu.mem.util` is how busy the controller of its memory is, and `gpu.voltage` the voltage of its core. On Linux they need an AMD card, and hostspire does not read them on Windows yet.
+
+The driver of AMD cards also has flags that say what limits the card. hostspire does not record them: on the card they were tried on, the one of the temperature was set most of the time while the card was idle at 51 °C.
+
+### What a system does not give
+
 Where a system gives no ordinary program a reading, it is unavailable and `hostspire doctor` says why:
 
-- Windows: all of them are read from its performance counters, without elevation.
-- Linux: `cpu.limit` and `gpu.engine.util` are unavailable, because the kernel has no counter of the first, and gives the second only through the files of the programs that use the card and the libraries of the vendors, which hostspire does not read. `gpu.mem.shared` needs an AMD card.
-- macOS: none of them is read yet. It gives a program no interrupt time at all.
+- Windows: the counters that explain a stutter are read from its performance counters, without elevation, but for those marked as Linux only.
+- Linux: `cpu.power` needs the energy counter of the processor, which most systems let only root read. `cpu.limit` and `gpu.engine.util` are unavailable, because the kernel has no counter of the first, and gives the second only through the files of the programs that use the card and the libraries of the vendors, which hostspire does not read. `gpu.mem.shared` needs an AMD card.

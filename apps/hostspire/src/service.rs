@@ -149,7 +149,7 @@ fn place_copy(paths: &Paths, installed: &Path) -> Result<InstallOutcome, Error> 
     })
 }
 
-/// Whether this process runs as the administrator of a Linux or macOS machine, which is whose
+/// Whether this process runs as the administrator of a Linux machine, which is whose
 /// files it makes. Windows has no such user to refuse: the service is a task of the user who
 /// registers it, elevated or not.
 #[cfg(unix)]

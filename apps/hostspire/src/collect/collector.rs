@@ -350,12 +350,12 @@ mod tests {
                 sources: vec![
                     SourceStatus {
                         name: "cpu",
-                        provides: &[Quantity::CpuUtil],
+                        provides: vec![Quantity::CpuUtil],
                         state: SourceState::Working,
                     },
                     SourceStatus {
                         name: "gpu.vendor",
-                        provides: &[Quantity::GpuTemp],
+                        provides: vec![Quantity::GpuTemp],
                         state: SourceState::Unavailable {
                             reason: "cannot open /home/alice/lib/driver.so".to_owned(),
                         },
