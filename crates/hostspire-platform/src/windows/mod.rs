@@ -81,6 +81,40 @@ pub(crate) fn sources() -> Vec<Box<dyn Source>> {
             "Windows exposes CPU temperature and voltage only to a kernel driver, which hostspire never installs",
         )),
         Box::new(Missing::new(
+            "windows.memory",
+            &[
+                Quantity::CompressedFaults,
+                Quantity::DirectReclaims,
+                Quantity::SwapIn,
+                Quantity::SwapOut,
+                Quantity::SwapCompressed,
+                Quantity::SwapRatio,
+                Quantity::MemTmpfs,
+                Quantity::MemShmem,
+            ],
+            "Windows counts the pages it moves to and from the page file in its performance counters, which hostspire does not read yet; the others are measures of Linux",
+        )),
+        Box::new(Missing::new(
+            "windows.stalls",
+            &[
+                Quantity::CpuStall,
+                Quantity::DiskStall,
+                Quantity::DiskStallFull,
+                Quantity::MemStall,
+                Quantity::MemStallFull,
+            ],
+            "Windows does not count the time that programs wait for the processor, a disk or memory",
+        )),
+        Box::new(Missing::new(
+            "windows.gpu-memory-use",
+            &[
+                Quantity::GpuMemUtil,
+                Quantity::GpuPowerLimit,
+                Quantity::GpuVoltage,
+            ],
+            "the libraries of the graphics vendors give these on Windows, and hostspire does not read them yet",
+        )),
+        Box::new(Missing::new(
             "windows.sensors",
             &[
                 Quantity::SensorTemp,

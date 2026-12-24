@@ -274,6 +274,31 @@ pub(crate) fn sources() -> Vec<Box<dyn Source>> {
             "macOS counts page-ins in the statistics of the virtual memory manager (host_statistics64), which hostspire does not read yet",
         )),
         Box::new(Missing::new(
+            "macos.memory",
+            &[
+                Quantity::CompressedFaults,
+                Quantity::DirectReclaims,
+                Quantity::SwapIn,
+                Quantity::SwapOut,
+                Quantity::SwapCompressed,
+                Quantity::SwapRatio,
+                Quantity::MemTmpfs,
+                Quantity::MemShmem,
+            ],
+            "macOS counts its compressed memory and its swap in the statistics of the virtual memory manager (host_statistics64), which hostspire does not read yet, and keeps no files in memory by default",
+        )),
+        Box::new(Missing::new(
+            "macos.stalls",
+            &[
+                Quantity::CpuStall,
+                Quantity::DiskStall,
+                Quantity::DiskStallFull,
+                Quantity::MemStall,
+                Quantity::MemStallFull,
+            ],
+            "macOS does not count the time that programs wait for the processor, a disk or memory",
+        )),
+        Box::new(Missing::new(
             "macos.interrupts",
             &[Quantity::CpuInterrupt, Quantity::CpuDpc],
             "macOS divides the time of a processor into user, system, idle and nice, and gives a program no interrupt time",
@@ -292,13 +317,16 @@ pub(crate) fn sources() -> Vec<Box<dyn Source>> {
             "macos.gpu",
             &[
                 Quantity::GpuPower,
+                Quantity::GpuPowerLimit,
+                Quantity::GpuVoltage,
+                Quantity::GpuMemUtil,
                 Quantity::GpuClock,
                 Quantity::GpuMemTemp,
                 Quantity::GpuFan,
                 Quantity::CpuPower,
                 Quantity::CpuVoltage,
             ],
-            "macOS exposes GPU and CPU power, clocks and fans only to powermetrics, which needs elevation",
+            "macOS exposes GPU and CPU power, voltage, clocks and fans only to powermetrics, which needs elevation",
         )),
     ]
 }

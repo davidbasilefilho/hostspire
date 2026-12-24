@@ -159,12 +159,12 @@ mod tests {
         let statuses = [
             SourceStatus {
                 name: "cpu",
-                provides: &[Quantity::CpuUtil],
+                provides: vec![Quantity::CpuUtil],
                 state: SourceState::Working,
             },
             SourceStatus {
                 name: "gpu.vendor",
-                provides: &[Quantity::GpuTemp, Quantity::GpuPower],
+                provides: vec![Quantity::GpuTemp, Quantity::GpuPower],
                 state: SourceState::Unavailable {
                     reason: "cannot open /home/alice/.cache/driver.so".to_owned(),
                 },

@@ -1,8 +1,10 @@
-//! Linux sources: `hwmon` sensors, the AMD GPU driver's files, the counters of `/proc`, the
-//! battery, the journal and the package databases. Every function that reads files takes the
+//! Linux sources: `hwmon` sensors, the AMD GPU driver's files, the counters and the pressure files of
+//! `/proc`, the memory, the battery, the journal and the package databases. Every function that reads files takes the
 //! root directory, so tests read a fixture tree instead of the machine.
 
 mod counters;
+mod memory;
+mod pressure;
 pub(crate) mod service;
 
 use std::fs;
@@ -153,6 +155,27 @@ pub(crate) fn read_hwmon(root: &Path) -> Vec<HwmonReading> {
             }
         }
         if name == "amdgpu" {
+            let limit = read_number(&directory.join("power1_cap"))
+                .map(|micro| micro / 1_000_000.0)
+                .filter(|watts| *watts > 0.0 && *watts <= 2_000.0);
+            // The first voltage is that of the graphics core; an integrated card lists a second one,
+            // of the rest of the chip.
+            let voltage = (read_trimmed(&directory.join("in0_label")).as_deref() == Some("vddgfx"))
+                .then(|| read_number(&directory.join("in0_input")))
+                .flatten()
+                .map(|milli| milli / 1000.0)
+                .filter(|volts| (0.0..=3.0).contains(volts));
+            for (quantity, value) in [
+                (Quantity::GpuPowerLimit, limit),
+                (Quantity::GpuVoltage, voltage),
+            ] {
+                readings.extend(value.map(|value| HwmonReading {
+                    quantity,
+                    label: None,
+                    gpu_bus,
+                    value,
+                }));
+            }
             for (index, quantity) in [(1, Quantity::GpuClock), (2, Quantity::GpuMemClock)] {
                 if let Some(mhz) = read_number(&directory.join(format!("freq{index}_input")))
                     .map(|hz| hz / 1_000_000.0)
@@ -198,13 +221,15 @@ impl Hwmon {
     }
 }
 
+/// What the sensors can give. Which of them a machine has differs, and only those are said to work.
 const HWMON: &[Quantity] = &[
     Quantity::CpuTemp,
-    Quantity::CpuPower,
     Quantity::GpuTemp,
     Quantity::GpuHotspotTemp,
     Quantity::GpuMemTemp,
     Quantity::GpuPower,
+    Quantity::GpuPowerLimit,
+    Quantity::GpuVoltage,
     Quantity::GpuClock,
     Quantity::GpuMemClock,
     Quantity::GpuFan,
@@ -226,12 +251,18 @@ impl Source for Hwmon {
                 "the kernel exposes no readable hardware monitoring sensor",
             );
         }
+        let mut found: Vec<Quantity> = Vec::new();
         for reading in readings {
+            if !found.contains(&reading.quantity) {
+                found.push(reading.quantity);
+            }
             let label = match reading.quantity {
                 Quantity::GpuTemp
                 | Quantity::GpuHotspotTemp
                 | Quantity::GpuMemTemp
                 | Quantity::GpuPower
+                | Quantity::GpuPowerLimit
+                | Quantity::GpuVoltage
                 | Quantity::GpuClock
                 | Quantity::GpuMemClock
                 | Quantity::GpuFan => Some(label_gpu(&mut context.gpus, reading.gpu_bus)),
@@ -239,7 +270,7 @@ impl Source for Hwmon {
             };
             out.extend(Observation::new(reading.quantity, label, reading.value));
         }
-        SourceStatus::working("linux.hwmon", HWMON)
+        SourceStatus::working("linux.hwmon", &found)
     }
 }
 
@@ -311,9 +342,14 @@ pub(crate) fn sources() -> Vec<Box<dyn Source>> {
     vec![
         Box::new(Hwmon::new(root.clone())),
         Box::new(NvidiaSource::new()),
+        Box::new(counters::PackagePower::new(root.clone())),
         Box::new(counters::SharedMemory::new(root.clone())),
+        Box::new(counters::GpuMemoryUse::new(root.clone())),
         Box::new(counters::Disks::new(root.clone())),
-        Box::new(counters::Faults::new(root.clone())),
+        Box::new(pressure::Pressure::new(root.clone())),
+        Box::new(memory::Paging::new(root.clone())),
+        Box::new(memory::CompressedSwap::new(root.clone())),
+        Box::new(memory::FilesInMemory::new(root.clone())),
         Box::new(counters::Interrupts::new(root.clone())),
         Box::new(Battery::new(root)),
         Box::new(Missing::new(
@@ -327,7 +363,7 @@ pub(crate) fn sources() -> Vec<Box<dyn Source>> {
             "Linux has no counter of how far power or heat holds the processor back: the maximum frequency of cpufreq is a setting that thermal limits do not change on most drivers",
         )),
         Box::new(Missing::new(
-            "linux.rapl",
+            "linux.cpu-voltage",
             &[Quantity::CpuVoltage],
             "Linux exposes no CPU core voltage to a program without a vendor driver",
         )),
@@ -865,6 +901,9 @@ mod tests {
         write(root, "sys/class/hwmon/hwmon0/temp2_input", "42000\n");
         write(root, "sys/class/hwmon/hwmon0/temp2_label", "junction\n");
         write(root, "sys/class/hwmon/hwmon0/power1_average", "25000000\n");
+        write(root, "sys/class/hwmon/hwmon0/power1_cap", "170000000\n");
+        write(root, "sys/class/hwmon/hwmon0/in0_label", "vddgfx\n");
+        write(root, "sys/class/hwmon/hwmon0/in0_input", "536\n");
         write(root, "sys/class/hwmon/hwmon0/freq1_input", "178000000\n");
         write(root, "sys/class/hwmon/hwmon0/fan1_input", "0\n");
         write(root, "sys/class/hwmon/hwmon1/name", "k10temp\n");
@@ -881,6 +920,11 @@ mod tests {
             Some(42.0)
         );
         assert_eq!(find(&out, Quantity::GpuPower, Some("gpu0")), Some(25.0));
+        assert_eq!(
+            find(&out, Quantity::GpuPowerLimit, Some("gpu0")),
+            Some(170.0)
+        );
+        assert_eq!(find(&out, Quantity::GpuVoltage, Some("gpu0")), Some(0.536));
         assert_eq!(find(&out, Quantity::GpuClock, Some("gpu0")), Some(178.0));
         assert_eq!(find(&out, Quantity::GpuFan, Some("gpu0")), Some(0.0));
         assert_eq!(find(&out, Quantity::CpuTemp, None), Some(61.25));
@@ -888,6 +932,9 @@ mod tests {
             find(&out, Quantity::SensorTemp, Some("nvme/temp2")),
             Some(35.0)
         );
+        // No sensor here gives the power of the processor, and the source does not claim it does.
+        assert!(status.provides.contains(&Quantity::CpuTemp));
+        assert!(!status.provides.contains(&Quantity::CpuPower));
         assert_eq!(
             out.iter()
                 .filter(|o| o.quantity == Quantity::SensorTemp)
