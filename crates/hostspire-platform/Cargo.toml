@@ -9,7 +9,7 @@ repository.workspace = true
 
 [dependencies]
 thiserror = "2"
-sysinfo = { version = "0.40", default-features = false, features = ["system", "disk", "network"] }
+sysinfo = { version = "0.40", default-features = false, features = ["system", "disk", "network", "gpu"] }
 nvml-wrapper = "0.13"
 time.workspace = true
 
