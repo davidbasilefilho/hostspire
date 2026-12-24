@@ -48,6 +48,7 @@ const MAIN_METRICS: &[Metric] = &[
     Metric::DiskWriteLatency,
     Metric::DiskQueue,
     Metric::HardFaults,
+    Metric::PageReads,
     Metric::CompressedFaults,
     Metric::DirectReclaims,
     Metric::CpuInterrupt,
@@ -76,6 +77,8 @@ const MAIN_METRICS: &[Metric] = &[
     Metric::ProcessGpuMem,
     Metric::ProcessDiskRead,
     Metric::ProcessDiskWrite,
+    Metric::ProcessIoRead,
+    Metric::ProcessIoWrite,
 ];
 
 /// Readings that are too many to keep for a session: one for each core.
@@ -877,8 +880,6 @@ mod tests {
             cpu_percent: Some(cpu),
             memory_bytes: memory,
             gpu_percent: None,
-            disk_read_bytes: None,
-            disk_written_bytes: None,
             details: ProcessDetails::default(),
         }
     }

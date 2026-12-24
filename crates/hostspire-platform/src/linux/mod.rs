@@ -361,6 +361,11 @@ pub(crate) fn sources() -> Vec<Box<dyn Source>> {
             "Linux has no counter of how far power or heat holds the processor back: the maximum frequency of cpufreq is a setting that thermal limits do not change on most drivers",
         )),
         Box::new(Missing::new(
+            "linux.page-reads",
+            &[Quantity::PageReads],
+            "Linux counts the faults that waited for a disk (mem.faults.hard) and not the reads that answered them",
+        )),
+        Box::new(Missing::new(
             "linux.cpu-voltage",
             &[Quantity::CpuVoltage],
             "Linux exposes no CPU core voltage to a program without a vendor driver",

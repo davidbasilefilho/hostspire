@@ -50,9 +50,13 @@ pub enum Quantity {
     /// Mean number of requests waiting for or served by the disks, summed over all disks and
     /// averaged over the tick.
     DiskQueue,
-    /// How often pages had to be read from a disk, each second: the paging reads of Windows and, on
-    /// Linux, the major faults that memory did not answer.
+    /// How often a program waited for a page that had to be read from a disk, each second, over all
+    /// programs. The major faults of Linux that compressed memory did not answer, and the hard
+    /// faults of the processes on Windows.
     HardFaults,
+    /// How often the memory manager read from a disk to bring pages in, each second. One read can
+    /// answer many faults, or none when the pages are read ahead.
+    PageReads,
     /// How often pages were brought back from memory that the system had compressed, each second.
     /// The program waits for the processor to unpack them and for no disk.
     CompressedFaults,
@@ -62,7 +66,8 @@ pub enum Quantity {
     SwapIn,
     /// Bytes written to the swap per second, compressed memory included.
     SwapOut,
-    /// Memory that the compressed swap takes for what it holds.
+    /// Memory that the pages the system keeps compressed take: a compressed swap on Linux, the
+    /// compression store on Windows.
     SwapCompressed,
     /// How many bytes of the swap fit in one byte of the memory it takes.
     SwapRatio,
@@ -242,29 +247,31 @@ pub struct ProcessInfo {
     pub memory_bytes: u64,
     /// GPU utilisation of the process, when the system reports it.
     pub gpu_percent: Option<f64>,
-    /// Bytes the process has read from disks since it started, when the system reports it.
-    pub disk_read_bytes: Option<u64>,
-    /// Bytes the process has written to disks since it started, when the system reports it.
-    pub disk_written_bytes: Option<u64>,
-    /// What only some systems say about it.
+    /// What the system may not say about it.
     pub details: ProcessDetails,
 }
 
-/// What only some systems say about a process, Linux for now. A detail that is absent was not read
-/// and is never a zero: the system does not say it, or the process belongs to somebody else.
+/// What a system may not say about a process. A detail that is absent was not read and is never a
+/// zero: the system does not say it, or the process belongs to somebody else.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct ProcessDetails {
-    /// Bytes of the process that are in the swap, compressed memory included.
+    /// Bytes of the process that are in the swap, compressed memory included. Linux only.
     pub swap_bytes: Option<u64>,
     /// How often the process waited for a page that was not in memory, each second over the last
     /// tick, compressed memory included.
     pub major_faults: Option<f64>,
     /// Memory of the graphics cards that the process takes.
     pub gpu_memory_bytes: Option<u64>,
-    /// Bytes read from disks per second over the last tick.
+    /// Bytes read from disks per second over the last tick. Linux only.
     pub disk_read: Option<f64>,
-    /// Bytes written to disks per second over the last tick.
+    /// Bytes written to disks per second over the last tick. Linux only.
     pub disk_write: Option<f64>,
+    /// Bytes that the process asked to read per second over the last tick, from files, pipes and
+    /// devices. What the cache in memory answered is in it.
+    pub io_read: Option<f64>,
+    /// Bytes that the process asked to write per second over the last tick, to files, pipes and
+    /// devices.
+    pub io_write: Option<f64>,
 }
 
 impl ProcessDetails {
@@ -281,6 +288,8 @@ impl ProcessDetails {
             ),
             disk_read: both(self.disk_read, other.disk_read, |a, b| a + b),
             disk_write: both(self.disk_write, other.disk_write, |a, b| a + b),
+            io_read: both(self.io_read, other.io_read, |a, b| a + b),
+            io_write: both(self.io_write, other.io_write, |a, b| a + b),
         }
     }
 }

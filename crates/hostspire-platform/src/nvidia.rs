@@ -1,4 +1,4 @@
-//! NVIDIA temperature, power, clocks and fan through NVML, which the driver installs.
+//! NVIDIA memory, temperature, power, clocks and fan through NVML, which the driver installs.
 
 use std::ffi::OsString;
 use std::time::{Duration, Instant};
@@ -12,8 +12,10 @@ use crate::types::{Observation, Quantity, SourceStatus};
 const NAME: &str = "nvidia.nvml";
 const PROVIDES: &[Quantity] = &[
     Quantity::GpuMemUsed,
+    Quantity::GpuMemUtil,
     Quantity::GpuTemp,
     Quantity::GpuPower,
+    Quantity::GpuPowerLimit,
     Quantity::GpuClock,
     Quantity::GpuMemClock,
     Quantity::GpuFan,
@@ -131,6 +133,20 @@ fn read_devices(
                     .power_usage()
                     .ok()
                     .map(|milliwatts| f64::from(milliwatts) / 1000.0),
+            ),
+            (
+                Quantity::GpuPowerLimit,
+                device
+                    .enforced_power_limit()
+                    .ok()
+                    .map(|milliwatts| f64::from(milliwatts) / 1000.0),
+            ),
+            (
+                Quantity::GpuMemUtil,
+                device
+                    .utilization_rates()
+                    .ok()
+                    .map(|rates| f64::from(rates.memory.min(100))),
             ),
             (
                 Quantity::GpuClock,

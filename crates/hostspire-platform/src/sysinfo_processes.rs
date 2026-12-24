@@ -26,11 +26,11 @@ use crate::types::{ProcessDetails, ProcessInfo};
 /// and tick.
 ///
 /// The graphics use is never asked for: the library counts a device that a child inherited once
-/// for every process, so the module of the system reads it.
+/// for every process, so the module of the system reads it. That module reads the traffic of the
+/// disks too, because the library leaves out what the cache answered.
 fn everyone(with_cpu: bool) -> ProcessRefreshKind {
     let kind = ProcessRefreshKind::nothing()
         .with_memory()
-        .with_disk_usage()
         .with_exe(UpdateKind::Always);
     if with_cpu { kind.with_cpu() } else { kind }
 }
@@ -105,7 +105,6 @@ pub(crate) fn list(
         .iter()
         .filter(|(pid, _)| pid.as_u32() != 0)
         .map(|(pid, process)| {
-            let usage = process.disk_usage();
             let measured = with_cpu && earlier.contains(&(pid.as_u32(), process.start_time()));
             ProcessInfo {
                 pid: pid.as_u32(),
@@ -123,9 +122,6 @@ pub(crate) fn list(
                     .then(|| (f64::from(process.cpu_usage()) / cores).clamp(0.0, 100.0)),
                 memory_bytes: process.memory(),
                 gpu_percent: None,
-                // Zero totals are what the library reports for a process it cannot read.
-                disk_read_bytes: Some(usage.total_read_bytes).filter(|bytes| *bytes > 0),
-                disk_written_bytes: Some(usage.total_written_bytes).filter(|bytes| *bytes > 0),
                 details: ProcessDetails::default(),
             }
         })

@@ -32,6 +32,7 @@ pub fn metric_of(quantity: Quantity) -> Metric {
         Quantity::DiskWriteLatency => Metric::DiskWriteLatency,
         Quantity::DiskQueue => Metric::DiskQueue,
         Quantity::HardFaults => Metric::HardFaults,
+        Quantity::PageReads => Metric::PageReads,
         Quantity::CompressedFaults => Metric::CompressedFaults,
         Quantity::DirectReclaims => Metric::DirectReclaims,
         Quantity::SwapIn => Metric::SwapIn,
@@ -110,6 +111,8 @@ pub(in crate::collect) fn details(details: &ProcessDetails) -> impl Iterator<Ite
         ),
         (Metric::ProcessDiskRead, details.disk_read),
         (Metric::ProcessDiskWrite, details.disk_write),
+        (Metric::ProcessIoRead, details.io_read),
+        (Metric::ProcessIoWrite, details.io_write),
     ]
     .into_iter()
     .filter_map(|(metric, value)| Some((metric, value?)))
@@ -132,8 +135,13 @@ impl Total {
             .saturating_add(self.details.swap_bytes.unwrap_or(0)) as f64
     }
 
-    fn disk(&self) -> f64 {
-        self.details.disk_read.unwrap_or(0.0) + self.details.disk_write.unwrap_or(0.0)
+    /// What it moves with the disks or, on a system that does not tell that apart, with everything.
+    fn traffic(&self) -> f64 {
+        let details = &self.details;
+        match (details.disk_read, details.disk_write) {
+            (None, None) => details.io_read.unwrap_or(0.0) + details.io_write.unwrap_or(0.0),
+            (read, write) => read.unwrap_or(0.0) + write.unwrap_or(0.0),
+        }
     }
 }
 
@@ -157,8 +165,8 @@ fn choose<'a>(chosen: &mut Vec<&'a String>, limit: usize, mut ranked: Vec<(&'a S
 /// The executables that use the most CPU, memory, GPU or disk, each with the sum over its processes.
 ///
 /// The `limit` biggest users of each of the four are kept, so at most four times `limit`
-/// entries come back, the biggest CPU users first. The swap counts as memory, and only Linux says
-/// how much a program uses the disks. An executable whose CPU use was not measured
+/// entries come back, the biggest CPU users first. The swap counts as memory. Windows does not say
+/// how much a program uses the disks, so there it is everything that the program reads and writes. An executable whose CPU use was not measured
 /// (the first tick, or a process the system would not tell about) is left out, because the
 /// model has no way to say "unknown" for it. Only file names leave: never a path or a command
 /// line.
@@ -211,7 +219,7 @@ pub fn top_usage(
         limit,
         measured
             .iter()
-            .map(|(name, total)| (*name, total.disk()))
+            .map(|(name, total)| (*name, total.traffic()))
             .collect(),
     );
     choose(
@@ -270,8 +278,6 @@ mod tests {
             cpu_percent: cpu,
             memory_bytes: memory,
             gpu_percent: gpu,
-            disk_read_bytes: None,
-            disk_written_bytes: None,
             details: ProcessDetails::default(),
         }
     }

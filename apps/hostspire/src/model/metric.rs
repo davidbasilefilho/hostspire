@@ -65,10 +65,11 @@ metrics! {
     DiskWriteLatency => "disk.latency.write", Milliseconds;
     /// Mean number of requests waiting for the disks or served by them, summed over all disks.
     DiskQueue => "disk.queue", Count;
-    /// How often pages had to be read from a disk, each second: the paging reads of Windows, those of
-    /// files through the cache included, and the major faults of Linux that memory did not answer. The
-    /// two do not compare.
+    /// How often a program waited for a page that had to be read from a disk, each second, over all
+    /// programs.
     HardFaults => "mem.faults.hard", PerSecond;
+    /// How often the memory manager of Windows read from a disk to bring pages in, each second.
+    PageReads => "mem.page.reads", PerSecond;
     /// How often pages were brought back from compressed memory, each second, with no disk involved.
     CompressedFaults => "mem.faults.compressed", PerSecond;
     /// How often a program that asked for memory had to free some itself first, each second.
@@ -77,7 +78,7 @@ metrics! {
     SwapIn => "swap.in", BytesPerSecond;
     /// What was written to the swap, compressed memory included.
     SwapOut => "swap.out", BytesPerSecond;
-    /// Memory that the compressed swap takes for what it holds.
+    /// Memory that the pages the system keeps compressed take.
     SwapCompressed => "swap.compressed", Bytes;
     /// How many bytes of the swap fit in one byte of the memory it takes.
     SwapRatio => "swap.ratio", Count;
@@ -163,6 +164,11 @@ metrics! {
     ProcessDiskRead => "process.disk.read", BytesPerSecond;
     /// Bytes that one executable wrote to the disks each second.
     ProcessDiskWrite => "process.disk.write", BytesPerSecond;
+    /// Bytes that one executable asked to read each second, from files, pipes and devices, whether a
+    /// disk or the cache in memory answered.
+    ProcessIoRead => "process.io.read", BytesPerSecond;
+    /// Bytes that one executable asked to write each second, to files, pipes and devices.
+    ProcessIoWrite => "process.io.write", BytesPerSecond;
     /// Frames that the display is given each second while a game is in the foreground, those that
     /// the game or the graphics driver generated included.
     FrameRate => "app.fps", FramesPerSecond;

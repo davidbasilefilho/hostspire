@@ -48,6 +48,34 @@ pub(crate) fn parse_swap(status: &str) -> Option<u64> {
     parse_size(line)
 }
 
+/// What a process has read and written since it started, from its `io`: with the disks, and with
+/// everything it reads and writes, which the kernel calls characters.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Traffic {
+    disk_read: Option<u64>,
+    disk_written: Option<u64>,
+    read: Option<u64>,
+    written: Option<u64>,
+}
+
+pub(crate) fn parse_io(text: &str) -> Traffic {
+    let mut traffic = Traffic::default();
+    for line in text.lines() {
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
+        let slot = match key {
+            "read_bytes" => &mut traffic.disk_read,
+            "write_bytes" => &mut traffic.disk_written,
+            "rchar" => &mut traffic.read,
+            "wchar" => &mut traffic.written,
+            _ => continue,
+        };
+        *slot = value.trim().parse().ok();
+    }
+    traffic
+}
+
 /// A size as the kernel writes it: `200572 KiB`, `8 MiB`, `12 kB` or, without a unit, bytes.
 fn parse_size(text: &str) -> Option<u64> {
     let mut words = text.split_whitespace();
@@ -156,7 +184,9 @@ pub(crate) fn engine_type(name: &str) -> &'static str {
         "gfx" | "render" | "rcs" => "3D",
         "compute" | "ccs" => "Compute",
         "dma" | "copy" | "bcs" => "Copy",
-        "dec" | "enc" | "video" | "vcs" | "uvd" | "vce" | "vcn" | "jpeg" => "Video",
+        "dec" | "enc" | "video" | "vcs" | "vecs" | "uvd" | "vce" | "vcn" | "vpe" | "jpeg" => {
+            "Video"
+        }
         _ => "Other",
     }
 }
@@ -335,8 +365,7 @@ fn compare(
 #[derive(Debug, Clone, Copy, Default)]
 struct Counts {
     faults: Option<u64>,
-    read: Option<u64>,
-    written: Option<u64>,
+    traffic: Traffic,
     swap: Option<u64>,
 }
 
@@ -436,8 +465,7 @@ impl Details {
             };
             let counts = Counts {
                 faults: read("stat").and_then(|text| parse_major_faults(&text)),
-                read: process.disk_read_bytes,
-                written: process.disk_written_bytes,
+                traffic: read("io").map(|text| parse_io(&text)).unwrap_or_default(),
                 swap,
             };
             let before = before.unwrap_or_default();
@@ -446,8 +474,11 @@ impl Details {
             };
             process.details.swap_bytes = swap;
             process.details.major_faults = rate(before.faults, counts.faults);
-            process.details.disk_read = rate(before.read, counts.read);
-            process.details.disk_write = rate(before.written, counts.written);
+            let (then, now) = (before.traffic, counts.traffic);
+            process.details.disk_read = rate(then.disk_read, now.disk_read);
+            process.details.disk_write = rate(then.disk_written, now.disk_written);
+            process.details.io_read = rate(then.read, now.read);
+            process.details.io_write = rate(then.written, now.written);
             next.insert(key, counts);
         }
         self.counts = next;
@@ -535,8 +566,6 @@ mod tests {
             cpu_percent: None,
             memory_bytes: 1,
             gpu_percent: None,
-            disk_read_bytes: Some(1000),
-            disk_written_bytes: None,
             details: ProcessDetails::default(),
         }
     }
@@ -613,6 +642,7 @@ mod tests {
         fs::create_dir_all(&folder).expect("a folder");
         fs::write(folder.join("stat"), "40 (x) S 1 1 1 0 -1 0 0 0 10 0").expect("a file");
         fs::write(folder.join("status"), "VmSwap:\t4 kB\n").expect("a file");
+        fs::write(folder.join("io"), "rchar: 3000\nread_bytes: 1000\n").expect("a file");
         let mut details = Details::new(root.path().to_path_buf());
         let start = Instant::now();
         let mut processes = [process(40, 100)];
@@ -621,18 +651,19 @@ mod tests {
         assert_eq!(processes[0].details.swap_bytes, Some(4096));
 
         fs::write(folder.join("stat"), "40 (x) S 1 1 1 0 -1 0 0 0 16 0").expect("a file");
-        processes[0].disk_read_bytes = Some(5000);
+        fs::write(folder.join("io"), "rchar: 9000\nread_bytes: 5000\n").expect("a file");
         details.read(
             &mut processes,
             start + Duration::from_secs(2),
             &mut Vec::new(),
         );
         assert_eq!(processes[0].details.disk_read, Some(2000.0));
+        assert_eq!(processes[0].details.io_read, Some(3000.0));
         assert_eq!(processes[0].details.major_faults, Some(3.0));
         assert_eq!(processes[0].details.disk_write, None, "never counted");
 
         let mut reused = [process(40, 999)];
-        reused[0].disk_read_bytes = Some(9000);
+        fs::write(folder.join("io"), "read_bytes: 9000\n").expect("a file");
         details.read(&mut reused, start + Duration::from_secs(4), &mut Vec::new());
         assert_eq!(reused[0].details.disk_read, None);
     }

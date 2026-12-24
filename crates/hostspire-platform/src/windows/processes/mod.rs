@@ -4,30 +4,36 @@
 //! guards its memory, such as a game with anti-cheat, can take any other access to it as an
 //! attack. So:
 //!
-//! * pid, parent, start time, CPU time, memory and disk totals of every process come from one
-//!   system-wide query that opens no process (`crate::winproc` parses it);
+//! * pid, parent, start time, CPU time, memory, hard faults and what it read and wrote come, for
+//!   every process, from one system-wide query that opens no process (`crate::winproc` parses it);
 //! * the image path is read once per process with `PROCESS_QUERY_LIMITED_INFORMATION`; a refusal
 //!   is tried again on the next ticks, up to three attempts in all, because a process that has
 //!   just started can refuse for a moment, and is then remembered (`crate::winproc::PathCache`);
-//! * GPU use comes from the performance counters, which read no process;
+//! * GPU use and video memory come from the performance counters, which read no process;
 //! * the working directory is not read at all, because Windows gives it only by reading the
 //!   memory of the process. It is `None`.
 
 mod ffi;
 
-use std::collections::HashMap;
 use std::time::Instant;
 
 use ffi::ProcessQuery;
 
-use super::counters::ProcessGpu;
+use super::counters::{GpuUse, ProcessGpu};
 use crate::types::{Observation, ProcessDetails, ProcessInfo, Quantity, SourceStatus};
 use crate::winproc::{
-    CpuTracker, PathCache, RawProcess, file_time_to_date, now_as_file_time, recognises_layout,
+    CpuTracker, PathCache, RateTracker, RawProcess, compression_store, file_time_to_date,
+    now_as_file_time, recognises_layout,
 };
 
 const PROCESSES: &str = "processes";
 const PROCESS_GPU: &str = "processes.gpu";
+const PROCESS_DISK: &str = "processes.disk";
+const PROCESS_SWAP: &str = "processes.swap";
+const HARD_FAULTS: &str = "windows.hard-faults";
+const HARD_FAULTS_PROVIDES: &[Quantity] = &[Quantity::HardFaults];
+const COMPRESSION: &str = "windows.memory-compression";
+const COMPRESSION_PROVIDES: &[Quantity] = &[Quantity::SwapCompressed];
 const GPU_ENGINE: &str = "windows.pdh.gpu-engine";
 const GPU_ENGINE_PROVIDES: &[Quantity] = &[Quantity::GpuEngineUtil];
 
@@ -36,6 +42,7 @@ pub(crate) struct Processes {
     query: Result<ProcessQuery, String>,
     gpu: ProcessGpu,
     tracker: CpuTracker,
+    rates: RateTracker,
     last: Option<Instant>,
     /// Image paths by process id and creation time. A process the system refuses to describe is
     /// asked about a few times and then left without one.
@@ -50,6 +57,7 @@ impl Processes {
             query: ProcessQuery::open(),
             gpu: ProcessGpu::new(),
             tracker: CpuTracker::default(),
+            rates: RateTracker::default(),
             last: None,
             paths: PathCache::default(),
             layout_known: false,
@@ -58,7 +66,8 @@ impl Processes {
 
     /// Every process with the readings that were taken now, and the state of the sources that
     /// provided them. `cores` is the number of logical cores. The GPU engine counters that give
-    /// the use of each process give that of each type of engine too, which is added to `out`.
+    /// the use of each process give that of each type of engine too, which is added to `out` with
+    /// the hard faults of all processes and the memory that compressed pages take.
     pub(crate) fn list(
         &mut self,
         cores: usize,
@@ -69,7 +78,13 @@ impl Processes {
         let raw = match self.read() {
             Ok(raw) => raw,
             Err(reason) => {
-                sources.push(SourceStatus::unavailable(PROCESSES, &[], reason));
+                for (name, provides) in [
+                    (HARD_FAULTS, HARD_FAULTS_PROVIDES),
+                    (COMPRESSION, COMPRESSION_PROVIDES),
+                    (PROCESSES, &[]),
+                ] {
+                    sources.push(SourceStatus::unavailable(name, provides, reason.clone()));
+                }
                 return (Vec::new(), sources);
             }
         };
@@ -79,6 +94,34 @@ impl Processes {
         let elapsed = self.last.map(|last| now.duration_since(last));
         self.last = Some(now);
         let cpu = self.tracker.update(&raw, elapsed, cores);
+        let (rates, hard_faults) = self.rates.update(&raw, elapsed);
+        out.extend(hard_faults.and_then(|rate| Observation::new(Quantity::HardFaults, None, rate)));
+        sources.push(SourceStatus::working(HARD_FAULTS, HARD_FAULTS_PROVIDES));
+        match compression_store(&raw) {
+            Some(bytes) => {
+                out.extend(Observation::new(
+                    Quantity::SwapCompressed,
+                    None,
+                    bytes as f64,
+                ));
+                sources.push(SourceStatus::working(COMPRESSION, COMPRESSION_PROVIDES));
+            }
+            None => sources.push(SourceStatus::unavailable(
+                COMPRESSION,
+                COMPRESSION_PROVIDES,
+                "Windows is not compressing memory: no process holds compressed pages",
+            )),
+        }
+        sources.push(SourceStatus::unavailable(
+            PROCESS_DISK,
+            &[],
+            "Windows tells only an administrator what a program reads from the disks; process.io has all that it reads and writes",
+        ));
+        sources.push(SourceStatus::unavailable(
+            PROCESS_SWAP,
+            &[],
+            "Windows does not say how much of a program is in the page file",
+        ));
 
         let live: Vec<(u32, u64)> = raw
             .iter()
@@ -92,6 +135,7 @@ impl Processes {
             .filter(|process| process.pid != 0)
             .map(|process| {
                 let exe = self.paths.get((process.pid, process.created));
+                let rates = rates.get(&process.pid).copied().unwrap_or_default();
                 ProcessInfo {
                     pid: process.pid,
                     parent: (process.parent != 0).then_some(process.parent),
@@ -101,31 +145,33 @@ impl Processes {
                     started_at: file_time_to_date(process.created),
                     cpu_percent: cpu.get(&process.pid).copied(),
                     memory_bytes: process.working_set,
-                    gpu_percent: gpu.get(&process.pid).copied(),
-                    disk_read_bytes: Some(process.read_bytes),
-                    disk_written_bytes: Some(process.write_bytes),
-                    details: ProcessDetails::default(),
+                    gpu_percent: gpu.by_process.get(&process.pid).copied(),
+                    details: ProcessDetails {
+                        major_faults: rates.hard_faults,
+                        gpu_memory_bytes: gpu.memory.get(&process.pid).copied(),
+                        io_read: rates.read,
+                        io_write: rates.written,
+                        ..ProcessDetails::default()
+                    },
                 }
             })
             .collect();
         (processes, sources)
     }
 
-    /// The GPU use of each process by process id. The use of each engine type goes to `out`, and
-    /// the state of both counters' sources to `sources`, whether they work or not.
-    fn read_gpu(
-        &mut self,
-        out: &mut Vec<Observation>,
-        sources: &mut Vec<SourceStatus>,
-    ) -> HashMap<u32, f64> {
+    /// What each process uses of the cards, by process id. The use of each engine type goes to
+    /// `out`, and the state of both counters' sources to `sources`, whether they work or not.
+    fn read_gpu(&mut self, out: &mut Vec<Observation>, sources: &mut Vec<SourceStatus>) -> GpuUse {
         match self.gpu.read() {
-            Ok(usage) => {
+            Ok(mut usage) => {
                 sources.push(SourceStatus::working(PROCESS_GPU, &[]));
                 sources.push(SourceStatus::working(GPU_ENGINE, GPU_ENGINE_PROVIDES));
-                out.extend(usage.by_engine.into_iter().filter_map(|(engine, percent)| {
-                    Observation::new(Quantity::GpuEngineUtil, Some(engine), percent)
-                }));
-                usage.by_process
+                out.extend(std::mem::take(&mut usage.by_engine).into_iter().filter_map(
+                    |(engine, percent)| {
+                        Observation::new(Quantity::GpuEngineUtil, Some(engine), percent)
+                    },
+                ));
+                usage
             }
             Err(reason) => {
                 sources.push(SourceStatus::unavailable(PROCESS_GPU, &[], reason.clone()));
@@ -134,7 +180,7 @@ impl Processes {
                     GPU_ENGINE_PROVIDES,
                     reason,
                 ));
-                HashMap::new()
+                GpuUse::default()
             }
         }
     }
@@ -194,7 +240,8 @@ mod tests {
         .expect("a child");
         let mut processes = Processes::new();
         let (first, sources) = processes.list(4, &mut Vec::new());
-        let (second, _) = processes.list(4, &mut Vec::new());
+        let mut out = Vec::new();
+        let (second, _) = processes.list(4, &mut out);
         let own = std::process::id();
         let found = second
             .iter()
@@ -217,7 +264,12 @@ mod tests {
                 && started_ticks <= now_as_file_time() + 5 * 10_000_000,
             "the start time is within seconds of when the child was started"
         );
-        assert!(found.memory_bytes > 0 && found.disk_read_bytes.is_some());
+        assert!(found.memory_bytes > 0 && found.details.io_read.is_some());
+        assert!(
+            out.iter()
+                .any(|observation| observation.quantity == Quantity::HardFaults),
+            "the hard faults are where this version of Windows has them"
+        );
         assert!(
             found.cwd.is_none(),
             "the working directory is never read on Windows"

@@ -326,8 +326,6 @@ mod tests {
             cpu_percent: Some(1.0),
             memory_bytes: 1000,
             gpu_percent: None,
-            disk_read_bytes: None,
-            disk_written_bytes: None,
             details: ProcessDetails::default(),
         }]
     }
@@ -482,8 +480,6 @@ mod tests {
                 cpu_percent: Some(1.0),
                 memory_bytes: 1000,
                 gpu_percent: None,
-                disk_read_bytes: None,
-                disk_written_bytes: None,
                 details: ProcessDetails::default(),
             }],
             foreground: front.then(|| Foreground {
