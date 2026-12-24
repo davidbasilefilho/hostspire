@@ -30,8 +30,6 @@
 #       whose manifest is not above main's fails here. A tag that already points at <commit> is a
 #       rerun and is accepted; a tag on another commit fails, because a published version is
 #       never replaced.
-#
-# Written for bash 3.2, which macOS ships.
 set -euo pipefail
 
 readonly ZEROVER='^0\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})(-dev\.([1-9][0-9]{0,8}))?$'

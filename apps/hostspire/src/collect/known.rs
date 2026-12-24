@@ -45,8 +45,6 @@ pub(in crate::collect) const HOSTS: &[&str] = &[
     "gnome-terminal-server",
     "konsole",
     "xterm",
-    "terminal",
-    "iterm2",
     "tmux",
     "screen",
     "zellij",
@@ -131,13 +129,11 @@ const LAUNCHERS: &[&str] = &[
 /// points. Hosts, never recorded themselves.
 const SYSTEM_HOSTS: &[&str] = &[
     "explorer",
-    "finder",
     "conhost",
     "openconsole",
     "services",
     "init",
     "systemd",
-    "launchd",
     "sshd",
     "dockerd",
 ];
@@ -186,7 +182,6 @@ pub(in crate::collect) const BUILD_TOOLS: &[&str] = &[
     "maturin",
     "swift",
     "swift-build",
-    "xcodebuild",
     "zig",
     "nim",
     "javac",
@@ -253,16 +248,6 @@ const SYSTEM: &[&str] = &[
     "systemd-logind",
     "systemd-udevd",
     "kthreadd",
-    "kernel_task",
-    "windowserver",
-    "loginwindow",
-    "coreaudiod",
-    "mds",
-    "mds_stores",
-    "mdworker",
-    "mdworker_shared",
-    "distnoted",
-    "cfprefsd",
     "hostspire",
     "hostspired",
     // What Wine runs beside every Windows program, which the person never started.
@@ -327,7 +312,6 @@ fn is_auxiliary(plain_name: &str) -> bool {
 /// Folders that belong to the system and hold no program the person runs.
 const SYSTEM_FOLDERS: &[&str] = &[
     "/windows/",
-    "/system/library/",
     "/usr/libexec/",
     "/usr/sbin/",
     "/sbin/",

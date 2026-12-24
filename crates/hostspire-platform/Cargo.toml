@@ -9,16 +9,12 @@ repository.workspace = true
 
 [dependencies]
 thiserror = "2"
-sysinfo = { version = "0.40", default-features = false, features = ["system", "disk", "network", "component", "gpu"] }
+sysinfo = { version = "0.40", default-features = false, features = ["system", "disk", "network", "gpu"] }
+nvml-wrapper = "0.13"
 time.workspace = true
 
-[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
-serde_json.workspace = true
-
-[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
-nvml-wrapper = "0.13"
-
 [target.'cfg(target_os = "linux")'.dependencies]
+serde_json.workspace = true
 rustix = { version = "1", features = ["fs", "param"] }
 
 [target.'cfg(windows)'.dependencies]
@@ -41,7 +37,6 @@ wmi = { version = "0.18", default-features = false }
 
 [dev-dependencies]
 # The tests compile the Linux module on every system.
-nvml-wrapper = "0.13"
 serde_json.workspace = true
 proptest = "1"
 tempfile = "3"

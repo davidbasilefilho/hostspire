@@ -14,7 +14,7 @@ A typical machine writes about 6 MB a day of readings, and the whole database st
 A reading that cannot be taken is left out, never stored as zero. `hostspire doctor` gives the reason for each. Two limits are worth knowing:
 
 - Windows gives the temperature and voltage of the processor only to a kernel driver. hostspire never installs one, so they are unavailable there. The power of the processor is read from the Energy Meter counters of Windows, on machines that offer them.
-- The frame rate is kept while a game is in the foreground, on Windows only. Windows counts the frames that it gives to each display, and hostspire reads the count of the display that the game is on, with any graphics card and without administrator rights. It is the number of frames shown, so those that the game or the driver generated between two drawn ones count too, and for a game in a window it is how often the whole display was drawn. Linux and macOS tell an ordinary program nothing about the frames of another.
+- The frame rate is kept while a game is in the foreground, on Windows only. Windows counts the frames that it gives to each display, and hostspire reads the count of the display that the game is on, with any graphics card and without administrator rights. It is the number of frames shown, so those that the game or the driver generated between two drawn ones count too, and for a game in a window it is how often the whole display was drawn. Linux tells an ordinary program nothing about the frames of another.
 
 ## What is never recorded
 
@@ -30,7 +30,6 @@ The names of the programs you use are recorded, because the history is about the
 |---|---|---|---|
 | Windows | `%LOCALAPPDATA%\hostspire` | `%APPDATA%\hostspire\config.toml` | `%LOCALAPPDATA%\hostspire\logs` |
 | Linux | `~/.local/share/hostspire` | `~/.config/hostspire/config.toml` | `~/.local/state/hostspire` |
-| macOS | `~/Library/Application Support/hostspire` | `~/Library/Application Support/hostspire/config.toml` | `~/Library/Logs/hostspire` |
 
 On Linux the `XDG_DATA_HOME`, `XDG_CONFIG_HOME` and `XDG_STATE_HOME` variables are followed. The folders can be read by your user alone.
 
@@ -91,7 +90,7 @@ A stutter is often not a lack of processor or of graphics: it is a program that 
 
 ### What holds a graphics card back
 
-A card whose `gpu.power` stays at `gpu.power.limit` is held back by its power. `gpu.mem.util` is how busy the controller of its memory is, and `gpu.voltage` the voltage of its core. On Linux they need an AMD card, and hostspire does not read them on Windows and macOS yet.
+A card whose `gpu.power` stays at `gpu.power.limit` is held back by its power. `gpu.mem.util` is how busy the controller of its memory is, and `gpu.voltage` the voltage of its core. On Linux they need an AMD card, and hostspire does not read them on Windows yet.
 
 The driver of AMD cards also has flags that say what limits the card. hostspire does not record them: on the card they were tried on, the one of the temperature was set most of the time while the card was idle at 51 °C.
 
@@ -101,4 +100,3 @@ Where a system gives no ordinary program a reading, it is unavailable and `hosts
 
 - Windows: the counters that explain a stutter are read from its performance counters, without elevation, but for those marked as Linux only.
 - Linux: `cpu.power` needs the energy counter of the processor, which most systems let only root read. `cpu.limit` and `gpu.engine.util` are unavailable, because the kernel has no counter of the first, and gives the second only through the files of the programs that use the card and the libraries of the vendors, which hostspire does not read. `gpu.mem.shared` needs an AMD card.
-- macOS: none of them is read yet. It gives a program no interrupt time at all.

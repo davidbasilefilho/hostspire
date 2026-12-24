@@ -98,8 +98,6 @@ jobs:
             os: windows-latest
           - name: linux
             os: ubuntu-latest
-          - name: macos
-            os: macos-latest
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     permissions:

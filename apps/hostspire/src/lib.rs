@@ -1,6 +1,6 @@
 //! Host telemetry: what is in a computer, how it performs during real work, and whether it is stable.
 //!
-//! This library holds everything that is the same on Windows, Linux and macOS. What depends on the
+//! This library holds everything that is the same on Windows and Linux. What depends on the
 //! operating system comes from [`hostspire_platform`].
 //!
 //! - [`model`]: the types that the other modules, the database and the synchronised files share.

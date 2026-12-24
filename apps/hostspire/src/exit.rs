@@ -10,13 +10,11 @@ use std::process::ExitCode;
 ///
 /// - On Linux the unit restarts the service after code 1 or a crash, thirty seconds later and at
 ///   most three times in ten minutes, and never after codes 2 to 5.
-/// - On macOS the agent restarts the service after every code except 0, thirty seconds later and
-///   without a limit.
 /// - On Windows the task starts the service again within a minute after any code, unless
 ///   `hostspire service stop` turned the task off.
 ///
 /// So the service never relies on the system to stay down: a code other than 1 means that the
-/// cause is written in the log, and on macOS and Windows the next start meets it again.
+/// cause is written in the log, and on Windows the next start meets it again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Exit {
     /// The work was done, or the service stopped because it was asked to. Code 0.
