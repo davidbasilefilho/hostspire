@@ -278,6 +278,7 @@ pub fn hour_file(machine: Uuid, hour: i64, revision: u32) -> HourFile {
                         min: 10.0,
                         max: 90.0,
                     },
+                    p05: None,
                     p95: None,
                     foreground: None,
                 }],

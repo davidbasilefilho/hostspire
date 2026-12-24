@@ -122,6 +122,7 @@ fn session(id: u128, program: &str) -> SessionRecord {
         metric,
         label: None,
         stats: Stats::of(1.0),
+        p05: None,
         p95: None,
         foreground: None,
     };

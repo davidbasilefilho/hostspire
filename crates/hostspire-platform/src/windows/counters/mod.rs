@@ -12,7 +12,9 @@ use std::collections::{BTreeSet, HashMap};
 
 use ffi::{Query, RawArray};
 
-pub(crate) use stall::{DiskSource, FaultSource, InterruptSource, LimitSource, SharedMemorySource};
+pub(crate) use stall::{
+    DiskSource, InterruptSource, LimitSource, PageReadSource, SharedMemorySource,
+};
 
 use crate::source::{Context, Source};
 use crate::types::{Observation, Quantity, SourceStatus};
@@ -400,10 +402,14 @@ impl Source for CpuPowerSource {
 }
 
 /// What the GPU engine counters say, by process and by engine type.
+#[derive(Default)]
 pub(crate) struct GpuUse {
     /// Percent of the busiest engine kind, by process id. A process that uses no GPU has no
     /// entry.
     pub by_process: HashMap<u32, f64>,
+    /// Bytes of the memory of the cards that each process takes, by process id. Empty when the
+    /// counter gives nothing.
+    pub memory: HashMap<u32, u64>,
     /// Percent of the busiest engine of each type, which is what the machine's graphics are
     /// doing whichever process asks for it.
     pub by_engine: Vec<(String, f64)>,
@@ -414,6 +420,8 @@ pub(crate) struct GpuUse {
 /// both uses.
 pub(crate) struct ProcessGpu {
     state: Result<Query, String>,
+    /// The memory has a query of its own, so that a system that lacks it keeps the use.
+    memory: Result<Query, String>,
     /// The engine types seen so far; see [`gpu_by_engine`].
     engines: BTreeSet<String>,
 }
@@ -424,6 +432,7 @@ impl ProcessGpu {
         ProcessGpu {
             state: Query::open(&[r"\GPU Engine(*)\Utilization Percentage"])
                 .and_then(|query| query.collect().map(|()| query)),
+            memory: Query::open(&[r"\GPU Process Memory(*)\Dedicated Usage"]),
             engines: BTreeSet::new(),
         }
     }
@@ -433,7 +442,15 @@ impl ProcessGpu {
         let query = self.state.as_ref().map_err(Clone::clone)?;
         query.collect()?;
         let instances = pairs(parse_items(&query.read(0)?));
+        let memory = self
+            .memory
+            .as_ref()
+            .ok()
+            .and_then(|query| query.collect().and_then(|()| query.read(0)).ok())
+            .map(|array| crate::winproc::gpu_memory_by_process(&pairs(parse_items(&array))))
+            .unwrap_or_default();
         Ok(GpuUse {
+            memory,
             by_process: crate::winproc::gpu_by_process(&instances),
             by_engine: gpu_by_engine(&instances, &mut self.engines),
         })

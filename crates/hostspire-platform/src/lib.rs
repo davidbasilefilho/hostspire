@@ -1,5 +1,5 @@
 //! Everything hostspire reads from the operating system, behind one safe interface that is the
-//! same on Windows, Linux and macOS.
+//! same on Windows and Linux.
 //!
 //! Each system has its own module with the same function names and signatures, and Cargo compiles
 //! only the current one with its dependencies. Parsing of what the system returns is kept apart
@@ -8,10 +8,8 @@
 //! depends on no other hostspire crate: it returns plain types that the caller maps to its own.
 //!
 //! Everything here is passive. A function does one step when called; it starts no thread, timer
-//! or retry, because the caller's supervisor owns all of that. Two functions wait, and say so:
-//! [`wait_for_end`] blocks until the session ends, on a thread that the caller owns, and stopping
-//! the service on macOS waits up to 30 s for launchd to let go of the agent, because loading it
-//! again before then fails.
+//! or retry, because the caller's supervisor owns all of that. One function waits, and says so:
+//! [`wait_for_end`] blocks until the session ends, on a thread that the caller owns.
 
 mod boot;
 mod command;
@@ -26,11 +24,6 @@ mod identity;
 mod inventory;
 #[cfg(any(target_os = "linux", test))]
 mod linux;
-#[cfg(any(target_os = "macos", test))]
-mod macos;
-// NVML exists on Windows and Linux; other builds compile it only because the test build of
-// `linux` uses it.
-#[cfg(any(windows, target_os = "linux", test))]
 mod nvidia;
 mod sampler;
 mod service;
@@ -60,13 +53,11 @@ mod wintask;
 
 #[cfg(target_os = "linux")]
 use linux as os;
-#[cfg(target_os = "macos")]
-use macos as os;
 #[cfg(windows)]
 use windows as os;
 
-#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-compile_error!("hostspire-platform supports Windows, Linux and macOS");
+#[cfg(not(any(windows, target_os = "linux")))]
+compile_error!("hostspire-platform supports Windows and Linux");
 
 pub use boot::boot_time;
 pub use events::{EventClass, EventRead, Level, RawEvent, read_events};
@@ -85,6 +76,7 @@ pub use service::{
 };
 pub use session::{EndKind, SessionError, wait_for_end};
 pub use types::{
-    Diagnostic, Foreground, Observation, ProcessInfo, Quantity, SourceState, SourceStatus, Tick,
+    Diagnostic, Foreground, Observation, ProcessDetails, ProcessInfo, Quantity, SourceState,
+    SourceStatus, Tick,
 };
 pub use update::{replace_executable, restore_executable};

@@ -535,8 +535,7 @@ mod tests {
             cpu_percent: None,
             memory_bytes: 0,
             gpu_percent: None,
-            disk_read_bytes: None,
-            disk_written_bytes: None,
+            details: hostspire_platform::ProcessDetails::default(),
         }
     }
 

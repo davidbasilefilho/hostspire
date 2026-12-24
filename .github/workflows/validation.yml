@@ -152,8 +152,6 @@ jobs:
             os: windows-latest
           - name: linux
             os: ubuntu-latest
-          - name: macos
-            os: macos-latest
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
@@ -200,8 +198,7 @@ jobs:
         run: mise run test:service
 
       # On Windows it waits minutes for the trigger of the scheduled task, so it runs beside the
-      # install from source, and the step after that one takes its result. macOS starts its agent too
-      # slowly beside a compiler for that.
+      # install from source, and the step after that one takes its result.
       - name: Start the service conformance suite
         if: ${{ !cancelled() && runner.os == 'Windows' }}
         run: bash .github/scripts/aside.sh start "$RUNNER_TEMP/service" mise run test:service
@@ -245,8 +242,6 @@ jobs:
             os: windows-latest
           - name: linux
             os: ubuntu-latest
-          - name: macos
-            os: macos-latest
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -277,9 +272,6 @@ jobs:
         include:
           - name: linux
             os: ubuntu-latest
-            experimental: false
-          - name: macos
-            os: macos-latest
             experimental: false
           - name: windows
             os: windows-latest

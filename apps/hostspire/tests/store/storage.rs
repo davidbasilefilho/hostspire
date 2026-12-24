@@ -224,9 +224,11 @@ fn session(
             metric: Metric::CpuUtil,
             label: None,
             stats: Stats::of(40.0),
+            p05: Some(39.0),
             p95: Some(41.0),
             foreground: Some(ForegroundStats {
                 stats: Stats::of(45.0),
+                p05: Some(44.0),
                 p95: Some(46.0),
             }),
         }],

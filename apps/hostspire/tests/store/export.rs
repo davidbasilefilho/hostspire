@@ -66,6 +66,7 @@ fn session(id: u128, ended: Option<OffsetDateTime>, project: Option<&str>) -> Se
             metric: Metric::CpuUtil,
             label: None,
             stats: Stats::of(1.0),
+            p05: None,
             p95: None,
             foreground: None,
         }],

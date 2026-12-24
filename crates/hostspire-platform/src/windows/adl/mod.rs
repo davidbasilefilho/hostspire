@@ -1,4 +1,5 @@
-//! AMD GPU temperature, hot spot, power, clocks and fan through the AMD display library.
+//! AMD GPU temperature, hot spot, power, voltage, clocks, memory use and fan through the AMD
+//! display library.
 //!
 //! Everything the library returns is untrusted: this module checks the table it gets, ignores
 //! sensors the driver marks unsupported and rejects values outside what hardware can report.
@@ -24,8 +25,10 @@ const PROVIDES: &[Quantity] = &[
     Quantity::GpuHotspotTemp,
     Quantity::GpuMemTemp,
     Quantity::GpuPower,
+    Quantity::GpuVoltage,
     Quantity::GpuClock,
     Quantity::GpuMemClock,
+    Quantity::GpuMemUtil,
     Quantity::GpuFan,
 ];
 
@@ -35,6 +38,8 @@ const SENSOR_CLK_MEMCLK: usize = 2;
 const SENSOR_TEMPERATURE_EDGE: usize = 8;
 const SENSOR_TEMPERATURE_MEM: usize = 9;
 const SENSOR_FAN_RPM: usize = 14;
+const SENSOR_ACTIVITY_MEM: usize = 20;
+const SENSOR_GFX_VOLTAGE: usize = 21;
 const SENSOR_ASIC_POWER: usize = 23;
 const SENSOR_TEMPERATURE_HOTSPOT: usize = 27;
 const SENSOR_BOARD_POWER: usize = 73;
@@ -59,6 +64,10 @@ pub(crate) struct PmReadings {
     pub memory_temperature: Option<f64>,
     /// Power in watts.
     pub power: Option<f64>,
+    /// Voltage of the graphics core in volts.
+    pub voltage: Option<f64>,
+    /// Use of the memory controller in percent.
+    pub memory_use: Option<f64>,
     /// Graphics clock in megahertz.
     pub clock: Option<f64>,
     /// Memory clock in megahertz.
@@ -122,6 +131,9 @@ pub(crate) fn interpret(sensors: &[[i32; 2]]) -> PmReadings {
         hotspot: within(supported(sensors, SENSOR_TEMPERATURE_HOTSPOT), 0, 150),
         memory_temperature: within(supported(sensors, SENSOR_TEMPERATURE_MEM), 0, 150),
         power: within(power, 0, 2_000),
+        // The library gives millivolts. A core that is switched off is at zero.
+        voltage: within(supported(sensors, SENSOR_GFX_VOLTAGE), 0, 3_000).map(|mv| mv / 1000.0),
+        memory_use: within(supported(sensors, SENSOR_ACTIVITY_MEM), 0, 100),
         clock: within(supported(sensors, SENSOR_CLK_GFXCLK), 0, 10_000),
         memory_clock: within(supported(sensors, SENSOR_CLK_MEMCLK), 0, 20_000),
         fan: within(supported(sensors, SENSOR_FAN_RPM), 0, 30_000),
@@ -165,6 +177,8 @@ impl Source for AmdSource {
                         (Quantity::GpuHotspotTemp, readings.hotspot),
                         (Quantity::GpuMemTemp, readings.memory_temperature),
                         (Quantity::GpuPower, readings.power),
+                        (Quantity::GpuVoltage, readings.voltage),
+                        (Quantity::GpuMemUtil, readings.memory_use),
                         (Quantity::GpuClock, readings.clock),
                         (Quantity::GpuMemClock, readings.memory_clock),
                         (Quantity::GpuFan, readings.fan),
@@ -216,12 +230,14 @@ mod tests {
         sensors[SENSOR_TEMPERATURE_MEM] = [0, 41]; // marked unsupported
         sensors[SENSOR_BOARD_POWER] = [1, 25];
         sensors[SENSOR_CLK_GFXCLK] = [1, 178];
+        sensors[SENSOR_GFX_VOLTAGE] = [1, 1100];
         let readings = interpret(&sensors);
         assert_eq!(readings.temperature, Some(39.0));
         assert_eq!(readings.hotspot, None);
         assert_eq!(readings.memory_temperature, None);
         assert_eq!(readings.power, Some(25.0));
         assert_eq!(readings.clock, Some(178.0));
+        assert_eq!(readings.voltage, Some(1.1), "in volts, not millivolts");
         assert_eq!(readings.fan, None);
     }
 
@@ -237,7 +253,7 @@ mod tests {
         #[cfg_attr(miri, ignore)]
         fn garbled_sensors_never_yield_an_impossible_reading(raw in proptest::collection::vec(any::<[i32; 2]>(), 0..300)) {
             let r = interpret(&raw);
-            for (value, max) in [(r.temperature, 150.0), (r.hotspot, 150.0), (r.memory_temperature, 150.0), (r.power, 2000.0), (r.clock, 10_000.0), (r.memory_clock, 20_000.0), (r.fan, 30_000.0)] {
+            for (value, max) in [(r.temperature, 150.0), (r.hotspot, 150.0), (r.memory_temperature, 150.0), (r.power, 2000.0), (r.voltage, 3.0), (r.memory_use, 100.0), (r.clock, 10_000.0), (r.memory_clock, 20_000.0), (r.fan, 30_000.0)] {
                 if let Some(value) = value {
                     prop_assert!((0.0..=max).contains(&value));
                 }

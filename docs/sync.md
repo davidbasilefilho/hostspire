@@ -25,7 +25,7 @@ It prints exactly the files that the next synchronisation would publish, and sen
 
 | Leaves the machine | Stays, unless you turn it on |
 |---|---|
-| Minute averages of the readings | Readings of single programs outside sessions (`include_processes`) |
+| The average, the peak and the low of the readings in each minute | Readings of single programs outside sessions (`include_processes`) |
 | Sessions, with the names of the programs and the curve of each reading | Names of the projects you build (`include_projects`) |
 | Events and inventories | |
 

@@ -1,6 +1,6 @@
 //! Replacing an executable that may be running, and putting the previous one back.
 //!
-//! A running executable cannot be overwritten or deleted. On Linux and macOS another file can be
+//! A running executable cannot be overwritten or deleted. On Linux another file can be
 //! renamed over its name, and the running program keeps the file it started from. On Windows the
 //! running file can only be renamed, so it is moved aside first.
 //!
@@ -35,7 +35,7 @@ const PUT: &str = "the executable could not be put in place; the previous one wa
 /// copy until it is restarted, for example with [`crate::restart_self`].
 ///
 /// `new` and `keep_as` must be in the folder of `target`, so that each step is one atomic
-/// rename, and `new` must be runnable. On Linux and macOS `target` is never missing, not even
+/// rename, and `new` must be runnable. On Linux `target` is never missing, not even
 /// for an instant. On Windows it is, between two renames; a power cut there leaves the previous
 /// executable under the kept name, which [`restore_executable`] puts back, and a failure of the
 /// second rename undoes the first.
@@ -181,7 +181,7 @@ fn remove_if_exists(path: &Path) -> Result<(), ServiceError> {
     }
 }
 
-/// Linux and macOS: the name of the executable never stops existing.
+/// Linux: the name of the executable never stops existing.
 ///
 /// The file gets its second name by a hard link, then the new file is renamed over the first
 /// name in one step.
@@ -448,7 +448,7 @@ mod tests {
         }
     }
 
-    // Mistake caught: the Linux and macOS way reorders into move-then-put, which leaves the
+    // Mistake caught: the Linux way reorders into move-then-put, which leaves the
     // service without an executable if the power goes between the steps.
     #[test]
     #[cfg_attr(miri, ignore)]

@@ -27,7 +27,7 @@ use crate::cli::program::{self, Program};
 use crate::store::{ReadFilter, Stored};
 
 /// The columns of the CSV, in order.
-const COLUMNS: [&str; 26] = [
+const COLUMNS: [&str; 27] = [
     "item",
     "time_utc",
     "end_utc",
@@ -50,6 +50,7 @@ const COLUMNS: [&str; 26] = [
     "sum",
     "min",
     "max",
+    "p05",
     "p95",
     "severity",
     "source",
@@ -213,6 +214,7 @@ fn write_csv(out: &mut Output, item: &Stored) -> Result<(), CliError> {
                         .set("sum", series.stats.sum)
                         .set("min", series.stats.min)
                         .set("max", series.stats.max)
+                        .set_some("p05", series.p05)
                         .set_some("p95", series.p95)
                         .line(),
                 )?;
@@ -226,6 +228,7 @@ fn write_csv(out: &mut Output, item: &Stored) -> Result<(), CliError> {
                             .set("sum", front.stats.sum)
                             .set("min", front.stats.min)
                             .set("max", front.stats.max)
+                            .set_some("p05", front.p05)
                             .set_some("p95", front.p95)
                             .line(),
                     )?;

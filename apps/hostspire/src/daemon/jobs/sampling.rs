@@ -171,6 +171,9 @@ fn push_usage(readings: &mut Vec<Reading>, usage: &ProcessUsage) {
     if let Some(gpu) = usage.gpu_percent {
         readings.extend(Reading::new(Metric::ProcessGpu, label(), gpu));
     }
+    for (metric, value) in &usage.details {
+        readings.extend(Reading::new(*metric, label(), *value));
+    }
 }
 
 /// What the thread of the job holds: the state once the store is open, and what the other jobs

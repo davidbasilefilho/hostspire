@@ -59,21 +59,16 @@ pub struct Sampler {
     /// The processes the last list had, so that a new one has no CPU reading yet.
     #[cfg(not(windows))]
     known_processes: crate::sysinfo_processes::Known,
-    /// When the graphics use of the processes was last read.
-    #[cfg(not(windows))]
-    last_process_gpu: Option<Instant>,
     #[cfg(windows)]
     processes: os::processes::Processes,
+    /// What Linux says about each process beyond the list.
+    #[cfg(target_os = "linux")]
+    details: os::processes::Details,
 }
 
 /// What `refresh_cpu_specifics` reads: the usage everywhere, and the frequency on Linux only.
 ///
-/// Windows takes its clocks from the performance counters, and macOS is left out on purpose:
-/// sysinfo 0.40.5 reads the frequency there with `sysctlbyname("hw.cpufrequency".as_ptr(), ..)`
-/// (`src/unix/apple/cpu.rs`, `get_cpu_frequency`, line 206), a Rust string literal that has no
-/// terminating NUL, so the system reads past its end (AddressSanitizer: global-buffer-overflow).
-/// Both `init_cpus` and `CpusWrapper::refresh` reach it only when the frequency is requested,
-/// so never requesting it avoids every path to the defect.
+/// Windows takes its clocks from the performance counters.
 fn cpu_refresh() -> CpuRefreshKind {
     let usage = CpuRefreshKind::nothing().with_usage();
     if cfg!(target_os = "linux") {
@@ -105,7 +100,7 @@ impl Sampler {
         let system = System::new().map(|mut system| {
             system.refresh_cpu_specifics(cpu_refresh());
             #[cfg(not(windows))]
-            crate::sysinfo_processes::refresh(&mut system, true, true);
+            crate::sysinfo_processes::refresh(&mut system, true);
             system
         });
         let disks = Disks::new_with_refreshed_list_specifics(
@@ -137,10 +132,10 @@ impl Sampler {
             logical_cores,
             #[cfg(not(windows))]
             known_processes,
-            #[cfg(not(windows))]
-            last_process_gpu: None,
             #[cfg(windows)]
             processes: os::processes::Processes::new(),
+            #[cfg(target_os = "linux")]
+            details: os::processes::Details::new("/".into()),
         }
     }
 
@@ -157,13 +152,18 @@ impl Sampler {
         let mut sources = Vec::with_capacity(16);
 
         let processes = self.read_system(cpu_ready, now, &mut out, &mut sources);
+        #[cfg(target_os = "linux")]
+        let processes = {
+            let mut processes = processes;
+            sources.extend(self.details.read(&mut processes, now, &mut out));
+            processes
+        };
         self.read_disks(elapsed, slow_due, &mut out, &mut sources);
         self.read_network(elapsed, &mut out, &mut sources);
         self.read_gpus(&mut out, &mut sources);
         if slow_due {
             self.last_slow = Some(now);
         }
-        self.context.slow_due = slow_due;
         for source in &mut self.extra {
             sources.push(source.read(&mut self.context, &mut out));
         }
@@ -291,12 +291,6 @@ impl Sampler {
                 CPU_CLOCK,
                 "the power manager reports only the base frequency; the performance counters provide the clock",
             ));
-        } else if cfg!(target_os = "macos") {
-            sources.push(SourceStatus::unavailable(
-                "cpu.clock",
-                CPU_CLOCK,
-                "not read on macOS: the library that reads it passes the system an unterminated name in the pinned version",
-            ));
         } else {
             let clocks: Vec<f64> = system
                 .cpus()
@@ -349,17 +343,9 @@ impl Sampler {
         #[cfg(not(windows))]
         {
             sources.push(SourceStatus::working("processes", &[]));
-            let gpu_due = cpu_ready
-                && self.last_process_gpu.is_none_or(|last| {
-                    now.duration_since(last) >= crate::sysinfo_processes::GPU_INTERVAL
-                });
-            if gpu_due {
-                self.last_process_gpu = Some(now);
-            }
             crate::sysinfo_processes::list(
                 system,
                 cpu_ready,
-                gpu_due,
                 self.logical_cores,
                 &self.config.working_directory_of,
                 &mut self.known_processes,
@@ -615,8 +601,7 @@ fn listed_by_the_system_as_virtual(_name: &str) -> bool {
 /// Names that are numbered (`tun0`, `lo0`): the number follows at once, so that `tunnelbear`
 /// is not one.
 const NUMBERED_VIRTUAL: &[&str] = &[
-    "lo", "tun", "tap", "wg", "utun", "gif", "stf", "ap", "anpi", "llw", "awdl", "bridge", "dummy",
-    "ifb", "sit", "gre",
+    "lo", "tun", "tap", "wg", "gif", "bridge", "dummy", "ifb", "sit", "gre",
 ];
 /// Names that begin so, whatever follows.
 const PREFIXED_VIRTUAL: &[&str] = &[
@@ -732,8 +717,6 @@ mod tests {
             "tun0",
             "wg0",
             "tailscale0",
-            "utun3",
-            "awdl0",
             "bridge0",
             "vEthernet (Default Switch)",
             "Wi-Fi Direct Virtual Adapter",

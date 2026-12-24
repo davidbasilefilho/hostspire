@@ -1,6 +1,6 @@
 //! A process that executes another program is that program from then on.
 //!
-//! Only Linux and macOS list processes through `sysinfo`; Windows reads the image path of each
+//! Only Linux lists processes through `sysinfo`; Windows reads the image path of each
 //! process on every tick in its own code.
 
 #![cfg(not(windows))]
@@ -22,7 +22,7 @@ fn name_of(sampler: &mut Sampler, pid: u32) -> Option<String> {
 }
 
 // Mistake caught: the executable of a process read once and kept, so that a process seen between
-// `fork` and `exec` (launchd's `xpcproxy`, a shell that starts a program) keeps the program of its
+// `fork` and `exec` (a shell that starts a program) keeps the program of its
 // parent for as long as it lives.
 #[test]
 #[cfg_attr(miri, ignore)]

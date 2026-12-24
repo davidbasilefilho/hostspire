@@ -58,6 +58,20 @@ fn engine_label(kind: &str) -> String {
         .collect()
 }
 
+/// The type that Linux gives an engine too, for one that a driver of Windows names more finely, such
+/// as `VideoDecode` or `Compute_0`.
+fn common_type(kind: &str) -> Option<&'static str> {
+    let kind = kind.to_ascii_lowercase();
+    [
+        ("compute", "Compute"),
+        ("video", "Video"),
+        ("copy", "Copy"),
+        ("3d", "3D"),
+    ]
+    .into_iter()
+    .find_map(|(word, common)| kind.contains(word).then_some(common))
+}
+
 /// The use of the engines of each type, in percent, from the instances of the GPU engine
 /// counter, sorted by type.
 ///
@@ -65,6 +79,8 @@ fn engine_label(kind: &str) -> String {
 /// process, and the engine of an adapter that it used. The use of an engine is the sum over the
 /// processes that used it, which is at most 100. Of the engines of one type, on all adapters, the
 /// busiest gives the value of the type, so that a card with several copy engines is not 400%.
+/// Types that Linux does not tell apart are there under the name they share as well, so that the two
+/// systems compare: `VideoDecode` and `VideoEncode` give a `Video` too, the busiest of them.
 ///
 /// `known` holds the types seen so far, up to [`MOST_ENGINE_TYPES`]. The counter lists an engine
 /// only while a process uses it, so a known type that is not listed is idle and has a use of
@@ -92,6 +108,12 @@ pub(crate) fn gpu_by_engine(
     for ((kind, _), sum) in engines {
         let slot = busiest.entry(kind).or_insert(0.0);
         *slot = slot.max(sum.min(100.0));
+    }
+    for (kind, percent) in busiest.clone() {
+        if let Some(common) = common_type(&kind) {
+            let slot = busiest.entry(common.to_owned()).or_insert(0.0);
+            *slot = slot.max(percent);
+        }
     }
     for kind in busiest.keys() {
         if known.len() < MOST_ENGINE_TYPES {
@@ -202,9 +224,27 @@ mod tests {
 
         let mut known = BTreeSet::new();
         let odd = [instance(
-            "pid_1_luid_0x0_0xA_phys_0_eng_0_engtype_Co/py\\3D",
+            "pid_1_luid_0x0_0xA_phys_0_eng_0_engtype_Se/cu\\rity",
             1.0,
         )];
-        assert_eq!(gpu_by_engine(&odd, &mut known)[0].0, "Copy3D");
+        assert_eq!(gpu_by_engine(&odd, &mut known)[0].0, "Security");
+    }
+
+    // Mistake caught: decoding on Windows and on Linux in series of different names, so that two
+    // machines that play the same video do not compare, or the finer type lost.
+    #[test]
+    fn a_finer_type_is_there_under_the_name_that_linux_uses_too() {
+        let instances = [
+            instance("pid_1_luid_0x0_0xA_phys_0_eng_1_engtype_VideoDecode", 20.0),
+            instance("pid_1_luid_0x0_0xA_phys_0_eng_2_engtype_VideoEncode", 5.0),
+        ];
+        assert_eq!(
+            gpu_by_engine(&instances, &mut BTreeSet::new()),
+            vec![
+                ("Video".to_owned(), 20.0),
+                ("VideoDecode".to_owned(), 20.0),
+                ("VideoEncode".to_owned(), 5.0)
+            ]
+        );
     }
 }
