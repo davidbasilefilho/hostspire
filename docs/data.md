@@ -103,6 +103,8 @@ A tick keeps the biggest users of the processor, memory, the graphics card and t
 | `process.io.read`, `process.io.write` | bytes per second | 256 | What it asked to read and write, from files, pipes and devices, whether a disk or the cache in memory answered. Files that a program maps into its memory are not there |
 | `process.gpu.mem` | bytes | 1 MiB | The memory of the graphics card that it takes. Memory that two programs share counts for both |
 
+Up to `0.1.0-dev.11`, on Linux, a program counted once more for each of its threads, so its `process.mem` and `process.cpu` from then are far too high.
+
 `process.gpu` is the busiest engine of the card for that program. On Linux this and `process.gpu.mem` come from the driver, which gives them for AMD and Intel cards and for your own programs only. A program is found on the card within 10 seconds.
 
 ### What holds a graphics card back
