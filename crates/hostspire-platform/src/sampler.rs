@@ -64,6 +64,9 @@ pub struct Sampler {
     last_process_gpu: Option<Instant>,
     #[cfg(windows)]
     processes: os::processes::Processes,
+    /// What Linux says about each process beyond the list.
+    #[cfg(target_os = "linux")]
+    details: os::processes::Details,
 }
 
 /// What `refresh_cpu_specifics` reads: the usage everywhere, and the frequency on Linux only.
@@ -141,6 +144,8 @@ impl Sampler {
             last_process_gpu: None,
             #[cfg(windows)]
             processes: os::processes::Processes::new(),
+            #[cfg(target_os = "linux")]
+            details: os::processes::Details::new("/".into()),
         }
     }
 
@@ -157,6 +162,12 @@ impl Sampler {
         let mut sources = Vec::with_capacity(16);
 
         let processes = self.read_system(cpu_ready, now, &mut out, &mut sources);
+        #[cfg(target_os = "linux")]
+        let processes = {
+            let mut processes = processes;
+            sources.extend(self.details.read(&mut processes, now, &mut out));
+            processes
+        };
         self.read_disks(elapsed, slow_due, &mut out, &mut sources);
         self.read_network(elapsed, &mut out, &mut sources);
         self.read_gpus(&mut out, &mut sources);

@@ -12,6 +12,9 @@ pub struct GameRoots {
     pub steam: Option<PathBuf>,
     /// The Epic Games Launcher folder of installed-game manifests (`*.item`).
     pub epic_manifests: Option<PathBuf>,
+    /// The lists of installed games of Legendary, the program that Heroic installs the games of Epic
+    /// with (`installed.json`). Both can be installed, each with its own list.
+    pub legendary: Vec<PathBuf>,
 }
 
 /// Finds the game stores on this machine.
@@ -36,4 +39,19 @@ pub(crate) fn steam_candidates_under(home: &std::path::Path) -> Vec<PathBuf> {
         home.join(".var/app/com.valvesoftware.Steam/.local/share/Steam"),
         home.join("Library/Application Support/Steam"),
     ]
+}
+
+#[cfg(any(target_os = "linux", test))]
+/// The lists of installed games of Legendary under a home folder on Linux: its own, that of Heroic
+/// and that of Heroic from Flathub.
+pub(crate) fn legendary_lists_under(home: &std::path::Path) -> Vec<PathBuf> {
+    [
+        ".config/legendary",
+        ".config/heroic/legendaryConfig/legendary",
+        ".var/app/com.heroicgameslauncher.hgl/config/heroic/legendaryConfig/legendary",
+    ]
+    .iter()
+    .map(|folder| home.join(folder).join("installed.json"))
+    .filter(|list| list.is_file())
+    .collect()
 }

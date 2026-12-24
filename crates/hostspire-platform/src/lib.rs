@@ -85,6 +85,7 @@ pub use service::{
 };
 pub use session::{EndKind, SessionError, wait_for_end};
 pub use types::{
-    Diagnostic, Foreground, Observation, ProcessInfo, Quantity, SourceState, SourceStatus, Tick,
+    Diagnostic, Foreground, Observation, ProcessDetails, ProcessInfo, Quantity, SourceState,
+    SourceStatus, Tick,
 };
 pub use update::{replace_executable, restore_executable};

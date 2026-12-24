@@ -15,17 +15,13 @@ use time::OffsetDateTime;
 
 use crate::executable::is_wine_loader;
 use crate::sampler::is_named;
-use crate::types::ProcessInfo;
+use crate::types::{ProcessDetails, ProcessInfo};
 
-/// How often the graphics use of the processes is read. macOS has no list of it: the library walks
-/// the whole registry of devices, which was most of what the service cost there when it did so on
-/// every tick. A process keeps its last reading in between, which is its mean over the time between
-/// two walks.
-pub(crate) const GPU_INTERVAL: Duration = if cfg!(target_os = "macos") {
-    Duration::from_secs(10)
-} else {
-    Duration::ZERO
-};
+/// How often the graphics use of the processes is read on macOS. The system has no list of it: the
+/// library walks the whole registry of devices, which was most of what the service cost there when
+/// it did so on every tick. A process keeps its last reading in between, which is its mean over the
+/// time between two walks.
+pub(crate) const GPU_INTERVAL: Duration = Duration::from_secs(10);
 
 /// What is read about every process. The command line, environment and user are never
 /// requested.
@@ -38,14 +34,16 @@ pub(crate) const GPU_INTERVAL: Duration = if cfg!(target_os = "macos") {
 /// macOS nothing for a process whose arguments the library reads anyway (the path comes with
 /// them) and one `proc_pidpath` for each process whose arguments it may not read.
 ///
-/// `with_gpu` asks for the graphics use too; see [`GPU_INTERVAL`].
+/// `with_gpu` asks for the graphics use too; see [`GPU_INTERVAL`]. On Linux it is never asked for:
+/// the library counts a device that a child inherited once for every process, so there the module of
+/// the system reads it.
 fn everyone(with_cpu: bool, with_gpu: bool) -> ProcessRefreshKind {
     let kind = ProcessRefreshKind::nothing()
         .with_memory()
         .with_disk_usage()
         .with_exe(UpdateKind::Always);
     let kind = if with_cpu { kind.with_cpu() } else { kind };
-    if with_gpu {
+    if with_gpu && cfg!(target_os = "macos") {
         kind.with_gpu_usage()
     } else {
         kind
@@ -150,6 +148,7 @@ pub(crate) fn list(
                 // Zero totals are what the library reports for a process it cannot read.
                 disk_read_bytes: Some(usage.total_read_bytes).filter(|bytes| *bytes > 0),
                 disk_written_bytes: Some(usage.total_written_bytes).filter(|bytes| *bytes > 0),
+                details: ProcessDetails::default(),
             }
         })
         .collect()

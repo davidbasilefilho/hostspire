@@ -34,8 +34,8 @@ pub struct CollectorConfig {
     pub activity: ActivityConfig,
     /// What the person wants included, excluded, renamed or grouped.
     pub rules: Rules,
-    /// How many of the biggest users of CPU, of memory and of GPU each tick reports. The default
-    /// is 8.
+    /// How many of the biggest users of CPU, of memory, of GPU and of the disks each tick reports.
+    /// The default is 8.
     pub top_processes: usize,
     /// How the platform's sampler is set up. The working directory is read only for the build
     /// tools, which the collector adds to the list itself, and for the Windows programs that run
@@ -67,7 +67,7 @@ impl Default for CollectorConfig {
 pub struct Collected {
     /// The readings of the tick. What could not be read is absent.
     pub sample: Sample,
-    /// The biggest users of CPU, memory and GPU, by executable.
+    /// The biggest users of CPU, memory, GPU and the disks, by executable.
     pub usage: Vec<ProcessUsage>,
     /// The sessions that opened, go on and closed.
     pub sessions: Update,
@@ -269,7 +269,8 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use hostspire_platform::{
-        ExecutableInfo, Foreground, Observation, ProcessInfo, Quantity, SourceState, SourceStatus,
+        ExecutableInfo, Foreground, Observation, ProcessDetails, ProcessInfo, Quantity,
+        SourceState, SourceStatus,
     };
     use time::Duration;
 
@@ -327,6 +328,7 @@ mod tests {
             gpu_percent: None,
             disk_read_bytes: None,
             disk_written_bytes: None,
+            details: ProcessDetails::default(),
         }]
     }
 
@@ -482,6 +484,7 @@ mod tests {
                 gpu_percent: None,
                 disk_read_bytes: None,
                 disk_written_bytes: None,
+                details: ProcessDetails::default(),
             }],
             foreground: front.then(|| Foreground {
                 pid: 60,

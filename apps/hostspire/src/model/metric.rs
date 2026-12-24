@@ -115,6 +115,9 @@ metrics! {
     GpuUtil => "gpu.util", Percent;
     /// Video memory in use.
     GpuMemUsed => "gpu.mem.used", Bytes;
+    /// Memory that programs wanted on the graphics cards and that was moved to the system memory for
+    /// lack of room.
+    GpuMemEvicted => "gpu.mem.evicted", Bytes;
     /// Use of the memory controller of the graphics card.
     GpuMemUtil => "gpu.mem.util", Percent;
     /// Graphics processor temperature.
@@ -149,6 +152,17 @@ metrics! {
     ProcessMem => "process.mem", Bytes;
     /// Graphics processor use of one executable.
     ProcessGpu => "process.gpu", Percent;
+    /// The part of one executable that is in the swap, compressed memory included.
+    ProcessSwap => "process.swap", Bytes;
+    /// How often one executable waited for a page that was not in memory, each second, compressed
+    /// memory included.
+    ProcessFaults => "process.faults", PerSecond;
+    /// Video memory that one executable takes.
+    ProcessGpuMem => "process.gpu.mem", Bytes;
+    /// Bytes that one executable read from the disks each second.
+    ProcessDiskRead => "process.disk.read", BytesPerSecond;
+    /// Bytes that one executable wrote to the disks each second.
+    ProcessDiskWrite => "process.disk.write", BytesPerSecond;
     /// Frames that the display is given each second while a game is in the foreground, those that
     /// the game or the graphics driver generated included.
     FrameRate => "app.fps", FramesPerSecond;

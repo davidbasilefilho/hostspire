@@ -83,17 +83,6 @@ impl Source for Missing {
     }
 }
 
-/// A foreground source for systems that do not expose the focused application.
-#[cfg(any(target_os = "linux", test))]
-pub(crate) struct NoForeground(pub &'static str);
-
-#[cfg(any(target_os = "linux", test))]
-impl ForegroundSource for NoForeground {
-    fn pid(&mut self) -> Result<Option<u32>, String> {
-        Err(self.0.to_owned())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -310,7 +310,11 @@ pub(crate) fn sources() -> Vec<Box<dyn Source>> {
         )),
         Box::new(Missing::new(
             "macos.gpu-memory",
-            &[Quantity::GpuMemShared, Quantity::GpuEngineUtil],
+            &[
+                Quantity::GpuMemShared,
+                Quantity::GpuMemEvicted,
+                Quantity::GpuEngineUtil,
+            ],
             "macOS keeps the memory and the engine use of its graphics processor in the IOKit registry of the accelerator, which hostspire does not read yet",
         )),
         Box::new(Missing::new(
@@ -697,6 +701,7 @@ pub(crate) fn game_roots() -> crate::games::GameRoots {
             crate::games::first_steam(crate::games::steam_candidates_under(&home))
         }),
         epic_manifests: None,
+        legendary: Vec::new(),
     }
 }
 

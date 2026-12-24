@@ -11,10 +11,11 @@
 
 A typical machine writes about 6 MB a day of readings, and the whole database stays under 500 MB for readings and minutes. The [configuration](usage.md#configuration) changes the intervals and the days.
 
-A reading that cannot be taken is left out, never stored as zero. `hostspire doctor` gives the reason for each. Two limits are worth knowing:
+A reading that cannot be taken is left out, never stored as zero. `hostspire doctor` gives the reason for each. Three limits are worth knowing:
 
 - Windows gives the temperature and voltage of the processor only to a kernel driver. hostspire never installs one, so they are unavailable there. The power of the processor is read from the Energy Meter counters of Windows, on machines that offer them.
 - The frame rate is kept while a game is in the foreground, on Windows only. Windows counts the frames that it gives to each display, and hostspire reads the count of the display that the game is on, with any graphics card and without administrator rights. It is the number of frames shown, so those that the game or the driver generated between two drawn ones count too, and for a game in a window it is how often the whole display was drawn. Linux and macOS tell an ordinary program nothing about the frames of another.
+- On Linux the program in front is known on Hyprland only. Wayland tells no program which window has the focus, so hostspire asks the compositor, and it speaks to no other yet. Elsewhere a program is recorded once it works the processor or the graphics card.
 
 ## What is never recorded
 
@@ -54,9 +55,9 @@ The database itself, `hostspire.db`, is an SQLite file. Sessions, events and inv
 | Memory | `mem.used`, `mem.available`, `mem.tmpfs`, `mem.shmem`, `mem.stall`, `mem.stall.full`, `mem.faults.hard`, `mem.faults.compressed`, `mem.reclaim.direct`, `swap.used`, `swap.in`, `swap.out`, `swap.compressed`, `swap.ratio` |
 | Disks | `disk.read`, `disk.write`, `disk.free`, `disk.latency.read`, `disk.latency.write`, `disk.queue`, `disk.stall`, `disk.stall.full` |
 | Network | `net.rx`, `net.tx` |
-| Graphics card | `gpu.util`, `gpu.mem.used`, `gpu.mem.shared`, `gpu.mem.util`, `gpu.engine.util`, `gpu.temp`, `gpu.temp.hotspot`, `gpu.temp.mem`, `gpu.power`, `gpu.power.limit`, `gpu.voltage`, `gpu.clock`, `gpu.clock.mem`, `gpu.fan` |
+| Graphics card | `gpu.util`, `gpu.mem.used`, `gpu.mem.shared`, `gpu.mem.evicted`, `gpu.mem.util`, `gpu.engine.util`, `gpu.temp`, `gpu.temp.hotspot`, `gpu.temp.mem`, `gpu.power`, `gpu.power.limit`, `gpu.voltage`, `gpu.clock`, `gpu.clock.mem`, `gpu.fan` |
 | Other sensors | `sensor.temp`, `sensor.fan`, `battery.charge`, `battery.power` |
-| Programs | `process.cpu`, `process.mem`, `process.gpu`, `app.fps` |
+| Programs | `process.cpu`, `process.mem`, `process.swap`, `process.faults`, `process.disk.read`, `process.disk.write`, `process.gpu`, `process.gpu.mem`, `app.fps` |
 
 ### Counters that explain a stutter
 
@@ -76,7 +77,8 @@ A stutter is often not a lack of processor or of graphics: it is a program that 
 | `cpu.dpc` | % | 0.01 | The share spent in deferred procedure calls. On Linux it is the share in soft interrupts, which is the same work: what an interrupt leaves to be done after it |
 | `cpu.limit` | % | 0.1 | How much of its full performance the processor may reach, the mean over the logical processors, as the Windows counter `% Performance Limit` reports it: 100 is no limit, and less means that power, heat or the power plan holds it back |
 | `gpu.mem.shared` | bytes | 1 MiB | The system memory in use by the graphics cards, added over all of them. Windows reports it for any card; on Linux only AMD cards do |
-| `gpu.engine.util` | % | 0.1 | The use of the busiest engine of one type on any card, labelled with the type, such as `3D`, `Copy` or `VideoDecode`. An engine that no program is using is 0. The number of types is bounded, never one series for each program |
+| `gpu.engine.util` | % | 0.1 | The use of the busiest engine of one type on any card, labelled with the type, such as `3D`, `Copy` or `VideoDecode`. An engine that no program is using is 0. The number of types is bounded, never one series for each program. On Linux it is added up from what the driver says about each of your programs, so what the programs of other users do is missing, and decoding and encoding are one type, `Video`, because newer cards do both on one queue |
+| `gpu.mem.evicted` | bytes | 1 MiB | The memory that your programs wanted on the graphics cards and that was moved to the system memory for lack of room. Every use of it is slow, so it should be 0. Linux with an AMD card only |
 
 ### Where the memory went
 
@@ -89,6 +91,19 @@ A stutter is often not a lack of processor or of graphics: it is a program that 
 | `swap.compressed` | bytes | 1 MiB | The memory that a compressed swap (zram) takes for what it holds |
 | `swap.ratio` | number | 0.01 | How many bytes of the swap fit in one of them. Absent while the swap is empty |
 
+### What each program takes
+
+A tick keeps the biggest users of the processor, memory, the graphics card and the disks, 8 of each, and a session keeps those of its own program. A program is all the processes of one executable. Everywhere it has its use of the processor, its memory and its use of the graphics card. Linux gives more:
+
+| Name | Unit | Resolution kept | What it is |
+|---|---|---|---|
+| `process.swap` | bytes | 1 MiB | The part of the program that is in the swap, read every 10 seconds. `process.mem` does not have it, so a program that was pushed out looks small there |
+| `process.faults` | per second | 0.1 | How often it waited for a page that was not in memory, whether that came from a disk or was unpacked from compressed memory. A game that does this often stutters |
+| `process.disk.read`, `process.disk.write` | bytes per second | 256 | What it read from the disks and wrote to them. What came from the cache in memory is not there |
+| `process.gpu.mem` | bytes | 1 MiB | The memory of the graphics card that it takes. Memory that two programs share counts for both |
+
+`process.gpu` is the busiest engine of the card for that program. On Linux it comes from the driver, which gives it for AMD and Intel cards and for your own programs only. A program is found on the card within 10 seconds.
+
 ### What holds a graphics card back
 
 A card whose `gpu.power` stays at `gpu.power.limit` is held back by its power. `gpu.mem.util` is how busy the controller of its memory is, and `gpu.voltage` the voltage of its core. On Linux they need an AMD card, and hostspire does not read them on Windows and macOS yet.
@@ -100,5 +115,5 @@ The driver of AMD cards also has flags that say what limits the card. hostspire 
 Where a system gives no ordinary program a reading, it is unavailable and `hostspire doctor` says why:
 
 - Windows: the counters that explain a stutter are read from its performance counters, without elevation, but for those marked as Linux only.
-- Linux: `cpu.power` needs the energy counter of the processor, which most systems let only root read. `cpu.limit` and `gpu.engine.util` are unavailable, because the kernel has no counter of the first, and gives the second only through the files of the programs that use the card and the libraries of the vendors, which hostspire does not read. `gpu.mem.shared` needs an AMD card.
+- Linux: `cpu.power` needs the energy counter of the processor, which most systems let only root read. `cpu.limit` is unavailable, because the kernel has no counter of it. `gpu.engine.util` and what each program uses of the card need a driver that tells it, as those of AMD and Intel cards do and that of NVIDIA does not. `gpu.mem.shared` needs an AMD card.
 - macOS: none of them is read yet. It gives a program no interrupt time at all.

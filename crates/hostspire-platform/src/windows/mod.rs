@@ -109,6 +109,7 @@ pub(crate) fn sources() -> Vec<Box<dyn Source>> {
             "windows.gpu-memory-use",
             &[
                 Quantity::GpuMemUtil,
+                Quantity::GpuMemEvicted,
                 Quantity::GpuPowerLimit,
                 Quantity::GpuVoltage,
             ],
@@ -163,5 +164,6 @@ pub(crate) fn game_roots() -> crate::games::GameRoots {
     crate::games::GameRoots {
         steam: crate::games::first_steam(registered.into_iter().chain(default)),
         epic_manifests: epic,
+        legendary: Vec::new(),
     }
 }

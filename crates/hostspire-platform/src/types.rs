@@ -102,6 +102,9 @@ pub enum Quantity {
     GpuUtil,
     /// GPU memory in use, labelled with the GPU.
     GpuMemUsed,
+    /// Memory that programs wanted on the graphics cards and that was moved to the system memory for
+    /// lack of room.
+    GpuMemEvicted,
     /// Use of the memory controller of the GPU, labelled with the GPU.
     GpuMemUtil,
     /// GPU edge temperature, labelled with the GPU.
@@ -243,6 +246,50 @@ pub struct ProcessInfo {
     pub disk_read_bytes: Option<u64>,
     /// Bytes the process has written to disks since it started, when the system reports it.
     pub disk_written_bytes: Option<u64>,
+    /// What only some systems say about it.
+    pub details: ProcessDetails,
+}
+
+/// What only some systems say about a process, Linux for now. A detail that is absent was not read
+/// and is never a zero: the system does not say it, or the process belongs to somebody else.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ProcessDetails {
+    /// Bytes of the process that are in the swap, compressed memory included.
+    pub swap_bytes: Option<u64>,
+    /// How often the process waited for a page that was not in memory, each second over the last
+    /// tick, compressed memory included.
+    pub major_faults: Option<f64>,
+    /// Memory of the graphics cards that the process takes.
+    pub gpu_memory_bytes: Option<u64>,
+    /// Bytes read from disks per second over the last tick.
+    pub disk_read: Option<f64>,
+    /// Bytes written to disks per second over the last tick.
+    pub disk_write: Option<f64>,
+}
+
+impl ProcessDetails {
+    /// The details of two processes together. One that is absent from both stays absent.
+    #[must_use]
+    pub fn and(self, other: ProcessDetails) -> ProcessDetails {
+        ProcessDetails {
+            swap_bytes: both(self.swap_bytes, other.swap_bytes, u64::saturating_add),
+            major_faults: both(self.major_faults, other.major_faults, |a, b| a + b),
+            gpu_memory_bytes: both(
+                self.gpu_memory_bytes,
+                other.gpu_memory_bytes,
+                u64::saturating_add,
+            ),
+            disk_read: both(self.disk_read, other.disk_read, |a, b| a + b),
+            disk_write: both(self.disk_write, other.disk_write, |a, b| a + b),
+        }
+    }
+}
+
+fn both<T>(a: Option<T>, b: Option<T>, sum: impl FnOnce(T, T) -> T) -> Option<T> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(sum(a, b)),
+        (a, b) => a.or(b),
+    }
 }
 
 /// The application the person is using right now. The window title is never read.

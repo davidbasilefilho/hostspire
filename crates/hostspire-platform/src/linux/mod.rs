@@ -1,10 +1,13 @@
 //! Linux sources: `hwmon` sensors, the AMD GPU driver's files, the counters and the pressure files of
-//! `/proc`, the memory, the battery, the journal and the package databases. Every function that reads files takes the
+//! `/proc`, the memory, the details of each process, the window in front as the compositor tells it, the
+//! battery, the journal and the package databases. Every function that reads files takes the
 //! root directory, so tests read a fixture tree instead of the machine.
 
 mod counters;
+mod foreground;
 mod memory;
 mod pressure;
+pub(crate) mod processes;
 pub(crate) mod service;
 
 use std::fs;
@@ -20,7 +23,7 @@ use crate::inventory::{
 };
 use crate::nvidia::NvidiaSource;
 use crate::session::{SessionError, Stop};
-use crate::source::{Context, ForegroundSource, GpuLabels, Missing, NoForeground, Source};
+use crate::source::{Context, ForegroundSource, GpuLabels, Missing, Source};
 use crate::types::{Diagnostic, Observation, Quantity, SourceStatus};
 
 fn read_trimmed(path: &Path) -> Option<String> {
@@ -353,11 +356,6 @@ pub(crate) fn sources() -> Vec<Box<dyn Source>> {
         Box::new(counters::Interrupts::new(root.clone())),
         Box::new(Battery::new(root)),
         Box::new(Missing::new(
-            "linux.gpu-engines",
-            &[Quantity::GpuEngineUtil],
-            "Linux gives the use of each engine of a graphics card in the files of the programs that use it and through the libraries of the vendors, which hostspire does not read",
-        )),
-        Box::new(Missing::new(
             "linux.cpu-limit",
             &[Quantity::CpuLimit],
             "Linux has no counter of how far power or heat holds the processor back: the maximum frequency of cpufreq is a setting that thermal limits do not change on most drivers",
@@ -376,8 +374,10 @@ pub(crate) fn sources() -> Vec<Box<dyn Source>> {
 }
 
 pub(crate) fn foreground() -> Box<dyn ForegroundSource> {
-    Box::new(NoForeground(
-        "Linux has no foreground application source that works under both X11 and Wayland",
+    let variable = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
+    Box::new(foreground::Hyprland::new(
+        variable("XDG_RUNTIME_DIR").map(PathBuf::from),
+        variable("HYPRLAND_INSTANCE_SIGNATURE").and_then(|name| name.into_string().ok()),
     ))
 }
 
@@ -397,6 +397,37 @@ pub(crate) fn wait_for_session_end(_reason: &str, _stop: Stop) -> Result<(), Ses
 pub(crate) fn inventory(report: &mut InventoryReport) {
     inventory_from(report, Path::new("/"));
     software(report);
+    // The driver of the other cards is part of the kernel, whose version the inventory has, and of
+    // Mesa, which draws and is what an update changes.
+    let mesa = mesa_version(&report.inventory.software);
+    for gpu in &mut report.inventory.gpus {
+        if gpu.driver_version.is_none() && !is_nvidia(&gpu.name) {
+            gpu.driver_version.clone_from(&mesa);
+        }
+    }
+}
+
+/// The packages that hold the drivers of Mesa: Arch, then Debian, then Fedora and openSUSE.
+const MESA_PACKAGES: [&str; 5] = [
+    "mesa",
+    "mesa-git",
+    "mesa-vulkan-drivers",
+    "libgl1-mesa-dri",
+    "mesa-dri-drivers",
+];
+
+/// The version of Mesa as a graphics driver, such as `Mesa 27.0.1-1`.
+pub(crate) fn mesa_version(software: &[SoftwareInfo]) -> Option<String> {
+    MESA_PACKAGES.iter().find_map(|package| {
+        // A system with two architectures lists the package as `name:architecture`.
+        let entry = software
+            .iter()
+            .find(|entry| entry.name.split(':').next() == Some(*package))?;
+        entry
+            .version
+            .as_ref()
+            .map(|version| format!("Mesa {version}"))
+    })
 }
 
 pub(crate) fn inventory_from(report: &mut InventoryReport, root: &Path) {
@@ -849,16 +880,21 @@ pub(crate) fn executable_info(_path: &Path) -> crate::executable::ExecutableInfo
     crate::executable::ExecutableInfo::default()
 }
 
-/// Steam under the home folder; Epic has no launcher here.
+/// Steam under the home folder, and the games of Epic that Heroic or Legendary installed: Epic has no
+/// launcher here.
 pub(crate) fn game_roots() -> crate::games::GameRoots {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .filter(|home| home.is_absolute());
     crate::games::GameRoots {
-        steam: home.and_then(|home| {
-            crate::games::first_steam(crate::games::steam_candidates_under(&home))
-        }),
+        steam: home
+            .as_deref()
+            .and_then(|home| crate::games::first_steam(crate::games::steam_candidates_under(home))),
         epic_manifests: None,
+        legendary: home
+            .as_deref()
+            .map(crate::games::legendary_lists_under)
+            .unwrap_or_default(),
     }
 }
 
@@ -975,6 +1011,22 @@ mod tests {
         let (out, _) = read_all(&mut Battery::new(root.to_owned()));
         assert_eq!(find(&out, Quantity::BatteryCharge, None), Some(87.0));
         assert_eq!(find(&out, Quantity::BatteryPower, None), Some(-18.0));
+    }
+
+    // Mistake caught: the driver of a session unknown on a Debian with two architectures, or the
+    // version of a package whose name merely begins with that of Mesa.
+    #[test]
+    fn the_version_of_mesa_is_found_under_the_name_each_distribution_gives_it() {
+        let package = |name: &str, version: &str| SoftwareInfo {
+            name: name.to_owned(),
+            version: Some(version.to_owned()),
+        };
+        let debian = [
+            package("mesa-common-dev", "1"),
+            package("mesa-vulkan-drivers:amd64", "27.0.1"),
+        ];
+        assert_eq!(mesa_version(&debian).as_deref(), Some("Mesa 27.0.1"));
+        assert_eq!(mesa_version(&debian[..1]), None);
     }
 
     // Mistake caught: the battery of a wireless mouse or headset, which the kernel lists next to
