@@ -752,6 +752,8 @@ intr 1
     // Mistake caught: the energy of a part of the processor added to that of the whole, and a
     // counter that only root may read reported as a machine that has none.
     #[test]
+    // The folders of this file system have a colon in their name, which Windows does not allow.
+    #[cfg(unix)]
     #[cfg_attr(miri, ignore)]
     fn only_whole_processors_are_read_and_a_closed_counter_says_so() {
         let dir = tempfile::tempdir().expect("temp dir");

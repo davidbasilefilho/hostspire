@@ -9,7 +9,7 @@ use super::common::{AWKWARD, CPU_READINGS, GPU_READINGS, Home, ORBIT, samples, s
 use super::model::Metric;
 
 /// The columns of the CSV, as documented.
-const COLUMNS: [&str; 26] = [
+const COLUMNS: [&str; 27] = [
     "item",
     "time_utc",
     "end_utc",

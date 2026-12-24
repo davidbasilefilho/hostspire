@@ -27,7 +27,7 @@ use crate::cli::program::{self, Program};
 use crate::store::{ReadFilter, Stored};
 
 /// The columns of the CSV, in order.
-const COLUMNS: [&str; 26] = [
+const COLUMNS: [&str; 27] = [
     "item",
     "time_utc",
     "end_utc",
