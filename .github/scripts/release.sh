@@ -20,16 +20,13 @@
 # Environment: GH_TOKEN and GITHUB_REPOSITORY (GH_REPO is set from it).
 set -euo pipefail
 
-# <target> <runner that builds it>. Apple silicon builds the Intel macOS target by cross-compiling;
-# the ARM Linux runner is native. Linux archives are built on the oldest runner image offered, so
-# they run on the widest range of glibc versions.
+# <target> <runner that builds it>. The ARM Linux runner is native, and Linux archives are built on
+# the oldest runner image offered, so they run on the widest range of glibc versions.
 readonly TARGETS=(
   "x86_64-pc-windows-msvc windows-latest"
   "aarch64-pc-windows-msvc windows-latest"
   "x86_64-unknown-linux-gnu ubuntu-22.04"
   "aarch64-unknown-linux-gnu ubuntu-22.04-arm"
-  "x86_64-apple-darwin macos-latest"
-  "aarch64-apple-darwin macos-latest"
 )
 
 die() {
@@ -56,11 +53,7 @@ check_tag_name() {
 }
 
 sha256() {
-  if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$1" | cut -d' ' -f1
-  else
-    shasum -a 256 "$1" | cut -d' ' -f1
-  fi
+  sha256sum "$1" | cut -d' ' -f1
 }
 
 # Prints "<name> <digest>" for each asset of the published release $1 and succeeds; fails with

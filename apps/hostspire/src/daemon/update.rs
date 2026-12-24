@@ -25,7 +25,7 @@
 //!
 //! The installed command is run to ask its version and copied into the data folder, so it is only
 //! followed when nobody but the user can have changed it: its path is absolute and inside the
-//! user's home folder, and on Linux and macOS neither the file nor any folder from the home down
+//! user's home folder, and on Linux neither the file nor any folder from the home down
 //! to it can be written by the group or by others and all belong to the user. When it does not
 //! meet this the service does not run it, says so once in the log, and keeps the reason in the
 //! state for `hostspire status` to show ([`attention`]). Windows has no such mode bits, so there

@@ -1,11 +1,10 @@
 //! Registers hostspire as a per-user background service with the system's own mechanism: a
-//! Scheduled Task on Windows, a `systemd --user` unit on Linux and a LaunchAgent on macOS.
+//! Scheduled Task on Windows and a `systemd --user` unit on Linux.
 //!
 //! The functions, states and errors are the same everywhere. The service starts at login, runs
 //! as the person with limited rights and without a window, restarts after a failure and runs at
-//! low priority. Nothing here starts a thread or retries, and each call performs one step, with
-//! one wait: on macOS, unloading an agent waits (up to 30 s) until launchd has let go of it,
-//! because loading it again before then fails. The supervisor of the daemon owns time otherwise.
+//! low priority. Nothing here starts a thread, waits or retries, and each call performs one step.
+//! The supervisor of the daemon owns time.
 
 use std::path::{Path, PathBuf};
 
@@ -135,7 +134,7 @@ pub(crate) trait Mechanism {
     fn registration(spec: &ServiceSpec) -> Result<String, ServiceError>;
     /// Registers the service to start at login, or updates the registration, and changes
     /// nothing else: a service that runs keeps running, and a new registration does not start
-    /// the program: `start` does. Linux and macOS also start it at the next login; on Windows the
+    /// the program: `start` does. Linux also starts it at the next login; on Windows the
     /// registration stays disabled until `start`, so that a stopped service stays stopped.
     fn install(spec: &ServiceSpec) -> Result<InstallOutcome, ServiceError>;
     /// Stops and removes the registration. Data is kept.
@@ -210,8 +209,8 @@ pub(crate) fn validate_name(name: &str) -> Result<(), ServiceError> {
     }
 }
 
-/// Escapes text for an XML element or attribute. Windows and macOS write XML registrations.
-#[cfg(any(windows, target_os = "macos", test))]
+/// Escapes text for an XML element or attribute. Windows writes an XML registration.
+#[cfg(any(windows, test))]
 pub(crate) fn xml_escape(text: &str) -> String {
     let mut escaped = String::with_capacity(text.len());
     for c in text.chars() {
@@ -228,7 +227,7 @@ pub(crate) fn xml_escape(text: &str) -> String {
 }
 
 /// Reverses [`xml_escape`].
-#[cfg(any(windows, target_os = "macos", test))]
+#[cfg(any(windows, test))]
 pub(crate) fn xml_unescape(text: &str) -> String {
     text.replace("&lt;", "<")
         .replace("&gt;", ">")
@@ -293,7 +292,7 @@ pub(crate) fn write_if_changed(
 
 /// Registers the service to start at login, or updates the registration. A service that is
 /// running keeps running, and installing does not start one that is not: [`start`] does.
-/// Linux and macOS start it at the next login too; on Windows the Scheduled Task stays disabled
+/// Linux starts it at the next login too; on Windows the Scheduled Task stays disabled
 /// until [`start`], and [`stop`] disables it again, so a stopped service stays stopped.
 ///
 /// # Errors
@@ -334,7 +333,7 @@ pub fn stop(name: &str) -> Result<(), ServiceError> {
 
 /// Keeps the system from starting the service on its own until [`start`], and leaves one that runs
 /// alone, so that a service that is then asked to stop is not started again in between. Returns
-/// whether the system would have started it. On Linux and macOS a service that stopped because it
+/// whether the system would have started it. On Linux a service that stopped because it
 /// was asked to is not started again, so there is nothing to do and the answer is `false`.
 ///
 /// # Errors
@@ -395,9 +394,9 @@ pub fn status(spec: &ServiceSpec) -> Result<ServiceStatus, ServiceError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::linux;
     #[cfg(windows)]
     use crate::windows;
-    use crate::{linux, macos};
 
     fn spec() -> ServiceSpec {
         ServiceSpec {
@@ -413,7 +412,7 @@ mod tests {
     }
 
     /// The same function names and signatures on every system, so that a missing one fails to
-    /// compile. Linux and macOS compile everywhere in tests; Windows only on Windows.
+    /// compile. Linux compiles everywhere in tests; Windows only on Windows.
     #[test]
     fn every_system_module_has_the_same_interface() {
         macro_rules! interface {
@@ -453,7 +452,6 @@ mod tests {
             }};
         }
         interface!(linux);
-        interface!(macos);
         #[cfg(windows)]
         interface!(windows);
     }
@@ -471,15 +469,6 @@ mod tests {
         ] {
             assert!(unit.lines().any(|l| l == line), "unit lacks {line}");
         }
-        let plist = macos::service::render_plist(&spec());
-        for needle in [
-            "<key>RunAtLoad</key>\n  <true/>",
-            "<key>SuccessfulExit</key>\n    <false/>",
-            "<integer>30</integer>",
-            "<string>Background</string>",
-        ] {
-            assert!(plist.contains(needle), "plist lacks {needle}");
-        }
         let task = crate::wintask::render_task(&spec(), r"PC\person", true);
         for needle in [
             "<LogonTrigger>",
@@ -496,7 +485,7 @@ mod tests {
 
     #[test]
     fn hostile_values_cannot_leave_their_field_in_any_registration() {
-        let evil = r#"x" ; rm -rf ~ #%h $HOME </string><string>y</string><Exec> & <"#;
+        let evil = r#"x" ; rm -rf ~ #%h $HOME </Arguments><Exec> & <"#;
         let mut hostile = spec();
         hostile.arguments = vec![evil.to_owned()];
         hostile.description = "line one & <two>".to_owned();
@@ -514,13 +503,7 @@ mod tests {
             unit.contains("$$HOME") && unit.contains("%%h"),
             "variables and specifiers are escaped"
         );
-        // Escaping keeps the XML documents well formed: the markup in the value is inert.
-        let plist = macos::service::render_plist(&hostile);
-        assert!(!plist.contains("</string><string>y"));
-        assert_eq!(
-            macos::service::parse_program(&plist).as_deref(),
-            hostile.program.to_str()
-        );
+        // Escaping keeps the XML document well formed: the markup in the value is inert.
         let task = crate::wintask::render_task(&hostile, "u", true);
         assert!(!task.contains("<Exec> &") && !task.contains("<two>"));
         // Names and fields that could break out are refused before anything is written.
@@ -596,18 +579,8 @@ mod tests {
         assert!(!registered_program_exists(&present, &Registration::Current));
     }
 
-    // Mistake caught: a registration that is updated while launchd is about to start the program taken
-    // for one of a stopped service, so that nothing starts it again until the next login.
     #[test]
-    fn an_agent_that_macos_is_about_to_start_counts_as_on() {
-        assert!(macos::service::is_on("\tstate = running\n"));
-        assert!(macos::service::is_on("\tstate = spawn scheduled\n"));
-        assert!(!macos::service::is_on("\tstate = not running\n"));
-        assert!(!macos::service::is_on(""), "nothing is loaded");
-    }
-
-    #[test]
-    fn run_states_are_read_from_each_systems_own_report() {
+    fn run_states_are_read_from_the_report_of_systemd() {
         assert_eq!(
             linux::service::parse_state("ActiveState=active\nResult=success\n"),
             RunState::Running
@@ -623,18 +596,6 @@ mod tests {
         );
         assert_eq!(
             linux::service::parse_state("ActiveState=inactive\nResult=success\n"),
-            RunState::Stopped
-        );
-        assert_eq!(
-            macos::service::parse_state("\tstate = running\n\tlast exit code = (never exited)\n"),
-            RunState::Running
-        );
-        assert_eq!(
-            macos::service::parse_state("\tstate = not running\n\tlast exit code = 1\n"),
-            RunState::Failed
-        );
-        assert_eq!(
-            macos::service::parse_state("\tstate = not running\n\tlast exit code = 0\n"),
             RunState::Stopped
         );
     }
