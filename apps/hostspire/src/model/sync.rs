@@ -10,6 +10,11 @@ pub struct ForegroundStats {
     /// Count, sum, minimum and maximum, flattened into this object.
     #[serde(flatten)]
     pub stats: Stats,
+    /// The value below which 5% of the values fall: how low the reading went when it was at its worst,
+    /// where low is what a person notices, as with the frame rate. Absent in what an older version
+    /// wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p05: Option<f64>,
     /// The value below which 95% of the values fall.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub p95: Option<f64>,
@@ -27,7 +32,12 @@ pub struct SeriesStats {
     /// Count, sum, minimum and maximum, flattened into this object.
     #[serde(flatten)]
     pub stats: Stats,
-    /// Present where the raw values were available, because percentiles do not merge.
+    /// The 5th percentile, present where [`p95`](SeriesStats::p95) is, except in what an older version
+    /// wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p05: Option<f64>,
+    /// The 95th percentile, present where the raw values were available, because percentiles do not
+    /// merge.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub p95: Option<f64>,
     /// The part of the same values that was read while the game of the session had the foreground.
@@ -44,6 +54,7 @@ impl SeriesStats {
     pub fn judged(&self) -> ForegroundStats {
         self.foreground.unwrap_or(ForegroundStats {
             stats: self.stats,
+            p05: self.p05,
             p95: self.p95,
         })
     }

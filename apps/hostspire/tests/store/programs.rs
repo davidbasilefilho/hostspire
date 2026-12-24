@@ -29,6 +29,7 @@ fn gpu(count: u64, mean: f64) -> Vec<SeriesStats> {
         metric: Metric::GpuUtil,
         label: None,
         stats,
+        p05: None,
         p95: None,
         foreground: None,
     }]

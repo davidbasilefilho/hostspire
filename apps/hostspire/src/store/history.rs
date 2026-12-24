@@ -219,6 +219,7 @@ impl Store {
                 metric,
                 label: (!label.is_empty()).then_some(label),
                 stats: fold.stats(scale)?,
+                p05: None,
                 p95: None,
                 foreground: None,
             });

@@ -32,6 +32,7 @@ const COLUMNS: [&str; 26] = [
     "sum",
     "min",
     "max",
+    "p05",
     "p95",
     "severity",
     "source",
