@@ -84,7 +84,7 @@ impl EventRead {
     /// Puts the events in order, without repeats, and keeps the `limit` oldest. The newest are
     /// the ones to leave for the next reading: dropping the oldest would lose them, because
     /// reading goes on from the last event that was kept.
-    #[cfg(any(target_os = "linux", target_os = "macos", test))]
+    #[cfg(any(target_os = "linux", test))]
     pub(crate) fn keep_oldest(&mut self, limit: usize) {
         self.events.sort_by_key(|event| event.at);
         self.events.dedup_by(|a, b| a.id == b.id);

@@ -240,7 +240,7 @@ pub fn decide(
             given.programs,
             PROGRAMS_FLAG,
             "May readings of single programs leave this machine?",
-            "Besides sessions, the readings of each program outside them. The files are plain JSON in your repository. Sessions, events and minute averages are shared either way.",
+            "Besides sessions, the readings of each program outside them. The files are plain JSON in your repository. Sessions, events and the average, peak and low of each minute are shared either way.",
             present.programs,
         )?
     } else {

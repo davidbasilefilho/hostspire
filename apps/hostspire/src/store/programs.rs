@@ -129,6 +129,9 @@ pub struct SessionPoint {
     pub system_version: Option<String>,
     /// The metric over the session.
     pub stats: Stats,
+    /// Its 5th percentile, where the session kept it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub p05: Option<f64>,
     /// Its 95th percentile, where the session kept it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub p95: Option<f64>,
@@ -490,6 +493,7 @@ impl Store {
                 driver_version: record.detail.driver_version,
                 system_version: record.detail.system_version,
                 stats: series.judged().stats,
+                p05: series.judged().p05,
                 p95: series.judged().p95,
             });
         }

@@ -21,7 +21,7 @@ use std::time::Instant;
 use ffi::ProcessQuery;
 
 use super::counters::ProcessGpu;
-use crate::types::{Observation, ProcessInfo, Quantity, SourceStatus};
+use crate::types::{Observation, ProcessDetails, ProcessInfo, Quantity, SourceStatus};
 use crate::winproc::{
     CpuTracker, PathCache, RawProcess, file_time_to_date, now_as_file_time, recognises_layout,
 };
@@ -104,6 +104,7 @@ impl Processes {
                     gpu_percent: gpu.get(&process.pid).copied(),
                     disk_read_bytes: Some(process.read_bytes),
                     disk_written_bytes: Some(process.write_bytes),
+                    details: ProcessDetails::default(),
                 }
             })
             .collect();

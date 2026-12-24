@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use crate::model::{ActivityKind, Event, EventKind, Metric, Reading, Sample, SessionOutcome};
-use hostspire_platform::{Foreground, ProcessInfo};
+use hostspire_platform::{Foreground, ProcessDetails, ProcessInfo};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -21,6 +21,7 @@ use crate::collect::config::{ActivityConfig, Rules};
 use crate::collect::games::GameLibrary;
 use crate::collect::grid;
 use crate::collect::known;
+use crate::collect::metrics;
 use crate::collect::privacy::Redactor;
 use crate::collect::session::{Context, Program, SeriesPoint, SeriesValue, SessionRecord};
 use crate::collect::stats::Accumulator;
@@ -32,12 +33,23 @@ const MAIN_METRICS: &[Metric] = &[
     Metric::CpuTemp,
     Metric::CpuPower,
     Metric::MemUsed,
+    Metric::MemTmpfs,
+    Metric::SwapUsed,
+    Metric::SwapIn,
+    Metric::SwapOut,
+    Metric::CpuStall,
+    Metric::DiskStall,
+    Metric::DiskStallFull,
+    Metric::MemStall,
+    Metric::MemStallFull,
     Metric::DiskRead,
     Metric::DiskWrite,
     Metric::DiskReadLatency,
     Metric::DiskWriteLatency,
     Metric::DiskQueue,
     Metric::HardFaults,
+    Metric::CompressedFaults,
+    Metric::DirectReclaims,
     Metric::CpuInterrupt,
     Metric::CpuDpc,
     Metric::CpuLimit,
@@ -46,6 +58,8 @@ const MAIN_METRICS: &[Metric] = &[
     Metric::GpuUtil,
     Metric::GpuMemUsed,
     Metric::GpuMemShared,
+    Metric::GpuMemEvicted,
+    Metric::GpuMemUtil,
     Metric::GpuEngineUtil,
     Metric::GpuTemp,
     Metric::GpuHotspotTemp,
@@ -57,6 +71,11 @@ const MAIN_METRICS: &[Metric] = &[
     Metric::ProcessCpu,
     Metric::ProcessMem,
     Metric::ProcessGpu,
+    Metric::ProcessSwap,
+    Metric::ProcessFaults,
+    Metric::ProcessGpuMem,
+    Metric::ProcessDiskRead,
+    Metric::ProcessDiskWrite,
 ];
 
 /// Readings that are too many to keep for a session: one for each core.
@@ -130,6 +149,7 @@ struct Measure {
     cpu: Option<f64>,
     memory: u64,
     gpu: Option<f64>,
+    details: ProcessDetails,
     foreground: bool,
     processes: u32,
     born: Option<OffsetDateTime>,
@@ -198,6 +218,9 @@ impl Open {
         self.add(Metric::ProcessMem, None, measure.memory as f64, front);
         if let Some(gpu) = measure.gpu {
             self.add(Metric::ProcessGpu, None, gpu, front);
+        }
+        for (metric, value) in metrics::details(&measure.details) {
+            self.add(metric, None, value, front);
         }
         if (at - self.last_point).as_seconds_f64() >= self.series_seconds {
             let values = std::mem::take(&mut self.pending)
@@ -297,6 +320,7 @@ fn measure(found: &Found, processes: &[ProcessInfo], foreground: Option<&Foregro
         cpu: None,
         memory: 0,
         gpu: None,
+        details: ProcessDetails::default(),
         foreground: false,
         processes: 0,
         born: None,
@@ -311,6 +335,7 @@ fn measure(found: &Found, processes: &[ProcessInfo], foreground: Option<&Foregro
         measure.cpu = sum(measure.cpu, process.cpu_percent);
         measure.memory = measure.memory.saturating_add(process.memory_bytes);
         measure.gpu = sum(measure.gpu, process.gpu_percent);
+        measure.details = measure.details.and(process.details);
         if foreground.is_some_and(|front| front.pid == process.pid) {
             measure.foreground = true;
         }
@@ -854,6 +879,7 @@ mod tests {
             gpu_percent: None,
             disk_read_bytes: None,
             disk_written_bytes: None,
+            details: ProcessDetails::default(),
         }
     }
 
@@ -1449,6 +1475,9 @@ mod tests {
             (Metric::DiskWriteLatency, None, 6.0),
             (Metric::DiskQueue, None, 2.0),
             (Metric::HardFaults, None, 12.0),
+            (Metric::CompressedFaults, None, 900.0),
+            (Metric::DiskStall, None, 3.75),
+            (Metric::MemStall, None, 2.75),
             (Metric::CpuInterrupt, None, 0.5),
             (Metric::CpuDpc, None, 1.5),
             (Metric::CpuLimit, None, 80.0),

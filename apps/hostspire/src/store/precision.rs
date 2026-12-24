@@ -8,7 +8,7 @@
 //! | Unit | Resolution |
 //! |---|---|
 //! | percent, degrees Celsius, watts, frames per second, events per second | 0.1 |
-//! | the time in interrupts and in deferred procedure calls (percent) | 0.01 |
+//! | the time in interrupts, in deferred procedure calls and spent waiting (percent) | 0.01 |
 //! | volts | 0.001 |
 //! | plain numbers such as the load average, milliseconds | 0.01 |
 //! | megahertz, revolutions per minute | 1 |
@@ -31,21 +31,19 @@ pub fn resolution(metric: Metric) -> f64 {
 /// Steps per unit. Powers of ten and of two, so dividing a stored number by it gives back the
 /// closest `f64` to the decimal a person expects, and a power of two exactly.
 pub(super) fn scale(metric: Metric) -> f64 {
-    match metric {
-        // These are usually a fraction of a percent, which a step of a tenth would round away.
-        Metric::CpuInterrupt | Metric::CpuDpc => 100.0,
-        _ => match metric.unit() {
-            Unit::Percent
-            | Unit::Celsius
-            | Unit::Watts
-            | Unit::FramesPerSecond
-            | Unit::PerSecond => 10.0,
-            Unit::Volts => 1000.0,
-            Unit::Count | Unit::Milliseconds => 100.0,
-            Unit::Megahertz | Unit::Rpm => 1.0,
-            Unit::Bytes => 1.0 / 1_048_576.0,
-            Unit::BytesPerSecond => 1.0 / 256.0,
-        },
+    if metric.is_small_share() {
+        // A step of a tenth would round these away.
+        return 100.0;
+    }
+    match metric.unit() {
+        Unit::Percent | Unit::Celsius | Unit::Watts | Unit::FramesPerSecond | Unit::PerSecond => {
+            10.0
+        }
+        Unit::Volts => 1000.0,
+        Unit::Count | Unit::Milliseconds => 100.0,
+        Unit::Megahertz | Unit::Rpm => 1.0,
+        Unit::Bytes => 1.0 / 1_048_576.0,
+        Unit::BytesPerSecond => 1.0 / 256.0,
     }
 }
 
@@ -73,6 +71,7 @@ mod tests {
         for (metric, value) in [
             (Metric::CpuInterrupt, 0.03),
             (Metric::CpuDpc, 0.47),
+            (Metric::MemStall, 0.04),
             (Metric::DiskReadLatency, 0.05),
         ] {
             let scale = scale(metric);

@@ -1,11 +1,12 @@
-//! The games installed on this machine, from the manifests of Steam and the Epic Games Launcher.
+//! The games installed on this machine, from the manifests of Steam and the Epic Games Launcher and
+//! from the list of Legendary, which Heroic installs the games of Epic with on Linux.
 //!
 //! Steam keeps its libraries in `steamapps/libraryfolders.vdf` and one `appmanifest_<id>.acf`
 //! per installed game; the Epic Games Launcher keeps one `*.item` JSON file per game. The
 //! parsers take text, so fixtures test them on any system; [`GameLibrary::load`] reads the
 //! files.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -244,20 +245,33 @@ impl GameLibrary {
             },
             None => problems.push(("steam", "Steam is not installed".to_owned())),
         }
-        match &roots.epic_manifests {
-            Some(folder) => match load_epic(folder, &mut games) {
-                Ok(0) => {}
-                Ok(_) => incomplete.push(Store::Epic),
-                Err(reason) => {
-                    problems.push(("epic", reason));
-                    incomplete.push(Store::Epic);
-                }
-            },
-            None => problems.push((
+        let mut epic: Vec<Result<usize, String>> = roots
+            .epic_manifests
+            .iter()
+            .map(|folder| load_epic(folder, &mut games))
+            .collect();
+        epic.extend(
+            roots
+                .legendary
+                .iter()
+                .map(|list| load_legendary(list, &mut games)),
+        );
+        if epic.is_empty() {
+            problems.push((
                 "epic",
-                "the Epic Games Launcher is not installed".to_owned(),
-            )),
+                "neither the Epic Games Launcher nor Heroic or Legendary has installed a game"
+                    .to_owned(),
+            ));
         }
+        if epic.iter().any(|read| !matches!(read, Ok(0))) {
+            incomplete.push(Store::Epic);
+        }
+        // The first of them says why; the games of the others are there all the same.
+        problems.extend(
+            epic.into_iter()
+                .find_map(Result::err)
+                .map(|reason| ("epic", reason)),
+        );
         LoadedGames {
             library: GameLibrary::new(games),
             problems,
@@ -354,6 +368,53 @@ fn load_epic(folder: &Path, games: &mut Vec<Game>) -> Result<usize, String> {
         }
     }
     Ok(unreadable)
+}
+
+/// Reads a list of installed games of Legendary into `games` and says how many of its entries could
+/// not be read. An error when the file is no such list.
+fn load_legendary(list: &Path, games: &mut Vec<Game>) -> Result<usize, String> {
+    let (found, unreadable) = legendary_games(&read_small(list)?)
+        .ok_or("the list of installed games of Legendary is damaged")?;
+    games.extend(found);
+    Ok(unreadable)
+}
+
+/// A game in the list of Legendary, reduced to what identifies it.
+#[derive(Deserialize)]
+struct LegendaryGame {
+    title: Option<String>,
+    install_path: Option<String>,
+    /// An addition to a game, which has an entry of its own with the folder of the game.
+    #[serde(default)]
+    is_dlc: bool,
+}
+
+/// Reads the `installed.json` of Legendary, an object with an entry for each app name of Epic. Gives
+/// the games and the number of entries without a folder; `None` when the text is no such object.
+pub(in crate::collect) fn legendary_games(text: &str) -> Option<(Vec<Game>, usize)> {
+    let entries: BTreeMap<String, serde_json::Value> = serde_json::from_str(text).ok()?;
+    let mut games = Vec::new();
+    let mut unreadable = 0;
+    for (id, entry) in entries {
+        match serde_json::from_value::<LegendaryGame>(entry) {
+            Ok(game) if game.is_dlc => {}
+            Ok(LegendaryGame {
+                title,
+                install_path: Some(folder),
+                ..
+            }) if !folder.is_empty() => {
+                let name = title.filter(|title| !title.is_empty());
+                games.push(Game::new(
+                    Store::Epic,
+                    &id,
+                    name.as_deref().unwrap_or(&id),
+                    &folder,
+                ));
+            }
+            Ok(_) | Err(_) => unreadable += 1,
+        }
+    }
+    Some((games, unreadable))
 }
 
 /// A Steam app manifest, reduced to what identifies the game.
@@ -755,7 +816,7 @@ mod tests {
 
         let loaded = GameLibrary::load(&GameRoots {
             steam: Some(steam.clone()),
-            epic_manifests: None,
+            ..GameRoots::default()
         });
         let names: Vec<&str> = loaded
             .library
@@ -778,6 +839,36 @@ mod tests {
         let nothing = GameLibrary::load(&GameRoots::default());
         assert!(nothing.library.games().is_empty());
         assert_eq!(nothing.problems.len(), 2);
+    }
+
+    // Mistake caught: the games of Epic on Linux unknown, one of them with another key than on
+    // Windows, which splits its history, or an addition that shares the folder of its game named in
+    // place of it.
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn the_games_of_legendary_are_those_of_epic_and_an_addition_is_none() {
+        let temp = tempfile::tempdir().expect("a folder");
+        let list = temp.path().join("installed.json");
+        let text = r#"{
+            "Addition": {"title": "Extra Levels", "install_path": "/games/Example", "is_dlc": true},
+            "Heron": {"title": "Example Game", "install_path": "/games/Example", "is_dlc": false},
+            "Broken": {"title": "No Folder"}
+        }"#;
+        fs::write(&list, text).expect("write");
+        let loaded = GameLibrary::load(&GameRoots {
+            legendary: vec![list],
+            ..GameRoots::default()
+        });
+        let game = loaded
+            .library
+            .find(Path::new("/games/Example/bin/game.exe"))
+            .expect("the game");
+        assert_eq!(
+            (game.key().as_str(), game.name.as_str()),
+            ("epic:Heron", "Example Game")
+        );
+        assert_eq!(loaded.incomplete, [Store::Epic]);
+        assert!(legendary_games("[1]").is_none());
     }
 
     // Mistake caught: the compatibility tool and the runtimes that Steam installs beside the
@@ -853,7 +944,7 @@ mod tests {
         )]);
         let roots = GameRoots {
             steam: Some(steam),
-            epic_manifests: None,
+            ..GameRoots::default()
         };
 
         let loaded = GameLibrary::load(&roots);

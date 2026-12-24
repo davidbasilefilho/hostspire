@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use crate::model::{Metric, ProcessUsage, Reading, Sample};
-use hostspire_platform::{ProcessInfo, Quantity, Tick};
+use hostspire_platform::{ProcessDetails, ProcessInfo, Quantity, Tick};
 use time::OffsetDateTime;
 
 use crate::collect::known;
@@ -32,6 +32,19 @@ pub fn metric_of(quantity: Quantity) -> Metric {
         Quantity::DiskWriteLatency => Metric::DiskWriteLatency,
         Quantity::DiskQueue => Metric::DiskQueue,
         Quantity::HardFaults => Metric::HardFaults,
+        Quantity::CompressedFaults => Metric::CompressedFaults,
+        Quantity::DirectReclaims => Metric::DirectReclaims,
+        Quantity::SwapIn => Metric::SwapIn,
+        Quantity::SwapOut => Metric::SwapOut,
+        Quantity::SwapCompressed => Metric::SwapCompressed,
+        Quantity::SwapRatio => Metric::SwapRatio,
+        Quantity::MemTmpfs => Metric::MemTmpfs,
+        Quantity::MemShmem => Metric::MemShmem,
+        Quantity::CpuStall => Metric::CpuStall,
+        Quantity::DiskStall => Metric::DiskStall,
+        Quantity::DiskStallFull => Metric::DiskStallFull,
+        Quantity::MemStall => Metric::MemStall,
+        Quantity::MemStallFull => Metric::MemStallFull,
         Quantity::CpuInterrupt => Metric::CpuInterrupt,
         Quantity::CpuDpc => Metric::CpuDpc,
         Quantity::CpuLimit => Metric::CpuLimit,
@@ -41,10 +54,14 @@ pub fn metric_of(quantity: Quantity) -> Metric {
         Quantity::NetSend => Metric::NetSend,
         Quantity::GpuUtil => Metric::GpuUtil,
         Quantity::GpuMemUsed => Metric::GpuMemUsed,
+        Quantity::GpuMemEvicted => Metric::GpuMemEvicted,
+        Quantity::GpuMemUtil => Metric::GpuMemUtil,
         Quantity::GpuTemp => Metric::GpuTemp,
         Quantity::GpuHotspotTemp => Metric::GpuHotspotTemp,
         Quantity::GpuMemTemp => Metric::GpuMemTemp,
         Quantity::GpuPower => Metric::GpuPower,
+        Quantity::GpuPowerLimit => Metric::GpuPowerLimit,
+        Quantity::GpuVoltage => Metric::GpuVoltage,
         Quantity::GpuClock => Metric::GpuClock,
         Quantity::GpuMemClock => Metric::GpuMemClock,
         Quantity::GpuFan => Metric::GpuFan,
@@ -79,6 +96,25 @@ pub fn sample(tick: &Tick, at: OffsetDateTime, redactor: &Redactor) -> Sample {
     }
 }
 
+/// The details of a program that were read, each under its metric.
+pub(in crate::collect) fn details(details: &ProcessDetails) -> impl Iterator<Item = (Metric, f64)> {
+    [
+        (
+            Metric::ProcessSwap,
+            details.swap_bytes.map(|bytes| bytes as f64),
+        ),
+        (Metric::ProcessFaults, details.major_faults),
+        (
+            Metric::ProcessGpuMem,
+            details.gpu_memory_bytes.map(|bytes| bytes as f64),
+        ),
+        (Metric::ProcessDiskRead, details.disk_read),
+        (Metric::ProcessDiskWrite, details.disk_write),
+    ]
+    .into_iter()
+    .filter_map(|(metric, value)| Some((metric, value?)))
+}
+
 /// What the processes of one executable use together.
 #[derive(Default)]
 struct Total {
@@ -86,6 +122,19 @@ struct Total {
     cpu: Option<f64>,
     memory: u64,
     gpu: Option<f64>,
+    details: ProcessDetails,
+}
+
+impl Total {
+    /// The memory it holds, wherever that is: a program that was moved to the swap still fills it.
+    fn footprint(&self) -> f64 {
+        self.memory
+            .saturating_add(self.details.swap_bytes.unwrap_or(0)) as f64
+    }
+
+    fn disk(&self) -> f64 {
+        self.details.disk_read.unwrap_or(0.0) + self.details.disk_write.unwrap_or(0.0)
+    }
 }
 
 fn add(total: Option<f64>, value: Option<f64>) -> Option<f64> {
@@ -105,10 +154,11 @@ fn choose<'a>(chosen: &mut Vec<&'a String>, limit: usize, mut ranked: Vec<(&'a S
     }
 }
 
-/// The executables that use the most CPU, memory or GPU, each with the sum over its processes.
+/// The executables that use the most CPU, memory, GPU or disk, each with the sum over its processes.
 ///
-/// The `limit` biggest users of each of the three are kept, so at most three times `limit`
-/// entries come back, the biggest CPU users first. An executable whose CPU use was not measured
+/// The `limit` biggest users of each of the four are kept, so at most four times `limit`
+/// entries come back, the biggest CPU users first. The swap counts as memory, and only Linux says
+/// how much a program uses the disks. An executable whose CPU use was not measured
 /// (the first tick, or a process the system would not tell about) is left out, because the
 /// model has no way to say "unknown" for it. Only file names leave: never a path or a command
 /// line.
@@ -132,6 +182,7 @@ pub fn top_usage(
         total.cpu = add(total.cpu, process.cpu_percent);
         total.memory = total.memory.saturating_add(process.memory_bytes);
         total.gpu = add(total.gpu, process.gpu_percent);
+        total.details = total.details.and(process.details);
     }
     let measured: Vec<(&String, &Total)> = totals
         .iter()
@@ -152,7 +203,15 @@ pub fn top_usage(
         limit,
         measured
             .iter()
-            .map(|(name, total)| (*name, total.memory as f64))
+            .map(|(name, total)| (*name, total.footprint()))
+            .collect(),
+    );
+    choose(
+        &mut chosen,
+        limit,
+        measured
+            .iter()
+            .map(|(name, total)| (*name, total.disk()))
             .collect(),
     );
     choose(
@@ -174,6 +233,7 @@ pub fn top_usage(
                 cpu_percent: total.cpu?,
                 memory_bytes: total.memory,
                 gpu_percent: total.gpu,
+                details: details(&total.details).collect(),
             })
         })
         .collect();
@@ -212,6 +272,7 @@ mod tests {
             gpu_percent: gpu,
             disk_read_bytes: None,
             disk_written_bytes: None,
+            details: ProcessDetails::default(),
         }
     }
 
@@ -248,6 +309,25 @@ mod tests {
                 .all(|reading| reading.metric != Metric::CpuTemp),
             "nothing is invented for a source that is absent"
         );
+    }
+
+    // Mistake caught: a program that was moved to the swap missing from the biggest users of memory,
+    // although it is what fills it, or a detail that nobody could read shown as a zero.
+    #[test]
+    fn a_program_in_the_swap_is_a_big_user_of_memory_and_unread_details_stay_absent() {
+        let mut swapped = process(1, "/usr/bin/swapped", Some(0.0), 10, None);
+        swapped.details.swap_bytes = Some(5000);
+        let mut twin = process(2, "/usr/bin/swapped", Some(0.0), 10, None);
+        twin.details.swap_bytes = Some(1000);
+        let processes = [
+            swapped,
+            twin,
+            process(3, "/usr/bin/resident", Some(0.0), 4000, None),
+        ];
+        let usage = top_usage(&processes, 1, &Redactor::default());
+        assert_eq!(usage.len(), 1);
+        assert_eq!(usage[0].executable, "swapped");
+        assert_eq!(usage[0].details, [(Metric::ProcessSwap, 6000.0)]);
     }
 
     // Mistake caught: the processes of one executable listed one by one, an executable whose

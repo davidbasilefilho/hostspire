@@ -10,7 +10,7 @@ use time::OffsetDateTime;
 /// Percentages range from 0 to 100 of the machine or device. Clocks are in megahertz,
 /// temperatures in degrees Celsius, power in watts, voltage in volts, sizes in bytes,
 /// throughput in bytes per second, fans in revolutions per minute, the time of a disk operation
-/// in milliseconds and page faults per second.
+/// in milliseconds, page faults and reclaims per second, and a ratio is a plain number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Quantity {
     /// Utilisation of the whole CPU.
@@ -50,9 +50,38 @@ pub enum Quantity {
     /// Mean number of requests waiting for or served by the disks, summed over all disks and
     /// averaged over the tick.
     DiskQueue,
-    /// How often pages had to be read from a disk, each second: the paging reads of Windows and the
-    /// major faults of Linux.
+    /// How often pages had to be read from a disk, each second: the paging reads of Windows and, on
+    /// Linux, the major faults that memory did not answer.
     HardFaults,
+    /// How often pages were brought back from memory that the system had compressed, each second.
+    /// The program waits for the processor to unpack them and for no disk.
+    CompressedFaults,
+    /// How often a program that asked for memory had to free some itself first, each second.
+    DirectReclaims,
+    /// Bytes read back from the swap per second, compressed memory included.
+    SwapIn,
+    /// Bytes written to the swap per second, compressed memory included.
+    SwapOut,
+    /// Memory that the compressed swap takes for what it holds.
+    SwapCompressed,
+    /// How many bytes of the swap fit in one byte of the memory it takes.
+    SwapRatio,
+    /// Size of the files kept in memory, in memory and in the swap together. They belong to no
+    /// process.
+    MemTmpfs,
+    /// The part of the memory that files kept in memory and memory shared by programs take now,
+    /// without what is in the swap.
+    MemShmem,
+    /// Share of the time in which some program waited for the processor.
+    CpuStall,
+    /// Share of the time in which some program waited for a disk.
+    DiskStall,
+    /// Share of the time in which every program that had work waited for a disk.
+    DiskStallFull,
+    /// Share of the time in which some program waited for memory.
+    MemStall,
+    /// Share of the time in which every program that had work waited for memory.
+    MemStallFull,
     /// Share of the processor's time spent in hardware interrupts, over all logical cores.
     CpuInterrupt,
     /// Share of the processor's time spent in deferred procedure calls (software interrupts on
@@ -73,6 +102,11 @@ pub enum Quantity {
     GpuUtil,
     /// GPU memory in use, labelled with the GPU.
     GpuMemUsed,
+    /// Memory that programs wanted on the graphics cards and that was moved to the system memory for
+    /// lack of room.
+    GpuMemEvicted,
+    /// Use of the memory controller of the GPU, labelled with the GPU.
+    GpuMemUtil,
     /// GPU edge temperature, labelled with the GPU.
     GpuTemp,
     /// GPU hot spot (junction) temperature, labelled with the GPU.
@@ -81,6 +115,10 @@ pub enum Quantity {
     GpuMemTemp,
     /// GPU board or chip power, labelled with the GPU.
     GpuPower,
+    /// The most power the GPU may draw, labelled with the GPU.
+    GpuPowerLimit,
+    /// Voltage of the graphics core, labelled with the GPU.
+    GpuVoltage,
     /// GPU graphics clock, labelled with the GPU.
     GpuClock,
     /// GPU memory clock, labelled with the GPU.
@@ -140,29 +178,30 @@ pub enum SourceState {
 pub struct SourceStatus {
     /// Stable identifier, such as `amd.adl`.
     pub name: &'static str,
-    /// The quantities this source provides when it works.
-    pub provides: &'static [Quantity],
+    /// The quantities this source provides when it works. A source that finds only some of them on
+    /// this machine lists those, so that nobody is told that a reading works which never comes.
+    pub provides: Vec<Quantity>,
     /// Whether it works.
     pub state: SourceState,
 }
 
 impl SourceStatus {
-    pub(crate) fn working(name: &'static str, provides: &'static [Quantity]) -> SourceStatus {
+    pub(crate) fn working(name: &'static str, provides: &[Quantity]) -> SourceStatus {
         SourceStatus {
             name,
-            provides,
+            provides: provides.to_vec(),
             state: SourceState::Working,
         }
     }
 
     pub(crate) fn unavailable(
         name: &'static str,
-        provides: &'static [Quantity],
+        provides: &[Quantity],
         reason: impl Into<String>,
     ) -> SourceStatus {
         SourceStatus {
             name,
-            provides,
+            provides: provides.to_vec(),
             state: SourceState::Unavailable {
                 reason: reason.into(),
             },
@@ -191,7 +230,7 @@ pub struct ProcessInfo {
     /// that executes another program changes it.
     pub exe: Option<PathBuf>,
     /// Working directory. Always `None` on Windows, which cannot give it without reading the
-    /// memory of the process, and on Linux and macOS read only for the programs that
+    /// memory of the process, and on Linux read only for the programs that
     /// [`SamplerConfig::working_directory_of`](crate::SamplerConfig::working_directory_of) names
     /// and for those that run under Wine or Proton.
     pub cwd: Option<PathBuf>,
@@ -207,6 +246,50 @@ pub struct ProcessInfo {
     pub disk_read_bytes: Option<u64>,
     /// Bytes the process has written to disks since it started, when the system reports it.
     pub disk_written_bytes: Option<u64>,
+    /// What only some systems say about it.
+    pub details: ProcessDetails,
+}
+
+/// What only some systems say about a process, Linux for now. A detail that is absent was not read
+/// and is never a zero: the system does not say it, or the process belongs to somebody else.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ProcessDetails {
+    /// Bytes of the process that are in the swap, compressed memory included.
+    pub swap_bytes: Option<u64>,
+    /// How often the process waited for a page that was not in memory, each second over the last
+    /// tick, compressed memory included.
+    pub major_faults: Option<f64>,
+    /// Memory of the graphics cards that the process takes.
+    pub gpu_memory_bytes: Option<u64>,
+    /// Bytes read from disks per second over the last tick.
+    pub disk_read: Option<f64>,
+    /// Bytes written to disks per second over the last tick.
+    pub disk_write: Option<f64>,
+}
+
+impl ProcessDetails {
+    /// The details of two processes together. One that is absent from both stays absent.
+    #[must_use]
+    pub fn and(self, other: ProcessDetails) -> ProcessDetails {
+        ProcessDetails {
+            swap_bytes: both(self.swap_bytes, other.swap_bytes, u64::saturating_add),
+            major_faults: both(self.major_faults, other.major_faults, |a, b| a + b),
+            gpu_memory_bytes: both(
+                self.gpu_memory_bytes,
+                other.gpu_memory_bytes,
+                u64::saturating_add,
+            ),
+            disk_read: both(self.disk_read, other.disk_read, |a, b| a + b),
+            disk_write: both(self.disk_write, other.disk_write, |a, b| a + b),
+        }
+    }
+}
+
+fn both<T>(a: Option<T>, b: Option<T>, sum: impl FnOnce(T, T) -> T) -> Option<T> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(sum(a, b)),
+        (a, b) => a.or(b),
+    }
 }
 
 /// The application the person is using right now. The window title is never read.

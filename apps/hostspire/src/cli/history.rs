@@ -216,6 +216,7 @@ impl Accum {
                     metric,
                     label,
                     stats,
+                    p05: None,
                     p95: None,
                     foreground: None,
                 })
