@@ -37,10 +37,6 @@ pub(crate) struct Context {
     pub swap_total_bytes: u64,
     /// Labels shared by every GPU source.
     pub gpus: GpuLabels,
-    /// Whether the slow interval has passed, so that a source that starts a program to read
-    /// something that changes slowly (the charge of a battery) reads it now and not on every
-    /// tick. A source that has not read yet reads whatever this says.
-    pub slow_due: bool,
 }
 
 /// A source of readings that only one system has.

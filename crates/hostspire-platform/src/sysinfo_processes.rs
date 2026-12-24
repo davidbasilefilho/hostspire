@@ -1,4 +1,4 @@
-//! The process list from `sysinfo`, for Linux and macOS only.
+//! The process list from `sysinfo`, for Linux only.
 //!
 //! This module is never compiled for Windows. There `sysinfo` opens every process with the right
 //! to read its memory, and refreshing the working directory reads that memory, which a program
@@ -8,7 +8,6 @@
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::path::Path;
-use std::time::Duration;
 
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use time::OffsetDateTime;
@@ -17,42 +16,28 @@ use crate::executable::is_wine_loader;
 use crate::sampler::is_named;
 use crate::types::{ProcessDetails, ProcessInfo};
 
-/// How often the graphics use of the processes is read on macOS. The system has no list of it: the
-/// library walks the whole registry of devices, which was most of what the service cost there when
-/// it did so on every tick. A process keeps its last reading in between, which is its mean over the
-/// time between two walks.
-pub(crate) const GPU_INTERVAL: Duration = Duration::from_secs(10);
-
 /// What is read about every process. The command line, environment and user are never
 /// requested.
 ///
 /// The executable is read again on every tick. A process seen between `fork` and `exec` still
-/// has the executable of its parent, and is another program once it has executed (launchd
-/// starts `xpcproxy`, which then becomes the service), so an executable kept from the first
-/// sight would stay wrong for as long as the process lives. A later `exec` costs nothing more
-/// than this read: on Linux one `readlink` of `/proc/<pid>/exe` for each process and tick, on
-/// macOS nothing for a process whose arguments the library reads anyway (the path comes with
-/// them) and one `proc_pidpath` for each process whose arguments it may not read.
+/// has the executable of its parent, and is another program once it has executed, so an
+/// executable kept from the first sight would stay wrong for as long as the process lives. A later
+/// `exec` costs nothing more than this read, one `readlink` of `/proc/<pid>/exe` for each process
+/// and tick.
 ///
-/// `with_gpu` asks for the graphics use too; see [`GPU_INTERVAL`]. On Linux it is never asked for:
-/// the library counts a device that a child inherited once for every process, so there the module of
-/// the system reads it.
-fn everyone(with_cpu: bool, with_gpu: bool) -> ProcessRefreshKind {
+/// The graphics use is never asked for: the library counts a device that a child inherited once
+/// for every process, so the module of the system reads it.
+fn everyone(with_cpu: bool) -> ProcessRefreshKind {
     let kind = ProcessRefreshKind::nothing()
         .with_memory()
         .with_disk_usage()
         .with_exe(UpdateKind::Always);
-    let kind = if with_cpu { kind.with_cpu() } else { kind };
-    if with_gpu && cfg!(target_os = "macos") {
-        kind.with_gpu_usage()
-    } else {
-        kind
-    }
+    if with_cpu { kind.with_cpu() } else { kind }
 }
 
 /// Reads the list. Called once at the start so that the first tick has a baseline.
-pub(crate) fn refresh(system: &mut System, with_cpu: bool, with_gpu: bool) {
-    system.refresh_processes_specifics(ProcessesToUpdate::All, true, everyone(with_cpu, with_gpu));
+pub(crate) fn refresh(system: &mut System, with_cpu: bool) {
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, everyone(with_cpu));
 }
 
 /// Reads the working directory of the processes named in `wanted`, and of every Windows program
@@ -61,7 +46,7 @@ pub(crate) fn refresh(system: &mut System, with_cpu: bool, with_gpu: bool) {
 ///
 /// It is read on every tick for those processes, because a process seen between `fork` and the
 /// move to its folder would otherwise keep the folder of its parent. That is one `readlink` of
-/// `/proc/<pid>/cwd` (Linux) or one `proc_pidinfo` (macOS) for each such process.
+/// `/proc/<pid>/cwd` for each such process.
 fn read_working_directories(system: &mut System, wanted: &[String]) {
     let pids: Vec<Pid> = system
         .processes()
@@ -107,12 +92,11 @@ pub(crate) fn remember(system: &System) -> Known {
 pub(crate) fn list(
     system: &mut System,
     with_cpu: bool,
-    with_gpu: bool,
     cores: usize,
     working_directory_of: &[String],
     known: &mut Known,
 ) -> Vec<ProcessInfo> {
-    refresh(system, with_cpu, with_gpu);
+    refresh(system, with_cpu);
     read_working_directories(system, working_directory_of);
     let earlier = std::mem::replace(known, remember(system));
     let cores = cores.max(1) as f64;
@@ -138,13 +122,7 @@ pub(crate) fn list(
                 cpu_percent: measured
                     .then(|| (f64::from(process.cpu_usage()) / cores).clamp(0.0, 100.0)),
                 memory_bytes: process.memory(),
-                gpu_percent: if measured {
-                    process
-                        .gpu_usage()
-                        .map(|usage| f64::from(usage).clamp(0.0, 100.0))
-                } else {
-                    None
-                },
+                gpu_percent: None,
                 // Zero totals are what the library reports for a process it cannot read.
                 disk_read_bytes: Some(usage.total_read_bytes).filter(|bytes| *bytes > 0),
                 disk_written_bytes: Some(usage.total_written_bytes).filter(|bytes| *bytes > 0),
@@ -212,13 +190,13 @@ mod tests {
                 .map(|process| process.cpu_percent)
         };
         let mut known = Known::new();
-        let first = list(&mut system, true, true, 1, &[], &mut known);
+        let first = list(&mut system, true, 1, &[], &mut known);
         assert_eq!(
             cpu_of(&first),
             Some(None),
             "this process is new to the first list"
         );
-        let second = list(&mut system, true, true, 1, &[], &mut known);
+        let second = list(&mut system, true, 1, &[], &mut known);
         assert!(
             matches!(cpu_of(&second), Some(Some(_))),
             "and measured by the second"

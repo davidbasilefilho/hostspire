@@ -62,11 +62,6 @@ fn library_path() -> Result<OsString, String> {
     Ok(OsString::from("libnvidia-ml.so.1"))
 }
 
-#[cfg(target_os = "macos")]
-fn library_path() -> Result<OsString, String> {
-    Err("macOS has no NVIDIA driver".to_owned())
-}
-
 fn load() -> Result<Nvml, String> {
     let path = library_path()?;
     Nvml::builder()

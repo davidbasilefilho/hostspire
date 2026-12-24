@@ -112,13 +112,6 @@ fn wait_until(what: &str, timeout: Duration, mut condition: impl FnMut() -> bool
 fn system_view() -> String {
     let (program, arguments) = if cfg!(windows) {
         ("schtasks.exe", format!("/Query /V /FO LIST /TN {NAME}"))
-    } else if cfg!(target_os = "macos") {
-        (
-            "/bin/sh",
-            format!(
-                "launchctl print gui/$(id -u)/{NAME}; ps -axo pid,ppid,state,comm | grep hostspire"
-            ),
-        )
     } else {
         (
             "/bin/sh",

@@ -31,13 +31,12 @@ pub(crate) fn first_steam(candidates: impl IntoIterator<Item = PathBuf>) -> Opti
 }
 
 #[cfg(any(not(windows), test))]
-/// Where Steam installs itself under a home folder on Linux and macOS.
+/// Where Steam installs itself under a home folder on Linux.
 pub(crate) fn steam_candidates_under(home: &std::path::Path) -> Vec<PathBuf> {
     vec![
         home.join(".local/share/Steam"),
         home.join(".steam/steam"),
         home.join(".var/app/com.valvesoftware.Steam/.local/share/Steam"),
-        home.join("Library/Application Support/Steam"),
     ]
 }
 

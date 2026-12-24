@@ -1,10 +1,10 @@
 //! Where hostspire keeps its files, from one function, following the conventions of each system.
 //!
-//! | | Windows | Linux | macOS |
-//! |---|---|---|---|
-//! | data | `%LOCALAPPDATA%\hostspire` | `$XDG_DATA_HOME/hostspire` | `~/Library/Application Support/hostspire` |
-//! | configuration | `%APPDATA%\hostspire\config.toml` | `$XDG_CONFIG_HOME/hostspire/config.toml` | `<data>/config.toml` |
-//! | logs | `<data>\logs` | `$XDG_STATE_HOME/hostspire` | `~/Library/Logs/hostspire` |
+//! | | Windows | Linux |
+//! |---|---|---|
+//! | data | `%LOCALAPPDATA%\hostspire` | `$XDG_DATA_HOME/hostspire` |
+//! | configuration | `%APPDATA%\hostspire\config.toml` | `$XDG_CONFIG_HOME/hostspire/config.toml` |
+//! | logs | `<data>\logs` | `$XDG_STATE_HOME/hostspire` |
 //!
 //! On Linux a variable that is unset, empty or not an absolute path gives way to its default
 //! (`~/.local/share`, `~/.config`, `~/.local/state`), as the XDG specification says.
@@ -47,18 +47,15 @@ pub struct Paths {
 #[derive(Debug, Clone, Copy)]
 enum System {
     Windows,
-    MacOs,
-    Other,
+    Linux,
 }
 
 impl System {
     fn current() -> System {
         if cfg!(windows) {
             System::Windows
-        } else if cfg!(target_os = "macos") {
-            System::MacOs
         } else {
-            System::Other
+            System::Linux
         }
     }
 }
@@ -219,7 +216,7 @@ impl Paths {
 }
 
 /// Makes `path`, and the folders above it that are missing, so that only the user can open the
-/// last one: mode `0700` on Linux and macOS, where an existing folder with another mode is
+/// last one: mode `0700` on Linux, where an existing folder with another mode is
 /// corrected as far as the user owns it. Windows folders inherit the access rights of the profile
 /// they are in, which only the user can enter.
 ///
@@ -248,7 +245,7 @@ pub fn create_private_dir(path: &Path) -> io::Result<()> {
 }
 
 /// Creates `path`, or empties it, for writing, so that only the user can read it: mode `0600` on
-/// Linux and macOS, also for a file that exists already.
+/// Linux, also for a file that exists already.
 ///
 /// # Errors
 ///
@@ -350,15 +347,7 @@ fn resolve(
                 data,
             })
         }
-        System::MacOs => {
-            let data = under_home(&["Library", "Application Support", APP])?;
-            Ok(Paths {
-                config: data.join("config.toml"),
-                logs: under_home(&["Library", "Logs", APP])?,
-                data,
-            })
-        }
-        System::Other => {
+        System::Linux => {
             let base = |name: &str, fallback: &[&str]| -> Result<PathBuf, PathsError> {
                 match absolute(&var, name) {
                     Some(path) => Ok(path),
@@ -398,7 +387,7 @@ mod tests {
     }
 
     // Mistake caught: a system keeping its files where another one does (data in the roaming
-    // profile on Windows, logs beside the data on macOS), or an XDG variable that is relative
+    // profile on Windows, logs beside the data on Linux), or an XDG variable that is relative
     // being followed, which would put files in whatever folder the service started in.
     #[test]
     fn each_system_follows_its_own_convention() {
@@ -423,20 +412,8 @@ mod tests {
             root().join("local").join("hostspire").join("logs")
         );
 
-        let mac = resolve(System::MacOs, environment(&[]), Some(home.clone())).expect("macos");
-        assert_eq!(
-            mac.data_dir(),
-            home.join("Library")
-                .join("Application Support")
-                .join("hostspire")
-        );
-        assert_eq!(
-            mac.log_dir(),
-            home.join("Library").join("Logs").join("hostspire")
-        );
-
         let linux = resolve(
-            System::Other,
+            System::Linux,
             environment(&[
                 ("XDG_DATA_HOME", PathBuf::from("relative/share")),
                 ("XDG_CONFIG_HOME", root().join("config")),
@@ -462,7 +439,7 @@ mod tests {
     // is unknown, instead of saying what to set.
     #[test]
     fn without_a_home_folder_the_error_says_what_to_set() {
-        let error = resolve(System::Other, environment(&[]), None).expect_err("no home");
+        let error = resolve(System::Linux, environment(&[]), None).expect_err("no home");
         assert!(error.to_string().contains("HOME"));
     }
 

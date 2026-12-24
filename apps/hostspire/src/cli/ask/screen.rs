@@ -2,7 +2,7 @@
 //!
 //! The library draws on a terminal that shows colour and Unicode and reads single keys, so this
 //! drawing is chosen only there (see [`super::drawing_for`]); every other terminal gets plain lines.
-//! Escape, and Ctrl+C on Linux and macOS, end a question with an interrupted-input error, which is a
+//! Escape, and Ctrl+C on Linux, end a question with an interrupted-input error, which is a
 //! cancellation here and never a failure. On Windows the system ends the process on Ctrl+C and the
 //! library leaves the cursor hidden, so [`interrupt`] ends it instead, with the cursor back.
 
