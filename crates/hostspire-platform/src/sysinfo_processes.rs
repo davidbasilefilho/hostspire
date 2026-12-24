@@ -19,6 +19,9 @@ use crate::types::ProcessInfo;
 /// What is read about every process. The command line, environment and user are never
 /// requested.
 ///
+/// The threads are left out by name, because the library lists them as processes of their own unless
+/// it is told not to, each with the memory of the whole process.
+///
 /// The executable is read again on every tick. A process seen between `fork` and `exec` still
 /// has the executable of its parent, and is another program once it has executed, so an
 /// executable kept from the first sight would stay wrong for as long as the process lives. A later
@@ -26,6 +29,7 @@ use crate::types::ProcessInfo;
 /// and tick.
 fn everyone(with_cpu: bool) -> ProcessRefreshKind {
     let kind = ProcessRefreshKind::nothing()
+        .without_tasks()
         .with_memory()
         .with_disk_usage()
         .with_exe(UpdateKind::Always);
@@ -62,7 +66,9 @@ fn read_working_directories(system: &mut System, wanted: &[String]) {
         system.refresh_processes_specifics(
             ProcessesToUpdate::Some(&pids),
             false,
-            ProcessRefreshKind::nothing().with_cwd(UpdateKind::Always),
+            ProcessRefreshKind::nothing()
+                .without_tasks()
+                .with_cwd(UpdateKind::Always),
         );
     }
 }
@@ -207,5 +213,36 @@ mod tests {
             matches!(cpu_of(&second), Some(Some(_))),
             "and measured by the second"
         );
+    }
+
+    // Mistake caught: a program listed once more for each of its threads, so that one with thirty
+    // threads takes thirty times its memory and twice its processor time.
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn a_thread_is_not_a_process() {
+        let (told, id) = std::sync::mpsc::channel();
+        let (stop, stopped) = std::sync::mpsc::channel::<()>();
+        let thread = std::thread::spawn(move || {
+            // `<process>/task/<thread>`
+            let link = std::fs::read_link("/proc/thread-self").expect("a thread");
+            let thread = link.file_name().expect("its number").to_string_lossy();
+            told.send(thread.parse::<u32>().expect("a number"))
+                .expect("heard");
+            let _ = stopped.recv();
+        });
+        let id = id.recv().expect("the number of the thread");
+        let mut system = System::new().expect("the system");
+        // The folder of this program is asked for too, which is a second reading of it.
+        let own = std::env::current_exe().expect("this program");
+        let own = [executable_name(Some(&own), OsStr::new(""))];
+        let listed = list(&mut system, true, 1, &own, &mut Known::new());
+        drop(stop);
+        thread.join().expect("no panic");
+        assert!(
+            listed
+                .iter()
+                .any(|process| process.pid == std::process::id())
+        );
+        assert!(listed.iter().all(|process| process.pid != id));
     }
 }
