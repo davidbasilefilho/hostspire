@@ -16,6 +16,7 @@ fn series(metric: Metric, label: Option<&str>, sum: f64, p95: Option<f64>) -> Se
             min: 0.1,
             max: 99.9,
         },
+        p05: None,
         p95,
         foreground: None,
     }

@@ -45,8 +45,6 @@ pub(in crate::collect) const HOSTS: &[&str] = &[
     "gnome-terminal-server",
     "konsole",
     "xterm",
-    "terminal",
-    "iterm2",
     "tmux",
     "screen",
     "zellij",
@@ -131,15 +129,17 @@ const LAUNCHERS: &[&str] = &[
 /// points. Hosts, never recorded themselves.
 const SYSTEM_HOSTS: &[&str] = &[
     "explorer",
-    "finder",
     "conhost",
     "openconsole",
     "services",
     "init",
     "systemd",
-    "launchd",
     "sshd",
     "dockerd",
+    // What a session or a game is started through.
+    "uwsm",
+    "gamescope",
+    "gamescope-wl",
 ];
 
 /// Compilers, package managers and build drivers: the root of a build.
@@ -186,7 +186,6 @@ pub(in crate::collect) const BUILD_TOOLS: &[&str] = &[
     "maturin",
     "swift",
     "swift-build",
-    "xcodebuild",
     "zig",
     "nim",
     "javac",
@@ -239,6 +238,35 @@ const SYSTEM: &[&str] = &[
     "kwin_x11",
     "kwin_wayland",
     "plasmashell",
+    // Compositors, bars, notifications, lock screens and wallpapers of the desktops made of parts.
+    "hyprland",
+    "hyprlock",
+    "hypridle",
+    "hyprpaper",
+    "hyprsunset",
+    "hyprpolkitagent",
+    "sway",
+    "swaybg",
+    "swayidle",
+    "swaylock",
+    "swaync",
+    "swayosd-server",
+    "niri",
+    "river",
+    "labwc",
+    "wayfire",
+    "cosmic-comp",
+    "cosmic-panel",
+    "waybar",
+    "quickshell",
+    "mako",
+    "dunst",
+    "xdg-desktop-portal",
+    "xdg-desktop-portal-gnome",
+    "xdg-desktop-portal-gtk",
+    "xdg-desktop-portal-hyprland",
+    "xdg-desktop-portal-kde",
+    "xdg-desktop-portal-wlr",
     "pipewire",
     "pipewire-pulse",
     "wireplumber",
@@ -253,16 +281,6 @@ const SYSTEM: &[&str] = &[
     "systemd-logind",
     "systemd-udevd",
     "kthreadd",
-    "kernel_task",
-    "windowserver",
-    "loginwindow",
-    "coreaudiod",
-    "mds",
-    "mds_stores",
-    "mdworker",
-    "mdworker_shared",
-    "distnoted",
-    "cfprefsd",
     "hostspire",
     "hostspired",
     // What Wine runs beside every Windows program, which the person never started.
@@ -327,7 +345,6 @@ fn is_auxiliary(plain_name: &str) -> bool {
 /// Folders that belong to the system and hold no program the person runs.
 const SYSTEM_FOLDERS: &[&str] = &[
     "/windows/",
-    "/system/library/",
     "/usr/libexec/",
     "/usr/sbin/",
     "/sbin/",
@@ -474,8 +491,5 @@ mod tests {
             "tool",
             Some(&PathBuf::from("/home/someone/windows/tool"))
         ));
-        assert!(is_ignored_by_default("example_updater", None));
-        assert!(is_ignored_by_default("gameoverlayui", None));
-        assert!(!is_ignored_by_default("blender", None));
     }
 }

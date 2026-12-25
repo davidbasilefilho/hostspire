@@ -409,7 +409,6 @@ fn probe_toolchains(
     let directories: Vec<PathBuf> = std::env::split_paths(path)
         .filter(|directory| directory.is_absolute() && !is_store_alias_directory(directory))
         .collect();
-    let directories = without_shims(directories, Path::new("/"), cfg!(target_os = "macos"));
     let (directories, left_out) = without_installing_shims(directories);
     if !left_out.is_empty() {
         report.note(
@@ -489,27 +488,6 @@ fn manager_without_switch(directory: &Path) -> Option<&'static str> {
         .iter()
         .find(|(folder, _)| folder[0] == *parent && folder[1] == *name)
         .map(|(_, manager)| *manager)
-}
-
-/// Without the developer tools, the programs of macOS's `/usr/bin` that belong to them (`git`,
-/// `clang`, `python3`, `java` and others) are stubs, and running one opens a window that offers
-/// to install them. So the folder is left out of the search until they are installed, under
-/// `root`, the root of the file system.
-fn without_shims(directories: Vec<PathBuf>, root: &Path, on_macos: bool) -> Vec<PathBuf> {
-    let installed = root
-        .join("Library/Developer/CommandLineTools/usr/bin")
-        .is_dir()
-        || root
-            .join("Applications/Xcode.app/Contents/Developer")
-            .is_dir();
-    if !on_macos || installed {
-        return directories;
-    }
-    let shims = root.join("usr/bin");
-    directories
-        .into_iter()
-        .filter(|directory| *directory != shims)
-        .collect()
 }
 
 /// Windows puts placeholder launchers for store apps in this directory; running one can open
@@ -786,25 +764,6 @@ echo v22.1.0"#,
             "the tools were waited for one by one"
         );
         assert!(report.unreadable.contains(&InventoryPart::Toolchains));
-    }
-
-    // Mistake caught: the stubs of macOS's `/usr/bin` run without the developer tools, which opens
-    // a window offering to install them each time the inventory is read.
-    #[test]
-    #[cfg_attr(miri, ignore)]
-    fn the_stubs_of_a_machine_without_developer_tools_are_not_run() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let root = dir.path();
-        let search = vec![root.join("usr/bin"), root.join("opt/homebrew/bin")];
-        assert_eq!(
-            without_shims(search.clone(), root, true),
-            vec![root.join("opt/homebrew/bin")]
-        );
-        assert_eq!(without_shims(search.clone(), root, false), search);
-
-        std::fs::create_dir_all(root.join("Library/Developer/CommandLineTools/usr/bin"))
-            .expect("create");
-        assert_eq!(without_shims(search.clone(), root, true), search);
     }
 
     #[test]

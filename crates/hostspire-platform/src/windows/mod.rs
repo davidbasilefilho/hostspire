@@ -70,7 +70,7 @@ pub(crate) fn sources() -> Vec<Box<dyn Source>> {
         Box::new(counters::GpuMemorySource::new()),
         Box::new(counters::SharedMemorySource::new()),
         Box::new(counters::DiskSource::new()),
-        Box::new(counters::FaultSource::new()),
+        Box::new(counters::PageReadSource::new()),
         Box::new(counters::InterruptSource::new()),
         Box::new(counters::LimitSource::new()),
         Box::new(frames::FrameSource::new()),
@@ -79,6 +79,43 @@ pub(crate) fn sources() -> Vec<Box<dyn Source>> {
             "windows.cpu-sensors",
             &[Quantity::CpuTemp, Quantity::CpuVoltage],
             "Windows exposes CPU temperature and voltage only to a kernel driver, which hostspire never installs",
+        )),
+        Box::new(Missing::new(
+            "windows.memory",
+            &[
+                Quantity::CompressedFaults,
+                Quantity::DirectReclaims,
+                Quantity::SwapIn,
+                Quantity::SwapOut,
+                Quantity::SwapRatio,
+            ],
+            "Windows counts the pages that it reads and writes with those of ordinary files, and not what goes through its compressed memory",
+        )),
+        Box::new(Missing::new(
+            "windows.memory-files",
+            &[Quantity::MemTmpfs, Quantity::MemShmem],
+            "Windows keeps no file system in memory",
+        )),
+        Box::new(Missing::new(
+            "windows.stalls",
+            &[
+                Quantity::CpuStall,
+                Quantity::DiskStall,
+                Quantity::DiskStallFull,
+                Quantity::MemStall,
+                Quantity::MemStallFull,
+            ],
+            "Windows does not count the time that programs wait for the processor, a disk or memory",
+        )),
+        Box::new(Missing::new(
+            "windows.gpu-evicted",
+            &[Quantity::GpuMemEvicted],
+            "Windows says how much system memory the graphics cards use (gpu.mem.shared) and not how much of it was moved out of a card",
+        )),
+        Box::new(Missing::new(
+            "windows.amd-power-limit",
+            &[Quantity::GpuPowerLimit],
+            "the library of AMD gives the power limit only through its interface for overclocking, which hostspire does not use; NVIDIA cards give it",
         )),
         Box::new(Missing::new(
             "windows.sensors",
@@ -129,5 +166,6 @@ pub(crate) fn game_roots() -> crate::games::GameRoots {
     crate::games::GameRoots {
         steam: crate::games::first_steam(registered.into_iter().chain(default)),
         epic_manifests: epic,
+        legendary: Vec::new(),
     }
 }

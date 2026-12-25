@@ -6,7 +6,7 @@ Rules for changing this repository. The architecture is `docs/design.md` and the
 
 `mise.toml` is the source of commands; never spell out a cargo command line in a workflow, hook or document.
 
-Never compile, run Clippy or test on the maintainer's machine: push the branch and read its CI run. hostspire measures that machine while the maintainer uses it, so a build spoils both the use and the readings. This holds for reviewers and subagents too, so write it in every brief. Formatting is fine.
+Before a push, run the quick checks of what you changed (`mise run fmt:check`, `mise run lint`, and the tests of the change with `mise run test -- <filter>`), and leave the full matrix to CI. On the maintainer's machine they must not get in the way of what the maintainer is doing, so run them at low priority, one at a time, and leave a long compile to CI. A build on a machine that hostspire is measuring shows up in its readings.
 
 ## Conventions
 
@@ -15,7 +15,7 @@ The full list is `docs/design.md#conventions`. The ones that go wrong silently:
 - Library errors are typed with `thiserror`. No `unwrap`, `expect`, `panic`, `todo`, `dbg!` or printing outside tests; the lints deny them. Only the CLI's `output` module may print.
 - Never add `allow` or `expect` attributes for the lints of `Cargo.toml`, the documentation lints included. Fix the cause. A repository test fails on them, except `unsafe` in `ffi.rs` files of `hostspire-platform`.
 - Every public item has rustdoc, with `# Errors` and `# Panics` where they apply.
-- Storage and documents hold UTC; local time appears only on screen. A metric, state, event or job has one name everywhere. Platform code has the same module names and signatures on all three systems.
+- Storage and documents hold UTC; local time appears only on screen. A metric, state, event or job has one name everywhere. Platform code has the same module names and signatures on both systems.
 - Never record command lines, window titles, user names, home paths, network addresses or serial numbers, in data or in logs.
 
 ## Tests
@@ -32,7 +32,7 @@ Every test earns its place: it protects a behavior someone relies on, and it fai
 
 - Pin every action to a full commit SHA with its version in a comment. jactionlint enforces it, and fix its findings rather than ignoring them; a rule that stays off needs a written reason.
 - Untrusted text (titles, branch names, commit messages) reaches a script only through `env:`, never inside `run:`. Give a job only the permissions it needs, with a comment for each write.
-- Logic that a workflow needs lives in `.github/scripts` as bash 3.2 code that shellcheck accepts, so that a test can run it.
+- Logic that a workflow needs lives in `.github/scripts` as bash code that shellcheck accepts, so that a test can run it.
 - No step or job repeats work that another one already did; see the table in `docs/development.md`.
 
 ## README

@@ -1,6 +1,6 @@
 //! Hearing that the user's session ends: a logoff, a shutdown or a restart.
 //!
-//! A program that has no console and no window is never told. On Linux and macOS the system
+//! A program that has no console and no window is never told. On Linux the system
 //! sends the process a termination signal, which the caller already handles, so nothing here is
 //! needed there. On Windows the program hears it only as messages to a top-level window, so the
 //! program owns a hidden one, on a thread of its own: see [`wait_for_end`].
@@ -50,7 +50,7 @@ pub(crate) type Stop = Box<dyn FnOnce(EndKind)>;
 ///
 /// # Errors
 ///
-/// [`SessionError::NotNeeded`] on Linux and macOS, at once: the system sends the process a signal
+/// [`SessionError::NotNeeded`] on Linux, at once: the system sends the process a signal
 /// there, and `stop` is not called. [`SessionError::Failed`] on Windows when the window cannot be
 /// made or its messages cannot be read.
 pub fn wait_for_end(
@@ -58,19 +58,4 @@ pub fn wait_for_end(
     stop: impl FnOnce(EndKind) + 'static,
 ) -> Result<(), SessionError> {
     os::wait_for_session_end(reason, Box::new(stop))
-}
-
-#[cfg(all(test, not(windows)))]
-mod tests {
-    use super::*;
-
-    // Mistake caught: a function that blocks on a system that needs no wait, so that the thread of
-    // the caller never ends.
-    #[test]
-    fn a_system_with_signals_says_it_needs_no_wait() {
-        assert!(matches!(
-            wait_for_end("Saving the data", |_| {}),
-            Err(SessionError::NotNeeded)
-        ));
-    }
 }

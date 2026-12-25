@@ -37,10 +37,6 @@ pub(crate) struct Context {
     pub swap_total_bytes: u64,
     /// Labels shared by every GPU source.
     pub gpus: GpuLabels,
-    /// Whether the slow interval has passed, so that a source that starts a program to read
-    /// something that changes slowly (the charge of a battery) reads it now and not on every
-    /// tick. A source that has not read yet reads whatever this says.
-    pub slow_due: bool,
 }
 
 /// A source of readings that only one system has.
@@ -80,17 +76,6 @@ impl Missing {
 impl Source for Missing {
     fn read(&mut self, _context: &mut Context, _out: &mut Vec<Observation>) -> SourceStatus {
         SourceStatus::unavailable(self.name, self.provides, self.reason)
-    }
-}
-
-/// A foreground source for systems that do not expose the focused application.
-#[cfg(any(target_os = "linux", test))]
-pub(crate) struct NoForeground(pub &'static str);
-
-#[cfg(any(target_os = "linux", test))]
-impl ForegroundSource for NoForeground {
-    fn pid(&mut self) -> Result<Option<u32>, String> {
-        Err(self.0.to_owned())
     }
 }
 

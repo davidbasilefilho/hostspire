@@ -1,6 +1,6 @@
 //! The counters of the kernel that explain a stutter: the time disks take and their queue from
-//! `/proc/diskstats`, the major page faults from `/proc/vmstat`, the time in interrupts and soft
-//! interrupts from `/proc/stat` and the system memory that an AMD graphics card uses from sysfs.
+//! `/proc/diskstats`, the time in interrupts and soft interrupts from `/proc/stat`, the energy of
+//! the processor from its counter, and what an AMD graphics card says of its memory in sysfs.
 //!
 //! The kernel counts from boot, so each source keeps the counts of the tick before and reports
 //! what happened between the two; the first tick has no reading. Parsing and arithmetic are apart
@@ -203,63 +203,6 @@ impl Source for Disks {
     }
 }
 
-/// The major page faults since boot, which are the faults that had to read from a disk, from the
-/// `pgmajfault` line of `/proc/vmstat`.
-pub(crate) fn parse_major_faults(text: &str) -> Option<u64> {
-    text.lines().find_map(|line| {
-        let mut fields = line.split_whitespace();
-        if fields.next() != Some("pgmajfault") {
-            return None;
-        }
-        fields.next()?.parse().ok()
-    })
-}
-
-const FAULTS: &[Quantity] = &[Quantity::HardFaults];
-
-/// Page faults that waited for a disk, each second, from `/proc/vmstat`.
-pub(crate) struct Faults {
-    root: PathBuf,
-    last: Option<(Instant, u64)>,
-}
-
-impl Faults {
-    pub(crate) fn new(root: PathBuf) -> Faults {
-        Faults { root, last: None }
-    }
-}
-
-impl Source for Faults {
-    fn read(&mut self, _context: &mut Context, out: &mut Vec<Observation>) -> SourceStatus {
-        const NAME: &str = "linux.vmstat";
-        let Some(count) = fs::read_to_string(self.root.join("proc/vmstat"))
-            .ok()
-            .and_then(|text| parse_major_faults(&text))
-        else {
-            return SourceStatus::unavailable(
-                NAME,
-                FAULTS,
-                "the kernel counts no major page faults",
-            );
-        };
-        let now = Instant::now();
-        if let Some((then, before)) = self.last
-            && count >= before
-        {
-            let seconds = now.duration_since(then).as_secs_f64();
-            if seconds > 0.0 {
-                out.extend(Observation::new(
-                    Quantity::HardFaults,
-                    None,
-                    (count - before) as f64 / seconds,
-                ));
-            }
-        }
-        self.last = Some((now, count));
-        SourceStatus::working(NAME, FAULTS)
-    }
-}
-
 /// The time of all processors since boot, in the ticks of the kernel, from the first line of
 /// `/proc/stat`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -343,14 +286,13 @@ impl Source for Interrupts {
     }
 }
 
-/// The system memory, in bytes, that the AMD graphics cards use, summed. The driver calls it the
-/// GTT: pages of ordinary memory that the card reads and writes. `None` when no card says.
-///
-/// Only the cards (`card0`, `card1`) are read, not their connectors (`card0-DP-1`) or render
-/// nodes (`renderD128`), which are the same device again.
-pub(crate) fn read_shared_memory(root: &Path) -> Option<f64> {
-    let mut cards: Vec<PathBuf> = fs::read_dir(root.join("sys/class/drm"))
-        .ok()?
+/// The graphics cards (`card0`, `card1`), in the order of their names, without their connectors
+/// (`card0-DP-1`) and render nodes (`renderD128`), which are the same device again.
+fn cards(root: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(root.join("sys/class/drm")) else {
+        return Vec::new();
+    };
+    let mut cards: Vec<PathBuf> = entries
         .flatten()
         .filter(|entry| {
             entry
@@ -365,6 +307,12 @@ pub(crate) fn read_shared_memory(root: &Path) -> Option<f64> {
         .collect();
     cards.sort();
     cards
+}
+
+/// The system memory, in bytes, that the AMD graphics cards use, summed. The driver calls it the
+/// GTT: pages of ordinary memory that the card reads and writes. `None` when no card says.
+pub(crate) fn read_shared_memory(root: &Path) -> Option<f64> {
+    cards(root)
         .iter()
         .filter_map(|card| super::read_number(&card.join("device/mem_info_gtt_used")))
         .filter(|bytes| *bytes >= 0.0)
@@ -398,6 +346,149 @@ impl Source for SharedMemory {
                 "no AMD graphics card reports the system memory it uses; other drivers do not give it to a program",
             ),
         }
+    }
+}
+
+const MEMORY_USE: &[Quantity] = &[Quantity::GpuMemUtil];
+
+/// How busy the memory controller of each AMD graphics card is, from the files of its driver.
+pub(crate) struct GpuMemoryUse {
+    root: PathBuf,
+}
+
+impl GpuMemoryUse {
+    pub(crate) fn new(root: PathBuf) -> GpuMemoryUse {
+        GpuMemoryUse { root }
+    }
+}
+
+impl Source for GpuMemoryUse {
+    fn read(&mut self, context: &mut Context, out: &mut Vec<Observation>) -> SourceStatus {
+        const NAME: &str = "linux.amdgpu.memory-use";
+        let before = out.len();
+        for card in cards(&self.root) {
+            let device = card.join("device");
+            let Some(percent) = super::read_number(&device.join("mem_busy_percent"))
+                .filter(|percent| (0.0..=100.0).contains(percent))
+            else {
+                continue;
+            };
+            let label = super::label_gpu(&mut context.gpus, super::pci_bus(&device));
+            out.extend(Observation::new(Quantity::GpuMemUtil, Some(label), percent));
+        }
+        if out.len() == before {
+            return SourceStatus::unavailable(
+                NAME,
+                MEMORY_USE,
+                "no AMD graphics card reports how busy its memory is; other drivers do not give it to a program",
+            );
+        }
+        SourceStatus::working(NAME, MEMORY_USE)
+    }
+}
+
+/// What the energy counter of one processor says: the microjoules since it last started over, and
+/// how many it counts before it does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Energy {
+    microjoules: u64,
+    range: u64,
+}
+
+/// The mean power, in watts, between two readings of the counters of all processors, `seconds`
+/// apart. A counter that is lower than before started over once. `None` when no time passed or the
+/// processors are not the same.
+pub(crate) fn package_power(before: &[Energy], now: &[Energy], seconds: f64) -> Option<f64> {
+    if seconds <= 0.0 || now.is_empty() || before.len() != now.len() {
+        return None;
+    }
+    let microjoules: u64 = before
+        .iter()
+        .zip(now)
+        .map(|(before, now)| {
+            now.microjoules
+                .checked_sub(before.microjoules)
+                .unwrap_or_else(|| {
+                    now.range
+                        .saturating_sub(before.microjoules)
+                        .saturating_add(now.microjoules)
+                })
+        })
+        .fold(0, u64::saturating_add);
+    Some(microjoules as f64 / 1_000_000.0 / seconds)
+}
+
+/// The energy counters of the processors, from `/sys/class/powercap`. Only the zones of a whole
+/// processor are read (`intel-rapl:0`, whichever its maker), not those of its parts
+/// (`intel-rapl:0:0`), whose energy is in it already.
+///
+/// # Errors
+///
+/// Why the processor gives none, for a person to read.
+pub(crate) fn read_energy(root: &Path) -> Result<Vec<Energy>, &'static str> {
+    const NONE: &str = "the kernel lists no energy counter for this processor";
+    let mut zones: Vec<PathBuf> = fs::read_dir(root.join("sys/class/powercap"))
+        .map_err(|_| NONE)?
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|zone| {
+            super::read_trimmed(&zone.join("name")).is_some_and(|name| name.starts_with("package"))
+        })
+        .collect();
+    zones.sort();
+    if zones.is_empty() {
+        return Err(NONE);
+    }
+    zones
+        .iter()
+        .map(|zone| {
+            let number = |file: &str| super::read_trimmed(&zone.join(file))?.parse::<u64>().ok();
+            Some(Energy {
+                microjoules: number("energy_uj")?,
+                range: number("max_energy_range_uj")?,
+            })
+        })
+        .collect::<Option<Vec<Energy>>>()
+        .ok_or("Linux lets only root read the energy counter of the processor")
+}
+
+const PACKAGE_POWER: &[Quantity] = &[Quantity::CpuPower];
+
+/// The power of the processor from its energy counter, for the machines that let the person read
+/// it. A sensor of `hwmon` that gives the power already goes first.
+pub(crate) struct PackagePower {
+    root: PathBuf,
+    last: Option<(Instant, Vec<Energy>)>,
+}
+
+impl PackagePower {
+    pub(crate) fn new(root: PathBuf) -> PackagePower {
+        PackagePower { root, last: None }
+    }
+}
+
+impl Source for PackagePower {
+    fn read(&mut self, _context: &mut Context, out: &mut Vec<Observation>) -> SourceStatus {
+        const NAME: &str = "linux.rapl";
+        if out
+            .iter()
+            .any(|reading| reading.quantity == Quantity::CpuPower)
+        {
+            return SourceStatus::working(NAME, &[]);
+        }
+        let energy = match read_energy(&self.root) {
+            Ok(energy) => energy,
+            Err(reason) => return SourceStatus::unavailable(NAME, PACKAGE_POWER, reason),
+        };
+        let now = Instant::now();
+        if let Some((then, before)) = &self.last {
+            out.extend(
+                package_power(before, &energy, now.duration_since(*then).as_secs_f64())
+                    .and_then(|watts| Observation::new(Quantity::CpuPower, None, watts)),
+            );
+        }
+        self.last = Some((now, energy));
+        SourceStatus::working(NAME, PACKAGE_POWER)
     }
 }
 
@@ -505,16 +596,6 @@ mod tests {
         );
     }
 
-    // Mistake caught: the minor faults (`pgfault`), or a line that only begins with the name,
-    // read as the major faults, which would show every soft fault as a wait for the disk.
-    #[test]
-    fn the_major_fault_count_is_the_line_that_is_named_so() {
-        let text = "pgfault 900\npgmajfault 42\npgmajfault_other 7\n";
-        assert_eq!(parse_major_faults(text), Some(42));
-        assert_eq!(parse_major_faults("pgfault 900\n"), None);
-        assert_eq!(parse_major_faults("pgmajfault many\n"), None);
-    }
-
     // Mistake caught: the per-processor lines (`cpu0`) read as the total, the guest times added to
     // the total a second time (the kernel counts them in the user times), and the order of irq and
     // softirq swapped, which would show the interrupt time as the deferred work.
@@ -600,7 +681,6 @@ intr 1
         let mut out = Vec::new();
         let sources: Vec<Box<dyn Source>> = vec![
             Box::new(Disks::new(dir.path().to_owned())),
-            Box::new(Faults::new(dir.path().to_owned())),
             Box::new(Interrupts::new(dir.path().to_owned())),
             Box::new(SharedMemory::new(dir.path().to_owned())),
         ];
@@ -645,25 +725,57 @@ intr 1
         assert_eq!(latency, [3.0], "30 ms over 10 reads of the disk alone");
     }
 
-    // Mistake caught: a source that reads a reading on its first tick (there is no tick before it
-    // to measure from, so the count since boot would be shown as a rate), or never after.
+    // Mistake caught: a counter that started over read as a drop (no power) or as an enormous one,
+    // the millijoules or joules taken for microjoules, and a second processor left out.
     #[test]
+    fn the_power_is_the_energy_of_all_processors_over_the_time() {
+        let energy = |microjoules: u64| Energy {
+            microjoules,
+            range: 100_000_000,
+        };
+        assert_eq!(
+            package_power(
+                &[energy(0), energy(0)],
+                &[energy(130_000_000), energy(20_000_000)],
+                2.0
+            ),
+            Some(75.0)
+        );
+        assert_eq!(
+            package_power(&[energy(90_000_000)], &[energy(10_000_000)], 2.0),
+            Some(10.0)
+        );
+        assert_eq!(package_power(&[energy(1)], &[energy(2)], 0.0), None);
+        assert_eq!(package_power(&[energy(1)], &[], 1.0), None);
+    }
+
+    // Mistake caught: the energy of a part of the processor added to that of the whole, and a
+    // counter that only root may read reported as a machine that has none.
+    #[test]
+    // The folders of this file system have a colon in their name, which Windows does not allow.
+    #[cfg(unix)]
     #[cfg_attr(miri, ignore)]
-    fn a_rate_has_no_reading_on_the_first_tick_and_one_on_the_second() {
+    fn only_whole_processors_are_read_and_a_closed_counter_says_so() {
         let dir = tempfile::tempdir().expect("temp dir");
         let root = dir.path();
-        write(root, "proc/vmstat", "pgmajfault 10\n");
-        let mut faults = Faults::new(root.to_owned());
-        let mut context = Context::default();
-        let mut out = Vec::new();
-        faults.read(&mut context, &mut out);
-        assert!(out.is_empty());
-        write(root, "proc/vmstat", "pgmajfault 110\n");
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        let status = faults.read(&mut context, &mut out);
-        assert!(matches!(status.state, crate::types::SourceState::Working));
-        assert_eq!(out.len(), 1);
-        assert_eq!(out[0].quantity, Quantity::HardFaults);
-        assert!(out[0].value > 0.0 && out[0].value <= 100.0 / 0.02);
+        assert!(read_energy(root).is_err_and(|reason| reason.contains("no energy counter")));
+        write(root, "sys/class/powercap/intel-rapl:0/name", "package-0\n");
+        write(root, "sys/class/powercap/intel-rapl:0:0/name", "core\n");
+        write(root, "sys/class/powercap/intel-rapl:0:0/energy_uj", "5\n");
+        // The file cannot be read here, as for a person who is not root.
+        assert!(read_energy(root).is_err_and(|reason| reason.contains("root")));
+        write(root, "sys/class/powercap/intel-rapl:0/energy_uj", "7\n");
+        write(
+            root,
+            "sys/class/powercap/intel-rapl:0/max_energy_range_uj",
+            "9\n",
+        );
+        assert_eq!(
+            read_energy(root),
+            Ok(vec![Energy {
+                microjoules: 7,
+                range: 9
+            }])
+        );
     }
 }

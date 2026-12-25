@@ -107,10 +107,12 @@ impl State {
         }
         self.stage(&collected.sessions.opened);
         self.stage(&collected.sessions.closed);
-        if self.progress.is_none_or(|last| now - last >= PROGRESS) {
-            let with_series = self
-                .series_progress
-                .is_none_or(|last| now - last >= SERIES_PROGRESS);
+        // A clock that was set back must not stop this until it catches up.
+        let due = |last: Option<OffsetDateTime>, every| {
+            last.is_none_or(|last| (now - last).abs() >= every)
+        };
+        if due(self.progress, PROGRESS) {
+            let with_series = due(self.series_progress, SERIES_PROGRESS);
             let open = if with_series {
                 self.series_progress = Some(now);
                 self.collector.open_sessions()
@@ -170,6 +172,9 @@ fn push_usage(readings: &mut Vec<Reading>, usage: &ProcessUsage) {
     ));
     if let Some(gpu) = usage.gpu_percent {
         readings.extend(Reading::new(Metric::ProcessGpu, label(), gpu));
+    }
+    for (metric, value) in &usage.details {
+        readings.extend(Reading::new(*metric, label(), *value));
     }
 }
 

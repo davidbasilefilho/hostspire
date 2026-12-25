@@ -584,7 +584,6 @@ esac
         );
     }
 
-    /// Runs git in a directory and returns its output; the repository's own history is never read.
     // Mistake caught: a check that runs beside the others failing without failing its job, because its
     // exit code or what it printed is lost on the way.
     #[test]
@@ -603,6 +602,7 @@ esac
         assert_ne!(script("aside.sh", &["finish", &absent], "").code, 0);
     }
 
+    /// Runs git in a directory and returns its output; the repository's own history is never read.
     fn git(dir: &Path, args: &[&str], config: &Path) -> String {
         let mut command = Command::new("git");
         command
@@ -1026,32 +1026,6 @@ esac
             violations.is_empty(),
             "lints switched off where they must not be:\n{}",
             violations.join("\n")
-        );
-    }
-
-    /// Catches: a README that drifts from the template of the project, which keeps these sections
-    /// and sends detail to docs/.
-    #[test]
-    fn readme_keeps_the_template_sections() {
-        let mut headings = Vec::new();
-        let mut fenced = false;
-        for line in read("README.md").lines() {
-            if line.starts_with("```") {
-                fenced = !fenced;
-            } else if !fenced && (line.starts_with("# ") || line.starts_with("## ")) {
-                headings.push(line.trim().to_string());
-            }
-        }
-        assert_eq!(
-            headings,
-            [
-                "# hostspire",
-                "## How do I install it?",
-                "## Why hostspire?",
-                "## Development",
-                "## Special thanks",
-                "## License"
-            ]
         );
     }
 

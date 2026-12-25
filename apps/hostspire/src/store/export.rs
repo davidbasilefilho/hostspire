@@ -227,6 +227,7 @@ fn pending_minutes(
             metric: series.metric,
             label: series.label.clone(),
             stats: rollup.stats(series.scale)?,
+            p05: None,
             p95: None,
             foreground: None,
         });

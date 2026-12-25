@@ -95,6 +95,7 @@ fn every_view_of_a_game_shows_its_mean_in_front() {
     let mut record = session(&orbit_evenings()[0]);
     record.session.stats[0].foreground = Some(ForegroundStats {
         stats: Stats::of(77.0),
+        p05: None,
         p95: None,
     });
     home.store().record_session(&record).unwrap();

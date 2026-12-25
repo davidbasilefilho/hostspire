@@ -8,9 +8,9 @@
 //! What Microsoft documents (`NtQuerySystemInformation`, `winternl.h`): the entry layout up to
 //! `PrivatePageCount`, including the image name, the process id, the parent id and the working
 //! set; the array is walked with `NextEntryOffset`, which is 0 on the last entry. The creation,
-//! user and kernel times and the I/O counters sit in fields the header names `Reserved1` and
-//! `Reserved7`. They have kept their place since Windows NT 4 and Task Manager and every process
-//! viewer read them, but Microsoft calls the whole structure "subject to change", so
+//! user and kernel times, the hard faults and the I/O counters sit in fields the header names
+//! `Reserved1` and `Reserved7`. They have kept their place since Windows NT 4 (the hard faults since
+//! Windows 7) and Task Manager and every process viewer read them, but Microsoft calls the whole structure "subject to change", so
 //! [`recognises_layout`] checks the list against the process that asks, and a system that fails
 //! the check makes the source unavailable instead of producing wrong numbers. Only the 64-bit
 //! layout is read.
@@ -29,6 +29,7 @@ const MAX_PROCESSES: usize = 65_536;
 const MAX_NAME_BYTES: usize = 1024;
 
 const NEXT_ENTRY: usize = 0;
+const HARD_FAULTS: usize = 16;
 const CREATE_TIME: usize = 32;
 const USER_TIME: usize = 40;
 const KERNEL_TIME: usize = 48;
@@ -36,6 +37,7 @@ const NAME_LENGTH: usize = 56;
 const NAME_POINTER: usize = 64;
 const PID: usize = 80;
 const PARENT: usize = 88;
+const PAGE_FAULTS: usize = 128;
 const WORKING_SET: usize = 144;
 const READ_BYTES: usize = 232;
 const WRITE_BYTES: usize = 240;
@@ -60,9 +62,13 @@ pub(crate) struct RawProcess {
     pub cpu_time: u64,
     /// Working set in bytes.
     pub working_set: u64,
-    /// Bytes read, in total since it started.
+    /// Page faults that had to be read from a disk, since it started; the count starts over at
+    /// 2^32. `None` when it is more than all its page faults, which says that one of the two is
+    /// something else or has started over.
+    pub hard_faults: Option<u32>,
+    /// Bytes read from files, pipes and devices, in total since it started.
     pub read_bytes: u64,
-    /// Bytes written, in total since it started.
+    /// Bytes written to files, pipes and devices, in total since it started.
     pub write_bytes: u64,
 }
 
@@ -122,6 +128,8 @@ fn parse_entry(entry: &[u8], whole: &[u8], base: u64) -> Option<RawProcess> {
         created: u64_at(entry, CREATE_TIME)?,
         cpu_time: user.saturating_add(kernel),
         working_set: u64_at(entry, WORKING_SET)?,
+        hard_faults: u32_at(entry, HARD_FAULTS)
+            .filter(|hard| u32_at(entry, PAGE_FAULTS).is_some_and(|all| *hard <= all)),
         read_bytes: u64_at(entry, READ_BYTES)?,
         write_bytes: u64_at(entry, WRITE_BYTES)?,
     })
@@ -222,6 +230,106 @@ impl CpuTracker {
     }
 }
 
+/// What a process did in one tick, each second.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct ProcessRates {
+    pub hard_faults: Option<f64>,
+    pub read: Option<f64>,
+    pub written: Option<f64>,
+}
+
+/// Turns the totals that the system counts for each process into what happened since the previous
+/// call.
+#[derive(Debug, Default)]
+pub(crate) struct RateTracker {
+    /// The processes of the previous call, by process id and creation time.
+    previous: HashMap<(u32, u64), RawProcess>,
+}
+
+impl RateTracker {
+    /// The rates of each process by process id, and the hard faults of all of them together. A
+    /// process that is new has no rates of its own, but what it did since it started is in the sum,
+    /// because it was not there at the previous call. What a process that has ended did last is lost.
+    pub(crate) fn update(
+        &mut self,
+        processes: &[RawProcess],
+        elapsed: Option<Duration>,
+    ) -> (HashMap<u32, ProcessRates>, Option<f64>) {
+        let seconds = elapsed
+            .map(|elapsed| elapsed.as_secs_f64())
+            .filter(|seconds| *seconds > 0.0);
+        let mut rates = HashMap::new();
+        let mut faults: Option<u64> = None;
+        for process in processes {
+            let before = self.previous.get(&(process.pid, process.created));
+            let since = match before {
+                Some(before) => process
+                    .hard_faults
+                    .zip(before.hard_faults)
+                    .map(|(now, then)| now.wrapping_sub(then)),
+                None => process.hard_faults,
+            };
+            if let Some(since) = since {
+                faults = Some(faults.unwrap_or(0).saturating_add(u64::from(since)));
+            }
+            if let (Some(seconds), Some(before)) = (seconds, before) {
+                let moved =
+                    |now: u64, then: u64| now.checked_sub(then).map(|bytes| bytes as f64 / seconds);
+                rates.insert(
+                    process.pid,
+                    ProcessRates {
+                        hard_faults: since.map(|count| f64::from(count) / seconds),
+                        read: moved(process.read_bytes, before.read_bytes),
+                        written: moved(process.write_bytes, before.write_bytes),
+                    },
+                );
+            }
+        }
+        self.previous = processes
+            .iter()
+            .map(|process| ((process.pid, process.created), process.clone()))
+            .collect();
+        let faults = faults
+            .zip(seconds)
+            .map(|(count, seconds)| count as f64 / seconds);
+        (rates, faults)
+    }
+}
+
+/// The memory that the pages which Windows keeps compressed take: the working set of the process
+/// that holds them, which older versions name without the space. `None` when compression is off.
+pub(crate) fn compression_store(processes: &[RawProcess]) -> Option<u64> {
+    processes
+        .iter()
+        .find(|process| {
+            process.name.eq_ignore_ascii_case("Memory Compression")
+                || process.name.eq_ignore_ascii_case("MemCompression")
+        })
+        .map(|process| process.working_set)
+}
+
+/// The process that an instance of a graphics counter names, as in `pid_1234_luid_0x00000000_...`.
+fn pid_of(instance: &str) -> Option<u32> {
+    let (pid, _) = instance.strip_prefix("pid_")?.split_once('_')?;
+    pid.parse().ok()
+}
+
+/// The memory of the graphics cards that each process takes, from the instances of the counter
+/// `GPU Process Memory(*)\Dedicated Usage`, one for each process and card.
+pub(crate) fn gpu_memory_by_process(instances: &[(String, Option<f64>)]) -> HashMap<u32, u64> {
+    let mut by_process: HashMap<u32, u64> = HashMap::new();
+    for (name, value) in instances {
+        let Some(bytes) = value.filter(|value| value.is_finite() && *value >= 0.0) else {
+            continue;
+        };
+        if let Some(pid) = pid_of(name) {
+            let slot = by_process.entry(pid).or_insert(0);
+            *slot = slot.saturating_add(bytes as u64);
+        }
+    }
+    by_process
+}
+
 /// GPU use per process from the instances of the counter `GPU Engine(*)\Utilization Percentage`.
 ///
 /// An instance is named like `pid_1234_luid_0x00000000_0x0000AB12_phys_0_eng_3_engtype_3D`. The
@@ -234,13 +342,7 @@ pub(crate) fn gpu_by_process(instances: &[(String, Option<f64>)]) -> HashMap<u32
         let Some(value) = value.filter(|value| value.is_finite() && *value >= 0.0) else {
             continue;
         };
-        let Some(rest) = name.strip_prefix("pid_") else {
-            continue;
-        };
-        let Some((pid, _)) = rest.split_once('_') else {
-            continue;
-        };
-        let Ok(pid) = pid.parse::<u32>() else {
+        let Some(pid) = pid_of(name) else {
             continue;
         };
         let kind = name.split_once("_engtype_").map_or("", |(_, kind)| kind);
@@ -320,6 +422,9 @@ mod tests {
         head[PID..PID + 8].copy_from_slice(&u64::from(process.pid).to_le_bytes());
         head[PARENT..PARENT + 8].copy_from_slice(&u64::from(process.parent).to_le_bytes());
         head[WORKING_SET..WORKING_SET + 8].copy_from_slice(&process.working_set.to_le_bytes());
+        let faults = process.hard_faults.unwrap_or(0);
+        head[HARD_FAULTS..HARD_FAULTS + 4].copy_from_slice(&faults.to_le_bytes());
+        head[PAGE_FAULTS..PAGE_FAULTS + 4].copy_from_slice(&(faults + 1).to_le_bytes());
         head[READ_BYTES..READ_BYTES + 8].copy_from_slice(&process.read_bytes.to_le_bytes());
         head[WRITE_BYTES..WRITE_BYTES + 8].copy_from_slice(&process.write_bytes.to_le_bytes());
         head
@@ -359,6 +464,7 @@ mod tests {
             created: YEAR_2000_AS_FILETIME + 1_000 * TICKS_PER_SECOND,
             cpu_time: 5 * TICKS_PER_SECOND,
             working_set: 64 * 1024 * 1024,
+            hard_faults: Some(pid),
             read_bytes: 1000,
             write_bytes: 2000,
         }
@@ -459,6 +565,55 @@ mod tests {
         ] {
             assert!(!recognises_layout(&list(broken), 77, "hostspire.exe", now));
         }
+    }
+
+    // Mistake caught: the faults of a game that has just started missing from those of the machine,
+    // although it is what makes the disk busy, all that a process did since it started given as its
+    // own rate, or a count that started over read as billions.
+    #[test]
+    fn rates_need_two_readings_and_the_machine_counts_the_new_processes_too() {
+        let with = |pid: u32, faults: u32, read: u64| RawProcess {
+            hard_faults: Some(faults),
+            read_bytes: read,
+            ..process(pid, "a.exe")
+        };
+        let mut tracker = RateTracker::default();
+        let two = Some(Duration::from_secs(2));
+        assert_eq!(
+            tracker.update(&[with(10, u32::MAX, 100)], None),
+            (HashMap::new(), None)
+        );
+        let (rates, all) = tracker.update(&[with(10, 9, 700), with(20, 30, 50)], two);
+        assert_eq!(rates[&10].hard_faults, Some(5.0));
+        assert_eq!(rates[&10].read, Some(300.0));
+        assert_eq!(rates.get(&20), None);
+        assert_eq!(all, Some(20.0));
+    }
+
+    // Mistake caught: a machine that compresses no memory recorded with a zero, or one of an older
+    // version of Windows, which gives the process another name, with nothing.
+    #[test]
+    fn compressed_memory_is_what_its_process_holds_and_absent_without_one() {
+        let mut list = vec![process(4, "System")];
+        assert_eq!(compression_store(&list), None);
+        list.push(process(50, "MemCompression"));
+        assert_eq!(compression_store(&list), Some(64 * 1024 * 1024));
+        list[1].name = "Memory Compression".to_owned();
+        assert_eq!(compression_store(&list), Some(64 * 1024 * 1024));
+    }
+
+    // Mistake caught: the memory that a program takes on two cards counted once, or an instance
+    // without a valid value read as zero.
+    #[test]
+    fn video_memory_is_added_over_the_cards_of_a_process() {
+        let instance = |name: &str, value| (name.to_owned(), value);
+        let memory = gpu_memory_by_process(&[
+            instance("pid_7_luid_0x0_0xA_phys_0", Some(100.0)),
+            instance("pid_7_luid_0x0_0xB_phys_0", Some(20.0)),
+            instance("pid_8_luid_0x0_0xA_phys_0", None),
+            instance("_Total", Some(999.0)),
+        ]);
+        assert_eq!(memory, HashMap::from([(7, 120)]));
     }
 
     // Mistake caught: CPU shares computed from totals instead of changes, a reused process id

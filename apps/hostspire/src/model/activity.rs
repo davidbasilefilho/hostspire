@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use crate::model::SeriesStats;
+use crate::model::{Metric, SeriesStats};
 
 /// What a computer is being used for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -46,6 +46,10 @@ pub struct ProcessUsage {
     /// process.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gpu_percent: Option<f64>,
+    /// What else the platform says about it: its swap, faults, video memory and disk traffic. Only
+    /// what was read is here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub details: Vec<(Metric, f64)>,
 }
 
 /// How a session ended, or that it has not.

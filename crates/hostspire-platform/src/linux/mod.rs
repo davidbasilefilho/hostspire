@@ -1,8 +1,13 @@
-//! Linux sources: `hwmon` sensors, the AMD GPU driver's files, the counters of `/proc`, the
+//! Linux sources: `hwmon` sensors, the AMD GPU driver's files, the counters and the pressure files of
+//! `/proc`, the memory, the details of each process, the window in front as the compositor tells it, the
 //! battery, the journal and the package databases. Every function that reads files takes the
 //! root directory, so tests read a fixture tree instead of the machine.
 
 mod counters;
+mod foreground;
+mod memory;
+mod pressure;
+pub(crate) mod processes;
 pub(crate) mod service;
 
 use std::fs;
@@ -18,7 +23,7 @@ use crate::inventory::{
 };
 use crate::nvidia::NvidiaSource;
 use crate::session::{SessionError, Stop};
-use crate::source::{Context, ForegroundSource, GpuLabels, Missing, NoForeground, Source};
+use crate::source::{Context, ForegroundSource, GpuLabels, Missing, Source};
 use crate::types::{Diagnostic, Observation, Quantity, SourceStatus};
 
 fn read_trimmed(path: &Path) -> Option<String> {
@@ -153,6 +158,27 @@ pub(crate) fn read_hwmon(root: &Path) -> Vec<HwmonReading> {
             }
         }
         if name == "amdgpu" {
+            let limit = read_number(&directory.join("power1_cap"))
+                .map(|micro| micro / 1_000_000.0)
+                .filter(|watts| *watts > 0.0 && *watts <= 2_000.0);
+            // The first voltage is that of the graphics core; an integrated card lists a second one,
+            // of the rest of the chip.
+            let voltage = (read_trimmed(&directory.join("in0_label")).as_deref() == Some("vddgfx"))
+                .then(|| read_number(&directory.join("in0_input")))
+                .flatten()
+                .map(|milli| milli / 1000.0)
+                .filter(|volts| (0.0..=3.0).contains(volts));
+            for (quantity, value) in [
+                (Quantity::GpuPowerLimit, limit),
+                (Quantity::GpuVoltage, voltage),
+            ] {
+                readings.extend(value.map(|value| HwmonReading {
+                    quantity,
+                    label: None,
+                    gpu_bus,
+                    value,
+                }));
+            }
             for (index, quantity) in [(1, Quantity::GpuClock), (2, Quantity::GpuMemClock)] {
                 if let Some(mhz) = read_number(&directory.join(format!("freq{index}_input")))
                     .map(|hz| hz / 1_000_000.0)
@@ -198,13 +224,15 @@ impl Hwmon {
     }
 }
 
+/// What the sensors can give. Which of them a machine has differs, and only those are said to work.
 const HWMON: &[Quantity] = &[
     Quantity::CpuTemp,
-    Quantity::CpuPower,
     Quantity::GpuTemp,
     Quantity::GpuHotspotTemp,
     Quantity::GpuMemTemp,
     Quantity::GpuPower,
+    Quantity::GpuPowerLimit,
+    Quantity::GpuVoltage,
     Quantity::GpuClock,
     Quantity::GpuMemClock,
     Quantity::GpuFan,
@@ -226,12 +254,18 @@ impl Source for Hwmon {
                 "the kernel exposes no readable hardware monitoring sensor",
             );
         }
+        let mut found: Vec<Quantity> = Vec::new();
         for reading in readings {
+            if !found.contains(&reading.quantity) {
+                found.push(reading.quantity);
+            }
             let label = match reading.quantity {
                 Quantity::GpuTemp
                 | Quantity::GpuHotspotTemp
                 | Quantity::GpuMemTemp
                 | Quantity::GpuPower
+                | Quantity::GpuPowerLimit
+                | Quantity::GpuVoltage
                 | Quantity::GpuClock
                 | Quantity::GpuMemClock
                 | Quantity::GpuFan => Some(label_gpu(&mut context.gpus, reading.gpu_bus)),
@@ -239,7 +273,7 @@ impl Source for Hwmon {
             };
             out.extend(Observation::new(reading.quantity, label, reading.value));
         }
-        SourceStatus::working("linux.hwmon", HWMON)
+        SourceStatus::working("linux.hwmon", &found)
     }
 }
 
@@ -311,23 +345,28 @@ pub(crate) fn sources() -> Vec<Box<dyn Source>> {
     vec![
         Box::new(Hwmon::new(root.clone())),
         Box::new(NvidiaSource::new()),
+        Box::new(counters::PackagePower::new(root.clone())),
         Box::new(counters::SharedMemory::new(root.clone())),
+        Box::new(counters::GpuMemoryUse::new(root.clone())),
         Box::new(counters::Disks::new(root.clone())),
-        Box::new(counters::Faults::new(root.clone())),
+        Box::new(pressure::Pressure::new(root.clone())),
+        Box::new(memory::Paging::new(root.clone())),
+        Box::new(memory::CompressedSwap::new(root.clone())),
+        Box::new(memory::FilesInMemory::new(root.clone())),
         Box::new(counters::Interrupts::new(root.clone())),
         Box::new(Battery::new(root)),
-        Box::new(Missing::new(
-            "linux.gpu-engines",
-            &[Quantity::GpuEngineUtil],
-            "Linux gives the use of each engine of a graphics card in the files of the programs that use it and through the libraries of the vendors, which hostspire does not read",
-        )),
         Box::new(Missing::new(
             "linux.cpu-limit",
             &[Quantity::CpuLimit],
             "Linux has no counter of how far power or heat holds the processor back: the maximum frequency of cpufreq is a setting that thermal limits do not change on most drivers",
         )),
         Box::new(Missing::new(
-            "linux.rapl",
+            "linux.page-reads",
+            &[Quantity::PageReads],
+            "Linux counts the faults that waited for a disk (mem.faults.hard) and not the reads that answered them",
+        )),
+        Box::new(Missing::new(
+            "linux.cpu-voltage",
             &[Quantity::CpuVoltage],
             "Linux exposes no CPU core voltage to a program without a vendor driver",
         )),
@@ -340,8 +379,10 @@ pub(crate) fn sources() -> Vec<Box<dyn Source>> {
 }
 
 pub(crate) fn foreground() -> Box<dyn ForegroundSource> {
-    Box::new(NoForeground(
-        "Linux has no foreground application source that works under both X11 and Wayland",
+    let variable = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
+    Box::new(foreground::Hyprland::new(
+        variable("XDG_RUNTIME_DIR").map(PathBuf::from),
+        variable("HYPRLAND_INSTANCE_SIGNATURE").and_then(|name| name.into_string().ok()),
     ))
 }
 
@@ -361,6 +402,37 @@ pub(crate) fn wait_for_session_end(_reason: &str, _stop: Stop) -> Result<(), Ses
 pub(crate) fn inventory(report: &mut InventoryReport) {
     inventory_from(report, Path::new("/"));
     software(report);
+    // The driver of the other cards is part of the kernel, whose version the inventory has, and of
+    // Mesa, which draws and is what an update changes.
+    let mesa = mesa_version(&report.inventory.software);
+    for gpu in &mut report.inventory.gpus {
+        if gpu.driver_version.is_none() && !is_nvidia(&gpu.name) {
+            gpu.driver_version.clone_from(&mesa);
+        }
+    }
+}
+
+/// The packages that hold the drivers of Mesa: Arch, then Debian, then Fedora and openSUSE.
+const MESA_PACKAGES: [&str; 5] = [
+    "mesa",
+    "mesa-git",
+    "mesa-vulkan-drivers",
+    "libgl1-mesa-dri",
+    "mesa-dri-drivers",
+];
+
+/// The version of Mesa as a graphics driver, such as `Mesa 27.0.1-1`.
+pub(crate) fn mesa_version(software: &[SoftwareInfo]) -> Option<String> {
+    MESA_PACKAGES.iter().find_map(|package| {
+        // A system with two architectures lists the package as `name:architecture`.
+        let entry = software
+            .iter()
+            .find(|entry| entry.name.split(':').next() == Some(*package))?;
+        entry
+            .version
+            .as_ref()
+            .map(|version| format!("Mesa {version}"))
+    })
 }
 
 pub(crate) fn inventory_from(report: &mut InventoryReport, root: &Path) {
@@ -813,16 +885,21 @@ pub(crate) fn executable_info(_path: &Path) -> crate::executable::ExecutableInfo
     crate::executable::ExecutableInfo::default()
 }
 
-/// Steam under the home folder; Epic has no launcher here.
+/// Steam under the home folder, and the games of Epic that Heroic or Legendary installed: Epic has no
+/// launcher here.
 pub(crate) fn game_roots() -> crate::games::GameRoots {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .filter(|home| home.is_absolute());
     crate::games::GameRoots {
-        steam: home.and_then(|home| {
-            crate::games::first_steam(crate::games::steam_candidates_under(&home))
-        }),
+        steam: home
+            .as_deref()
+            .and_then(|home| crate::games::first_steam(crate::games::steam_candidates_under(home))),
         epic_manifests: None,
+        legendary: home
+            .as_deref()
+            .map(crate::games::legendary_lists_under)
+            .unwrap_or_default(),
     }
 }
 
@@ -865,6 +942,9 @@ mod tests {
         write(root, "sys/class/hwmon/hwmon0/temp2_input", "42000\n");
         write(root, "sys/class/hwmon/hwmon0/temp2_label", "junction\n");
         write(root, "sys/class/hwmon/hwmon0/power1_average", "25000000\n");
+        write(root, "sys/class/hwmon/hwmon0/power1_cap", "170000000\n");
+        write(root, "sys/class/hwmon/hwmon0/in0_label", "vddgfx\n");
+        write(root, "sys/class/hwmon/hwmon0/in0_input", "536\n");
         write(root, "sys/class/hwmon/hwmon0/freq1_input", "178000000\n");
         write(root, "sys/class/hwmon/hwmon0/fan1_input", "0\n");
         write(root, "sys/class/hwmon/hwmon1/name", "k10temp\n");
@@ -881,6 +961,11 @@ mod tests {
             Some(42.0)
         );
         assert_eq!(find(&out, Quantity::GpuPower, Some("gpu0")), Some(25.0));
+        assert_eq!(
+            find(&out, Quantity::GpuPowerLimit, Some("gpu0")),
+            Some(170.0)
+        );
+        assert_eq!(find(&out, Quantity::GpuVoltage, Some("gpu0")), Some(0.536));
         assert_eq!(find(&out, Quantity::GpuClock, Some("gpu0")), Some(178.0));
         assert_eq!(find(&out, Quantity::GpuFan, Some("gpu0")), Some(0.0));
         assert_eq!(find(&out, Quantity::CpuTemp, None), Some(61.25));
@@ -888,6 +973,9 @@ mod tests {
             find(&out, Quantity::SensorTemp, Some("nvme/temp2")),
             Some(35.0)
         );
+        // No sensor here gives the power of the processor, and the source does not claim it does.
+        assert!(status.provides.contains(&Quantity::CpuTemp));
+        assert!(!status.provides.contains(&Quantity::CpuPower));
         assert_eq!(
             out.iter()
                 .filter(|o| o.quantity == Quantity::SensorTemp)
@@ -928,6 +1016,22 @@ mod tests {
         let (out, _) = read_all(&mut Battery::new(root.to_owned()));
         assert_eq!(find(&out, Quantity::BatteryCharge, None), Some(87.0));
         assert_eq!(find(&out, Quantity::BatteryPower, None), Some(-18.0));
+    }
+
+    // Mistake caught: the driver of a session unknown on a Debian with two architectures, or the
+    // version of a package whose name merely begins with that of Mesa.
+    #[test]
+    fn the_version_of_mesa_is_found_under_the_name_each_distribution_gives_it() {
+        let package = |name: &str, version: &str| SoftwareInfo {
+            name: name.to_owned(),
+            version: Some(version.to_owned()),
+        };
+        let debian = [
+            package("mesa-common-dev", "1"),
+            package("mesa-vulkan-drivers:amd64", "27.0.1"),
+        ];
+        assert_eq!(mesa_version(&debian).as_deref(), Some("Mesa 27.0.1"));
+        assert_eq!(mesa_version(&debian[..1]), None);
     }
 
     // Mistake caught: the battery of a wireless mouse or headset, which the kernel lists next to

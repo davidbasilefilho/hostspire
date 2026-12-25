@@ -1,6 +1,6 @@
-//! The counters that explain a stutter: how long the disks take, the page faults that wait for a
-//! disk, the time the processor spends in interrupts and deferred procedure calls, the limit on
-//! its performance and the system memory the graphics adapters use.
+//! The counters that explain a stutter: how long the disks take, how often the memory manager reads
+//! pages from them, the time the processor spends in interrupts and deferred procedure calls, the
+//! limit on its performance and the system memory the graphics adapters use.
 //!
 //! Each set has a query of its own, so that a counter that a machine lacks costs the other sets
 //! nothing. The counters are asked for by one instance (`_Total`, or none for the memory), so
@@ -102,43 +102,45 @@ impl Source for DiskSource {
     }
 }
 
-const FAULTS_NAME: &str = "windows.pdh.hard-faults";
-const FAULTS: &[Quantity] = &[Quantity::HardFaults];
+const PAGE_READS_NAME: &str = "windows.pdh.page-reads";
+const PAGE_READS: &[Quantity] = &[Quantity::PageReads];
 
 /// How often the memory manager read pages from a disk, each second.
 ///
 /// Windows counts them as `Page Reads/sec`. One read can bring in many pages and serve more than
-/// one fault, and the reads of files through the cache are among them. `Page Faults/sec` is not
-/// read, because it counts the soft faults too, which never wait for a disk.
-pub(crate) struct FaultSource {
+/// one fault, and the reads of files through the cache are among them, so it does not compare with
+/// the faults that Linux counts. Those come from the process list (see `windows::processes`).
+pub(crate) struct PageReadSource {
     state: Result<Query, String>,
 }
 
-impl FaultSource {
+impl PageReadSource {
     /// Opens the counter and takes the first sample.
-    pub(crate) fn new() -> FaultSource {
-        FaultSource {
+    pub(crate) fn new() -> PageReadSource {
+        PageReadSource {
             state: open_sampled(&[r"\Memory\Page Reads/sec"]),
         }
     }
 }
 
-impl Source for FaultSource {
+impl Source for PageReadSource {
     fn read(&mut self, _context: &mut Context, out: &mut Vec<Observation>) -> SourceStatus {
         let query = match &self.state {
             Ok(query) => query,
-            Err(reason) => return SourceStatus::unavailable(FAULTS_NAME, FAULTS, reason.clone()),
+            Err(reason) => {
+                return SourceStatus::unavailable(PAGE_READS_NAME, PAGE_READS, reason.clone());
+            }
         };
         match sample::<1>(query) {
             Ok([Ok(rate)]) => {
                 out.extend(
                     non_negative(rate)
-                        .and_then(|rate| Observation::new(Quantity::HardFaults, None, rate)),
+                        .and_then(|rate| Observation::new(Quantity::PageReads, None, rate)),
                 );
-                SourceStatus::working(FAULTS_NAME, FAULTS)
+                SourceStatus::working(PAGE_READS_NAME, PAGE_READS)
             }
             Ok([Err(reason)]) | Err(reason) => {
-                SourceStatus::unavailable(FAULTS_NAME, FAULTS, reason)
+                SourceStatus::unavailable(PAGE_READS_NAME, PAGE_READS, reason)
             }
         }
     }

@@ -4,8 +4,8 @@
 //!
 //! - a signal (`SIGTERM`, `SIGINT`, `SIGHUP`, Ctrl+C) on every system that has one;
 //! - the end of the user's session on Windows, which a program without a window hears only as
-//!   messages to a window of its own (see [`hostspire_platform::wait_for_end`]); Linux and macOS
-//!   send a signal instead;
+//!   messages to a window of its own (see [`hostspire_platform::wait_for_end`]); Linux
+//!   sends a signal instead;
 //! - a request written by `hostspire service stop` and its kin, because Windows ends a program
 //!   without a window by force and so makes every stop look like a crash. The request is a small
 //!   file in the data folder that names the instance to stop, so that one left behind by an
@@ -204,7 +204,7 @@ fn hear_session_end(
     });
     match heard {
         Ok(()) => {}
-        // Linux and macOS send a signal, which is heard already.
+        // Linux sends a signal, which is heard already.
         Err(SessionError::NotNeeded) => {}
         Err(SessionError::Failed(message)) => {
             tracing::warn!(error = %sanitize(&message), "the end of the session cannot be awaited; a logoff or shutdown is then a crash to the next start");

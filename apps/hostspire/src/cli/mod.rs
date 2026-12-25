@@ -40,7 +40,7 @@ use crate::paths::Paths;
 
 /// Runs the command that the arguments of this process name, and returns how it ended.
 pub fn main() -> ExitCode {
-    // Before any thread starts: on Linux and macOS the system cannot give the time zone after.
+    // Before any thread starts: on Linux the system cannot give the time zone after.
     let clock = Clock::detect();
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,

@@ -365,6 +365,23 @@ fn a_lock_left_by_a_killed_git_command_does_not_stop_the_next_step() {
         }
     );
     assert!(!lock.exists());
+
+    // The names of the machines are read in a repository of their own, which has locks too.
+    let name = |machine: &Machine| machine.sync.machines().unwrap()[0].name.clone();
+    assert_eq!(name(&machine).as_deref(), Some("Desk"));
+    let lock = machine
+        .dir
+        .path()
+        .join("sync")
+        .join("names.git")
+        .join("refs")
+        .join("names")
+        .join(format!("{}.lock", machine.id));
+    std::fs::write(&lock, b"").unwrap();
+    machine.source.hours = hour_files(machine.id, &[(2, 0)]);
+    machine.publish().unwrap();
+    assert_eq!(name(&machine).as_deref(), Some("Desk"));
+    assert!(!lock.exists());
 }
 
 #[test]

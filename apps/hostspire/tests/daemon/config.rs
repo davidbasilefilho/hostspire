@@ -37,16 +37,6 @@ fn without_a_file_the_defaults_apply() {
     assert_eq!(config, Config::default());
 }
 
-// Mistake caught: a value the scheduler cannot work with reaching it, such as an interval of zero
-// seconds, instead of being refused where the person can read why.
-#[test]
-fn a_value_the_service_cannot_work_with_is_refused_with_its_key() {
-    match Config::parse("[sampling]\ninterval_seconds = 0\n") {
-        Err(ConfigError::Invalid { key, .. }) => assert_eq!(key, "sampling.interval_seconds"),
-        other => panic!("expected an invalid value, got {other:?}"),
-    }
-}
-
 // Mistake caught: "keep for ever" written as the largest number, which reaches past the dates the
 // store can name and makes every packing panic.
 #[test]

@@ -4,11 +4,11 @@ hostspire is a watchtower for your own computers. It runs quietly in the backgro
 
 It knows what you were doing when something happened: the game that was running, the build that took twice as long, the driver that changed the day before the crashes began. Your data stays on your machine, and several machines can share one private Git repository without ever conflicting.
 
-It runs on Windows, Linux and macOS.
+It runs on Windows and Linux.
 
 ## How do I install it?
 
-Install it with [cargo-binstall](https://github.com/cargo-bins/cargo-binstall), which downloads the ready-made binary for Windows, Linux or macOS:
+Install it with [cargo-binstall](https://github.com/cargo-bins/cargo-binstall), which downloads the ready-made binary for Windows or Linux:
 
 ```sh
 cargo binstall hostspire
@@ -25,13 +25,13 @@ Windows, in PowerShell:
 Set-ExecutionPolicy Unrestricted -Scope Process; iex (iwr -UseBasicParsing "https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.ps1").Content
 ```
 
-Linux and macOS:
+Linux:
 
 ```sh
 curl -L --proto '=https' --tlsv1.2 -sSf https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh | bash
 ```
 
-With [mise](https://mise.jdx.dev) or Homebrew: `mise use -g cargo-binstall` or `brew install cargo-binstall`.
+With [mise](https://mise.jdx.dev): `mise use -g cargo-binstall`.
 
 </details>
 
@@ -84,7 +84,7 @@ The contributing rules are in [AGENTS.md](AGENTS.md). The tooling, the branch mo
 
 ```sh
 mise install        # the pinned Rust series, hk and the other tools
-mise run verify     # format check, lint, tests and documentation
+mise run verify     # every check that needs no network, the release build included; CI runs them too
 ```
 
 `mise.toml` is the source of commands. Commits follow Conventional Commits.

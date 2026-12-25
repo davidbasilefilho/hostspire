@@ -466,6 +466,7 @@ fn from_columns(mut columns: Vec<Columns>) -> Result<Vec<MinuteRollup>, SyncErro
                     min,
                     max,
                 },
+                p05: None,
                 p95,
                 foreground: None,
             });

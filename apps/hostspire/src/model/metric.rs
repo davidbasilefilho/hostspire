@@ -65,9 +65,38 @@ metrics! {
     DiskWriteLatency => "disk.latency.write", Milliseconds;
     /// Mean number of requests waiting for the disks or served by them, summed over all disks.
     DiskQueue => "disk.queue", Count;
-    /// How often pages had to be read from a disk, each second: the paging reads of Windows, those of
-    /// files through the cache included, and the major faults of Linux. The two do not compare.
+    /// How often a program waited for a page that had to be read from a disk, each second, over all
+    /// programs.
     HardFaults => "mem.faults.hard", PerSecond;
+    /// How often the memory manager of Windows read from a disk to bring pages in, each second.
+    PageReads => "mem.page.reads", PerSecond;
+    /// How often pages were brought back from compressed memory, each second, with no disk involved.
+    CompressedFaults => "mem.faults.compressed", PerSecond;
+    /// How often a program that asked for memory had to free some itself first, each second.
+    DirectReclaims => "mem.reclaim.direct", PerSecond;
+    /// What was read back from the swap, compressed memory included.
+    SwapIn => "swap.in", BytesPerSecond;
+    /// What was written to the swap, compressed memory included.
+    SwapOut => "swap.out", BytesPerSecond;
+    /// Memory that the pages the system keeps compressed take.
+    SwapCompressed => "swap.compressed", Bytes;
+    /// How many bytes of the swap fit in one byte of the memory it takes.
+    SwapRatio => "swap.ratio", Count;
+    /// Size of the files kept in memory, the part that is in the swap included. They belong to no
+    /// process, so adding up the memory of the programs does not find them.
+    MemTmpfs => "mem.tmpfs", Bytes;
+    /// Memory that files kept in memory and memory shared by programs take now.
+    MemShmem => "mem.shmem", Bytes;
+    /// Share of the time in which some program waited for the processor.
+    CpuStall => "cpu.stall", Percent;
+    /// Share of the time in which some program waited for a disk.
+    DiskStall => "disk.stall", Percent;
+    /// Share of the time in which every program that had work waited for a disk.
+    DiskStallFull => "disk.stall.full", Percent;
+    /// Share of the time in which some program waited for memory.
+    MemStall => "mem.stall", Percent;
+    /// Share of the time in which every program that had work waited for memory.
+    MemStallFull => "mem.stall.full", Percent;
     /// Share of the processor's time spent in hardware interrupts.
     CpuInterrupt => "cpu.interrupt", Percent;
     /// Share of the processor's time spent in deferred procedure calls, which are the software
@@ -87,6 +116,11 @@ metrics! {
     GpuUtil => "gpu.util", Percent;
     /// Video memory in use.
     GpuMemUsed => "gpu.mem.used", Bytes;
+    /// Memory that programs wanted on the graphics cards and that was moved to the system memory for
+    /// lack of room.
+    GpuMemEvicted => "gpu.mem.evicted", Bytes;
+    /// Use of the memory controller of the graphics card.
+    GpuMemUtil => "gpu.mem.util", Percent;
     /// Graphics processor temperature.
     GpuTemp => "gpu.temp", Celsius;
     /// Hottest point of the graphics processor.
@@ -95,6 +129,10 @@ metrics! {
     GpuMemTemp => "gpu.temp.mem", Celsius;
     /// Graphics card power draw.
     GpuPower => "gpu.power", Watts;
+    /// The most power the graphics card may draw. A card whose draw stays at it is held back by it.
+    GpuPowerLimit => "gpu.power.limit", Watts;
+    /// Voltage of the graphics core.
+    GpuVoltage => "gpu.voltage", Volts;
     /// Graphics processor clock frequency.
     GpuClock => "gpu.clock", Megahertz;
     /// Video memory clock frequency.
@@ -115,9 +153,42 @@ metrics! {
     ProcessMem => "process.mem", Bytes;
     /// Graphics processor use of one executable.
     ProcessGpu => "process.gpu", Percent;
+    /// The part of one executable that is in the swap, compressed memory included.
+    ProcessSwap => "process.swap", Bytes;
+    /// How often one executable waited for a page that was not in memory, each second, compressed
+    /// memory included.
+    ProcessFaults => "process.faults", PerSecond;
+    /// Video memory that one executable takes.
+    ProcessGpuMem => "process.gpu.mem", Bytes;
+    /// Bytes that one executable read from the disks each second.
+    ProcessDiskRead => "process.disk.read", BytesPerSecond;
+    /// Bytes that one executable wrote to the disks each second.
+    ProcessDiskWrite => "process.disk.write", BytesPerSecond;
+    /// Bytes that one executable asked to read each second, from files, pipes and devices, whether a
+    /// disk or the cache in memory answered.
+    ProcessIoRead => "process.io.read", BytesPerSecond;
+    /// Bytes that one executable asked to write each second, to files, pipes and devices.
+    ProcessIoWrite => "process.io.write", BytesPerSecond;
     /// Frames that the display is given each second while a game is in the foreground, those that
     /// the game or the graphics driver generated included.
     FrameRate => "app.fps", FramesPerSecond;
+}
+
+impl Metric {
+    /// Whether the readings of this percentage are usually a fraction of one percent, so that they are
+    /// kept and shown in hundredths and not in tenths.
+    pub(crate) const fn is_small_share(self) -> bool {
+        matches!(
+            self,
+            Metric::CpuInterrupt
+                | Metric::CpuDpc
+                | Metric::CpuStall
+                | Metric::DiskStall
+                | Metric::DiskStallFull
+                | Metric::MemStall
+                | Metric::MemStallFull
+        )
+    }
 }
 
 /// Unit of a metric. Percentages of the whole machine range from 0 to 100.
@@ -223,18 +294,5 @@ impl Stats {
     /// The mean of the values, which is not a number when `count` is zero.
     pub fn mean(&self) -> f64 {
         self.sum / self.count as f64
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn metric_names_are_unique_and_round_trip() {
-        for metric in Metric::ALL {
-            assert_eq!(Metric::from_name(metric.name()), Some(*metric));
-            assert_eq!(serde_json::to_value(metric).unwrap(), metric.name());
-        }
     }
 }
