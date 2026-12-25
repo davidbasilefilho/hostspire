@@ -419,14 +419,18 @@ impl Sampler {
         sources.push(SourceStatus::working("disk.io", DISK_IO));
 
         if slow_due {
-            for disk in disks.iter() {
-                if disk.total_space() == 0 {
-                    continue;
-                }
+            let mut volumes: Vec<_> = disks
+                .iter()
+                .filter(|disk| disk.total_space() > 0)
+                .map(|disk| (disk.mount_point(), disk.available_space()))
+                .collect();
+            volumes.sort_unstable();
+            let labels = volume_labels(volumes.iter().map(|(mount_point, _)| *mount_point));
+            for ((_, available), label) in volumes.iter().zip(labels) {
                 out.extend(Observation::new(
                     Quantity::DiskFree,
-                    Some(volume_label(disk.mount_point())),
-                    disk.available_space() as f64,
+                    Some(label),
+                    *available as f64,
                 ));
             }
         }
@@ -523,15 +527,33 @@ pub(crate) fn is_named(wanted: &[String], name: &str) -> bool {
         .any(|candidate| candidate.eq_ignore_ascii_case(stem))
 }
 
-/// `C:` for `C:\`, the mount point elsewhere.
-pub(crate) fn volume_label(mount_point: &Path) -> String {
-    let text = mount_point.to_string_lossy();
-    let trimmed = text.trim_end_matches(['\\', '/']);
-    if trimmed.is_empty() {
-        "/".to_owned()
-    } else {
-        trimmed.to_owned()
-    }
+/// The labels of the volumes at `mount_points`: `C:` for `C:\`, the mount point elsewhere. The
+/// folder of an external volume carries the name its owner gave it, which can be personal, so
+/// those are `external 1`, `external 2` and so on, in the order given.
+fn volume_labels<'a>(mount_points: impl IntoIterator<Item = &'a Path>) -> Vec<String> {
+    let mut external = 0;
+    mount_points
+        .into_iter()
+        .map(|mount_point| {
+            if is_external(mount_point) {
+                external += 1;
+                return format!("external {external}");
+            }
+            let text = mount_point.to_string_lossy();
+            let trimmed = text.trim_end_matches(['\\', '/']);
+            if trimmed.is_empty() { "/" } else { trimmed }.to_owned()
+        })
+        .collect()
+}
+
+/// Whether a volume is one that the desktop mounted when it was plugged in: it does so in these
+/// folders, in one named after the volume.
+fn is_external(mount_point: &Path) -> bool {
+    ["/run/media", "/media"].iter().any(|folder| {
+        mount_point
+            .strip_prefix(folder)
+            .is_ok_and(|volume| !volume.as_os_str().is_empty())
+    })
 }
 
 /// What a device or an interface has moved so far, by name: the bytes in and out, or read and
@@ -738,6 +760,23 @@ mod tests {
         ] {
             assert!(!is_virtual_name(physical_name), "{physical_name} is not");
         }
+    }
+
+    // Mistake caught: the name a person gave to an external volume stored and shared, or two of
+    // them under one label.
+    #[test]
+    fn an_external_volume_is_named_without_its_folder() {
+        let mounted = [
+            "/",
+            "/media/someone/Family photos",
+            "/mnt/data",
+            "/run/media/someone/Backup",
+            r"C:\",
+        ];
+        assert_eq!(
+            volume_labels(mounted.map(Path::new)),
+            ["/", "external 1", "/mnt/data", "external 2", "C:"]
+        );
     }
 
     // Mistake caught: a disk mounted twice, or a snap's loop device, counted as traffic of the

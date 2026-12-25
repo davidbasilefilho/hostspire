@@ -21,6 +21,8 @@ A reading that cannot be taken is left out, never stored as zero. `hostspire doc
 
 Command lines, window titles, the content of files, environment variables, user names, home folders, network addresses and serial numbers. Text that comes from the system, such as the message of a crash, is cleaned of them before it is stored, and so are the log files.
 
+The name of an external disk is not recorded either: its free space is kept as `external 1`, `external 2` and so on, by the order of the folders where the disks are mounted, so the number of a disk can change when another one is plugged in.
+
 hostspire reads no memory of other programs, changes nothing in them and draws nothing over them. It sends nothing anywhere, unless you [set up synchronisation](sync.md) or let it look for new versions.
 
 The names of the programs you use are recorded, because the history is about them. So are the names of the projects you build, where the system tells them.
