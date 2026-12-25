@@ -252,7 +252,7 @@ pub(super) fn prepare(git: &Git, config: &Config) -> Result<(), SyncError> {
 /// such file is stale. Git never removes them by itself, and one of them stops every later update
 /// of the ref it guards. Failing to remove one costs nothing more than the next step failing as
 /// before, so failures are only logged.
-fn clear_stale(repository: &Path) {
+pub(super) fn clear_stale(repository: &Path) {
     for name in [
         "shallow.lock",
         "packed-refs.lock",

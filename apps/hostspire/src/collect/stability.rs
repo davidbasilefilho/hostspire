@@ -170,14 +170,17 @@ impl<S: EventSource> StabilityReader<S> {
     /// Reading starts `overlap` before the cursor. When a log holds more than the limit, the cursor
     /// advances only to the moment up to which every log was read, and the next reading goes on
     /// from there, without going back, until all of them are read to the end. Otherwise the cursor
-    /// advances to `now` less the overlap.
+    /// advances to `now` less the overlap. It never stays ahead of `now`.
     #[must_use]
     pub fn read(&self, cursor: &Cursor, now: OffsetDateTime) -> StabilityRead {
         let overlap = Duration::seconds(self.config.overlap_seconds);
+        // A cursor ahead of the clock was left there by a clock that was set back since. Entries
+        // that are written from now on are before it, so it goes back too.
+        let position = cursor.at.map(|at| at.min(now));
         let since = match cursor.at {
             // Behind: the last reading was cut short, so go on from where it stopped.
             Some(at) if cursor.behind => at,
-            Some(at) => at - overlap,
+            Some(at) => at.min(now) - overlap,
             None => now - Duration::seconds(self.config.first_lookback_seconds),
         };
         let raw = self.source.read(since, self.config.limit);
@@ -185,7 +188,7 @@ impl<S: EventSource> StabilityReader<S> {
         let mut known: HashSet<String> = cursor.seen.iter().map(|seen| seen.key.clone()).collect();
         let mut events = Vec::new();
         let mut fresh = Vec::new();
-        let mut newest = cursor.at;
+        let mut newest = position;
         for entry in &raw.events {
             newest = Some(newest.map_or(entry.at, |at| at.max(entry.at)));
             let event = self.event(entry);
@@ -205,7 +208,7 @@ impl<S: EventSource> StabilityReader<S> {
             // More entries than the limit carry one moment, and asking again would return the same
             // ones for ever. The rest of that moment is given up, and nothing after it.
             Some(_) => Some(since + Duration::milliseconds(1)),
-            None => Some(newest.map_or(floor, |newest| newest.max(floor))),
+            None => Some(newest.map_or(floor, |newest| newest.max(floor).min(now))),
         };
         let keep_from = at.map_or(since, |at| at - overlap);
         let seen: Vec<Seen> = cursor
@@ -434,6 +437,27 @@ mod tests {
         assert_eq!(kinds, vec![EventKind::DiskError, EventKind::OutOfMemory]);
         let fourth = reader.read(&third.cursor, at(3_400));
         assert!(fourth.events.is_empty());
+    }
+
+    // Mistake caught: a cursor left in the future when the clock is set back, as when it is corrected
+    // after the machine started, so that what happens until the clock catches up is never read.
+    #[test]
+    fn a_clock_set_back_skips_nothing() {
+        let log = Log::new(vec![raw("ahead", 13_000, EventClass::DiskError)]);
+        let reader = reader(&log, 100);
+        let ahead = reader.read(&Cursor::new(), at(14_000));
+        assert_eq!(ahead.events.len(), 1);
+
+        log.entries
+            .borrow_mut()
+            .push(raw("back", 3_100, EventClass::AppCrash));
+        let back = reader.read(&ahead.cursor, at(3_200));
+        assert_eq!(back.events.len(), 1, "the entry after the correction");
+        log.entries
+            .borrow_mut()
+            .push(raw("later", 3_300, EventClass::GpuReset));
+        let later = reader.read(&back.cursor, at(3_400));
+        assert_eq!(later.events.len(), 1, "and the next one, once");
     }
 
     // Mistake caught: a log that returns only its oldest entries (because of the limit) making

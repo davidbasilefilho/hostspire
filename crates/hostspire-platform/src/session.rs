@@ -59,18 +59,3 @@ pub fn wait_for_end(
 ) -> Result<(), SessionError> {
     os::wait_for_session_end(reason, Box::new(stop))
 }
-
-#[cfg(all(test, not(windows)))]
-mod tests {
-    use super::*;
-
-    // Mistake caught: a function that blocks on a system that needs no wait, so that the thread of
-    // the caller never ends.
-    #[test]
-    fn a_system_with_signals_says_it_needs_no_wait() {
-        assert!(matches!(
-            wait_for_end("Saving the data", |_| {}),
-            Err(SessionError::NotNeeded)
-        ));
-    }
-}

@@ -443,7 +443,7 @@ fn restart_allowed(paths: &Paths, now: OffsetDateTime) -> bool {
         .ok()
         .and_then(|text| text.trim().parse::<i64>().ok())
         .and_then(|seconds| OffsetDateTime::from_unix_timestamp(seconds).ok());
-    if last.is_some_and(|last| now - last < WATCHDOG_PERIOD) {
+    if last.is_some_and(|last| (now - last).abs() < WATCHDOG_PERIOD) {
         return false;
     }
     replace_private(
@@ -705,6 +705,24 @@ async fn record_return(updater: &Arc<Updater>, store: &Blocking<Store>, clock: &
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Mistake caught: a stuck service that restarts without end, or one that is not restarted for
+    // hours because the clock was ahead at its last restart.
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn a_stuck_service_restarts_once_an_hour_also_after_the_clock_was_set_back() {
+        let root = tempfile::tempdir().expect("a folder");
+        let paths = Paths::under(root.path());
+        crate::paths::create_private_dir(paths.data_dir()).expect("the data folder");
+        let at = |minutes| OffsetDateTime::UNIX_EPOCH + time::Duration::minutes(minutes);
+        for (minutes, allowed) in [(600, true), (659, false), (661, true), (480, true)] {
+            assert_eq!(
+                restart_allowed(&paths, at(minutes)),
+                allowed,
+                "at {minutes}"
+            );
+        }
+    }
 
     // Mistake caught: a start that put the previous version back and then meets a configuration it
     // cannot use ending without asking the system to start that version.

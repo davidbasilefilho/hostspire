@@ -183,7 +183,8 @@ struct Open {
     series_seconds: f64,
     last_point: OffsetDateTime,
     context: Context,
-    crashed: bool,
+    /// When the program last crashed. It may have been started again since.
+    crashed: Option<OffsetDateTime>,
 }
 
 impl Open {
@@ -238,6 +239,17 @@ impl Open {
             self.series.push(SeriesPoint { at, values });
             self.last_point = at;
             grid::bound(&mut self.series, &mut self.series_seconds);
+        }
+    }
+
+    /// Moves the session `by` a time back, with the clock that was set back.
+    fn move_back(&mut self, by: time::Duration) {
+        self.started_at -= by;
+        self.last_seen -= by;
+        self.last_point -= by;
+        self.crashed = self.crashed.map(|at| at - by);
+        for point in &mut self.series {
+            point.at -= by;
         }
     }
 
@@ -462,6 +474,12 @@ fn runs(event: &Event, program: &Program) -> bool {
             .is_some_and(|name| same_executable(name, &program.activity.executable))
 }
 
+/// Whether an event of the program at `at` belongs to the end of the session that ended at `ended`:
+/// a program that went on for longer after it was started again.
+fn ended_with(at: OffsetDateTime, ended: OffsetDateTime) -> bool {
+    (ended - at).as_seconds_f64() <= LINK_BEFORE_SECONDS
+}
+
 fn is_game(program: &Program) -> bool {
     program.activity.kind == ActivityKind::Game
 }
@@ -581,6 +599,15 @@ impl Tracker {
             }
             None => 0.0,
         };
+        if let Some(last) = self.last_at.filter(|last| at < *last) {
+            // The time the machine had was wrong. What goes on moves with it, or the series would
+            // stop until the clock catches up and a session could end before it started.
+            let by = last - at;
+            self.open.values_mut().for_each(|open| open.move_back(by));
+            for mark in self.candidates.values_mut().flatten() {
+                mark.at -= by;
+            }
+        }
         self.last_at = Some(at);
         let found = classify(
             moment.processes,
@@ -655,7 +682,10 @@ impl Tracker {
             .collect();
         for key in gone {
             if let Some(open) = self.open.remove(&key) {
-                let outcome = if open.crashed {
+                let outcome = if open
+                    .crashed
+                    .is_some_and(|crash| ended_with(crash, open.last_seen))
+                {
                     SessionOutcome::Crashed
                 } else {
                     SessionOutcome::Ended
@@ -745,7 +775,7 @@ impl Tracker {
             series_seconds: self.config.series_seconds,
             last_point: at,
             context,
-            crashed: false,
+            crashed: None,
         }
     }
 
@@ -799,7 +829,9 @@ impl Tracker {
                 }
                 if runs(event, &open.program) {
                     event.session = Some(open.id);
-                    open.crashed |= event.kind == EventKind::AppCrash;
+                    if event.kind == EventKind::AppCrash {
+                        open.crashed = open.crashed.max(Some(event.at));
+                    }
                 }
             }
             for record in &mut self.recent {
@@ -814,9 +846,7 @@ impl Tracker {
                     record.context.events.push(event.key.clone());
                     changed = true;
                 }
-                if runs(event, &record.program)
-                    && (ended - event.at).as_seconds_f64() <= LINK_BEFORE_SECONDS
-                {
+                if runs(event, &record.program) && ended_with(event.at, ended) {
                     event.session = Some(record.id);
                     if event.kind == EventKind::AppCrash {
                         record.outcome = SessionOutcome::Crashed;
@@ -1591,6 +1621,53 @@ mod tests {
             amended[0].context.events,
             vec!["ours".to_owned(), "other".to_owned()]
         );
+    }
+
+    // Mistake caught: a program that crashed, was started again within the grace period and ended
+    // normally hours later recorded as crashed, or one that did end in a crash that was logged
+    // while its session was open recorded as ended.
+    #[test]
+    fn only_a_crash_at_the_end_of_a_session_is_its_outcome() {
+        for (crashed_at, outcome) in [(90, SessionOutcome::Ended), (300, SessionOutcome::Crashed)] {
+            let mut tracker = tracker();
+            let processes = app(1.0);
+            assert!(use_for(&mut tracker, 0, 90, &processes, 10).is_some());
+            if crashed_at == 90 {
+                tracker.note_events(&mut [crash("ours", crashed_at, "app.exe")]);
+            }
+            use_for(&mut tracker, 92, 300, &processes, 10);
+            if crashed_at == 300 {
+                tracker.note_events(&mut [crash("ours", crashed_at, "app.exe")]);
+            }
+            let closed = step(&mut tracker, 330, &[desktop()], None, Vec::new()).closed;
+            assert_eq!(closed.len(), 1);
+            assert_eq!(closed[0].outcome, outcome, "crashed at {crashed_at}");
+        }
+    }
+
+    // Mistake caught: a clock that is set back, as when it is corrected after the machine started,
+    // stopping the series of an open session until the clock catches up, or leaving a session that
+    // ends before it started.
+    #[test]
+    fn a_clock_set_back_moves_the_open_session_and_loses_none_of_it() {
+        let mut tracker = tracker();
+        let processes = app(1.0);
+        let ahead = 3 * 3600;
+        let (_, opened) =
+            use_for(&mut tracker, ahead, ahead + 80, &processes, 10).expect("a session");
+        assert_eq!(opened.started_at, at(ahead));
+        // The clock is three hours back from here on.
+        use_for(&mut tracker, 80, 120, &processes, 10);
+
+        let update = step(&mut tracker, 150, &[desktop()], None, Vec::new());
+
+        assert_eq!(update.closed.len(), 1);
+        let record = &update.closed[0];
+        assert_eq!(record.started_at, at(0));
+        assert_eq!(record.ended_at, Some(at(120)));
+        assert_eq!(record.total_seconds, 120.0);
+        let points: Vec<OffsetDateTime> = record.series.iter().map(|point| point.at).collect();
+        assert_eq!(points, [70, 80, 90, 100, 110, 120].map(at));
     }
 
     // Mistake caught: sessions that are lost when the service stops, or reported as having ended

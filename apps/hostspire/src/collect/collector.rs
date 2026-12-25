@@ -212,7 +212,7 @@ impl<S: TickSource> Collector<S> {
         };
         let due = self
             .games_loaded
-            .is_none_or(|loaded| (at - loaded).whole_seconds() >= every);
+            .is_none_or(|loaded| (at - loaded).whole_seconds().abs() >= every);
         if self.refresh_games && due {
             self.reload_games(at);
         }

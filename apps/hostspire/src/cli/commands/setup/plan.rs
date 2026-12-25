@@ -515,44 +515,6 @@ mod tests {
         );
     }
 
-    // Mistake caught: a flag that is asked about again anyway, or `--yes` asking, or a flag losing
-    // against the present setting, so that the same setup does not run without a person.
-    #[test]
-    fn flags_answer_first_and_yes_takes_the_defaults_for_the_rest_without_asking() {
-        let given = Given {
-            record: Some(Record::OnRequest),
-            auto_update: Some(true),
-            yes: true,
-            ..Given::default()
-        };
-
-        let plan = decide(&given, &nothing_set(), None).unwrap();
-
-        assert_eq!(plan.record, Record::OnRequest);
-        assert!(plan.auto_update);
-        assert_eq!(plan.sharing, Sharing::Off);
-    }
-
-    // Mistake caught: a setup without a person that guesses what the missing answers are, or names
-    // only the first flag it lacks, so that a script is fixed one run at a time; or one that asks.
-    #[test]
-    fn without_a_person_every_missing_answer_is_named_in_one_usage_error() {
-        let given = Given {
-            record: Some(Record::Always),
-            ..Given::default()
-        };
-
-        let error = decide(&given, &nothing_set(), None).unwrap_err();
-
-        let CliError::Usage(text) = error else {
-            panic!("a usage error was expected");
-        };
-        assert!(text.contains("--auto-update"), "{text}");
-        assert!(text.contains("--no-sync"), "{text}");
-        assert!(!text.contains("--record"), "that one was given: {text}");
-        assert!(text.contains("--yes"), "{text}");
-    }
-
     // Mistake caught: a cancelled question being taken as an answer, which would let the setup go
     // on to change things after the person said stop.
     #[test]

@@ -267,7 +267,8 @@ mod tests {
 
     // Mistake caught: a definition that restarts nothing after a crash (only the scheduler's
     // restart-on-failure, which does not cover a program that started and died), or that starts a
-    // second copy every minute, or that ends the running one at each firing.
+    // second copy every minute, that ends the running one at each firing or after the three days
+    // that Windows gives a task by default, or that runs with the rights of an administrator.
     #[test]
     fn the_task_starts_at_logon_and_every_minute_without_running_twice() {
         let xml = render_task(&spec(), "u", true);
@@ -279,6 +280,8 @@ mod tests {
             "a repetition without a duration never ends"
         );
         assert!(xml.contains("<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>"));
+        assert!(xml.contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>"));
+        assert!(xml.contains("<RunLevel>LeastPrivilege</RunLevel>"));
         assert!(!xml.contains("RestartOnFailure"));
     }
 }

@@ -961,16 +961,23 @@ pub fn cargo_program() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(name))
 }
 
-/// The newest stable release of hostspire on crates.io, which `cargo search` reports. The command
-/// is ended when this future is dropped.
+/// The newest stable release of hostspire on crates.io. `cargo info` is asked for the major version
+/// that runs, because without one it names the newest version of all, which is a pre-release while
+/// the next release is in development. It still names that one beside its answer, so the first
+/// release of the next major version is found too. The command is ended when this future is
+/// dropped.
 ///
 /// # Errors
 ///
 /// [`UpdateError::Command`] when cargo cannot be run, does not answer in time or fails.
-pub async fn latest_release(cargo: &Path) -> Result<Option<Version>, UpdateError> {
+pub async fn latest_release(
+    cargo: &Path,
+    running: &Version,
+) -> Result<Option<Version>, UpdateError> {
     let mut command = tokio::process::Command::new(cargo);
     command
-        .args(["search", PACKAGE, "--limit", "1"])
+        .args(["info", "--color", "never", "--registry", "crates-io"])
+        .arg(format!("{PACKAGE}@{}", running.major))
         .stdin(Stdio::null())
         .kill_on_drop(true);
     #[cfg(windows)]
@@ -985,15 +992,18 @@ pub async fn latest_release(cargo: &Path) -> Result<Option<Version>, UpdateError
             output.status,
         ));
     }
-    let text = String::from_utf8_lossy(&output.stdout);
-    let prefix = format!("{PACKAGE} = \"");
-    Ok(text
-        .lines()
-        .find_map(|line| {
-            let rest = line.strip_prefix(prefix.as_str())?;
-            Version::parse(rest.split('"').next()?).ok()
-        })
-        .filter(|version| version.pre.is_empty()))
+    Ok(newest_stable(&String::from_utf8_lossy(&output.stdout)))
+}
+
+/// The newest stable version on the line of `cargo info` that says the version, such as
+/// `version: 1.3.0 (latest 2.0.0-rc.3)`.
+fn newest_stable(info: &str) -> Option<Version> {
+    info.lines()
+        .find_map(|line| line.strip_prefix("version: "))?
+        .split([' ', '(', ')'])
+        .filter_map(|word| Version::parse(word).ok())
+        .filter(|version| version.pre.is_empty())
+        .max()
 }
 
 /// Installs `version` of hostspire with `cargo binstall`, the route a person uses. Only the
@@ -1065,5 +1075,26 @@ pub fn rolled_back_event(failed: &str, restored: &str, at: OffsetDateTime) -> Ev
         ),
         executable: None,
         session: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Mistake caught: a stable release hidden by the pre-release that follows it, so that a machine
+    // that updates itself never does while the next version is in development.
+    #[test]
+    fn the_newest_stable_release_is_found_beside_a_newer_pre_release() {
+        for (line, newest) in [
+            ("version: 0.7.10 (latest 0.8.0-dev.4)", Some("0.7.10")),
+            ("version: 0.7.10 (latest 1.0.0)", Some("1.0.0")),
+            ("version: 0.7.10", Some("0.7.10")),
+            ("version: 0.8.0-dev.4", None),
+        ] {
+            let info = format!("hostspire #telemetry\nHost telemetry\n{line}\nlicense: MIT\n");
+            let found = newest_stable(&info).map(|version| version.to_string());
+            assert_eq!(found.as_deref(), newest, "{line}");
+        }
     }
 }

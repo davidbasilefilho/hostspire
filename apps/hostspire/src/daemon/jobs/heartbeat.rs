@@ -47,7 +47,7 @@ fn must_write(written: &[JobStatus], status: &JobStatus) -> bool {
     };
     let worked_again = match (before.last_success, status.last_success) {
         (None, Some(_)) => true,
-        (Some(then), Some(now)) => now - then >= STALE,
+        (Some(then), Some(now)) => (now - then).abs() >= STALE,
         (_, None) => false,
     };
     before.state != status.state

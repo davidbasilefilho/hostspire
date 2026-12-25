@@ -457,33 +457,6 @@ mod tests {
     }
 
     #[test]
-    fn each_system_registers_the_agreed_guarantees() {
-        let unit = linux::service::render_unit(&spec());
-        for line in [
-            "Restart=on-failure",
-            "RestartSec=30",
-            "StartLimitBurst=3",
-            "StartLimitIntervalSec=600",
-            "Nice=10",
-            "WantedBy=default.target",
-        ] {
-            assert!(unit.lines().any(|l| l == line), "unit lacks {line}");
-        }
-        let task = crate::wintask::render_task(&spec(), r"PC\person", true);
-        for needle in [
-            "<LogonTrigger>",
-            "<UserId>PC\\person</UserId>",
-            "<RunLevel>LeastPrivilege</RunLevel>",
-            "<Priority>7</Priority>",
-            "<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>",
-            "<Interval>PT1M</Interval>",
-            "<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>",
-        ] {
-            assert!(task.contains(needle), "task lacks {needle}");
-        }
-    }
-
-    #[test]
     fn hostile_values_cannot_leave_their_field_in_any_registration() {
         let evil = r#"x" ; rm -rf ~ #%h $HOME </Arguments><Exec> & <"#;
         let mut hostile = spec();

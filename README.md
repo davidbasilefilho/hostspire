@@ -84,7 +84,7 @@ The contributing rules are in [AGENTS.md](AGENTS.md). The tooling, the branch mo
 
 ```sh
 mise install        # the pinned Rust series, hk and the other tools
-mise run verify     # format check, lint, tests and documentation
+mise run verify     # every check that needs no network, the release build included; CI runs them too
 ```
 
 `mise.toml` is the source of commands. Commits follow Conventional Commits.

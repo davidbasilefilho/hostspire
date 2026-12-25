@@ -121,7 +121,7 @@ impl Updates {
         }
         let cargo = update::cargo_program();
         if plan.lookup {
-            let found = match update::latest_release(&cargo).await {
+            let found = match update::latest_release(&cargo, self.updater.running()).await {
                 Ok(found) => found,
                 Err(error) => {
                     let error = (self.sanitize)(&error.to_string());
@@ -129,7 +129,10 @@ impl Updates {
                     None
                 }
             };
-            if let Some(version) = &found {
+            if let Some(version) = found
+                .as_ref()
+                .filter(|found| *found > self.updater.running())
+            {
                 tracing::info!(%version, "a newer release exists");
             }
             let updater = Arc::clone(&self.updater);

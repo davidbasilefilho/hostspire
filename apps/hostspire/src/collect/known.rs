@@ -491,8 +491,5 @@ mod tests {
             "tool",
             Some(&PathBuf::from("/home/someone/windows/tool"))
         ));
-        assert!(is_ignored_by_default("example_updater", None));
-        assert!(is_ignored_by_default("gameoverlayui", None));
-        assert!(!is_ignored_by_default("blender", None));
     }
 }

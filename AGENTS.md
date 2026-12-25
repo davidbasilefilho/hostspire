@@ -6,7 +6,7 @@ Rules for changing this repository. The architecture is `docs/design.md` and the
 
 `mise.toml` is the source of commands; never spell out a cargo command line in a workflow, hook or document.
 
-Never compile, run Clippy or test on the maintainer's machine: push the branch and read its CI run. hostspire measures that machine while the maintainer uses it, so a build spoils both the use and the readings. This holds for reviewers and subagents too, so write it in every brief. Formatting is fine.
+Before a push, run the quick checks of what you changed (`mise run fmt:check`, `mise run lint`, and the tests of the change with `mise run test -- <filter>`), and leave the full matrix to CI. On the maintainer's machine they must not get in the way of what the maintainer is doing, so run them at low priority, one at a time, and leave a long compile to CI. A build on a machine that hostspire is measuring shows up in its readings.
 
 ## Conventions
 

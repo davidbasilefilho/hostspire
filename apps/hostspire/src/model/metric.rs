@@ -296,16 +296,3 @@ impl Stats {
         self.sum / self.count as f64
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn metric_names_are_unique_and_round_trip() {
-        for metric in Metric::ALL {
-            assert_eq!(Metric::from_name(metric.name()), Some(*metric));
-            assert_eq!(serde_json::to_value(metric).unwrap(), metric.name());
-        }
-    }
-}

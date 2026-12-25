@@ -12,7 +12,7 @@ use std::ops::ControlFlow;
 use super::documents::{
     Document, Kind, MACHINE_FILE, Skipped, branch_name, classify, decode_machine,
 };
-use super::engine::{Synchroniser, prepare};
+use super::engine::{Synchroniser, clear_stale, prepare};
 use super::git::{Fetched, Git};
 use super::{SyncError, Uuid};
 
@@ -152,12 +152,10 @@ impl Synchroniser {
         if ids.is_empty() {
             return Ok(names);
         }
-        let git = Git::new(
-            &self.config,
-            self.config.dir.join("names.git"),
-            self.cancel.clone(),
-        );
+        let folder = self.config.dir.join("names.git");
+        let git = Git::new(&self.config, folder.clone(), self.cancel.clone());
         git.init("main")?;
+        clear_stale(&folder);
         prepare(&git, &self.config)?;
         for id in ids {
             let reference = format!("refs/names/{id}");

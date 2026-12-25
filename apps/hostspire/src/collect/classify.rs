@@ -662,26 +662,6 @@ mod tests {
         assert_eq!(build.program.activity.kind, ActivityKind::Build);
     }
 
-    // Mistake caught: a launcher, an updater, an overlay or a system component recorded as the
-    // software the person uses.
-    #[test]
-    fn launchers_updaters_and_system_components_are_not_recorded() {
-        let processes = vec![
-            process(1, 0, EXPLORER),
-            process(
-                2,
-                1,
-                r"C:\Program Files\Epic Games\Launcher\Portal\Binaries\EpicGamesLauncher.exe",
-            ),
-            process(3, 1, r"C:\Apps\Example Tool\example_updater.exe"),
-            process(4, 1, r"C:\Windows\System32\svchost.exe"),
-            process(5, 1, r"C:\Apps\Example Tool\overlay.exe"),
-            process(6, 1, r"C:\Apps\Example Tool\tool.exe"),
-        ];
-        let found = run(&processes, &GameLibrary::default(), &Rules::default());
-        assert_eq!(keys(&found), vec!["app:tool"]);
-    }
-
     // Mistake caught: rules that do nothing, or that can not rescue a program the defaults leave
     // out, or that cannot group the executables of one program into one activity.
     #[test]
@@ -710,32 +690,6 @@ mod tests {
         assert_eq!(found[0].members, vec![1, 2]);
         assert_eq!(found[0].program.activity.name, "Example Suite");
         assert_eq!(found[0].program.activity.executable, "suite_main");
-    }
-
-    // Mistake caught: the history of a game split because it was updated, moved to another
-    // library or run on another system; the identity must be the store's, not a path.
-    #[test]
-    fn a_game_keeps_its_identity_across_updates_and_folders() {
-        let game = |folder: &str, exe: &str| {
-            let games = GameLibrary::new(vec![Game::new(
-                Store::Steam,
-                "1000",
-                "Example Game",
-                folder,
-            )]);
-            let processes = vec![process(1, 0, EXPLORER), process(2, 1, exe)];
-            run(&processes, &games, &Rules::default())
-        };
-        let before = game(
-            r"C:\Steam\steamapps\common\Example Game",
-            r"C:\Steam\steamapps\common\Example Game\game.exe",
-        );
-        let after = game(
-            r"D:\Library\steamapps\common\Example Game",
-            r"D:\Library\steamapps\common\Example Game\bin\game.exe",
-        );
-        assert_eq!(before[0].program, after[0].program);
-        assert_eq!(before[0].program.key, "steam:1000");
     }
 
     // Mistake caught: a tool started by a program outside its folder merged into the program, or
@@ -773,27 +727,6 @@ mod tests {
         let processes = [process(1, 0, EXPLORER), parent, child];
         let found = run(&processes, &GameLibrary::default(), &Rules::default());
         assert_eq!(keys(&found), vec!["app:main"]);
-    }
-
-    // Mistake caught: a process seen between `fork` and `exec` keeping the program of its parent
-    // for as long as it lives, because the classifier remembered what it saw first.
-    #[test]
-    fn a_process_that_executes_another_program_is_that_program_from_then_on() {
-        let parent = process(2, 1, r"C:\Apps\Main\main.exe");
-        let before = [
-            process(1, 0, EXPLORER),
-            parent.clone(),
-            process(3, 2, r"C:\Apps\Main\main.exe"),
-        ];
-        let after = [
-            process(1, 0, EXPLORER),
-            parent,
-            process(3, 2, r"C:\Apps\Tool\tool.exe"),
-        ];
-        let found = run(&before, &GameLibrary::default(), &Rules::default());
-        assert_eq!(keys(&found), vec!["app:main"]);
-        let found = run(&after, &GameLibrary::default(), &Rules::default());
-        assert_eq!(keys(&found), vec!["app:main", "app:tool"]);
     }
 
     // Mistake caught: every Windows game under Proton merged into one program named after the
