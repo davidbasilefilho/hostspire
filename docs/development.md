@@ -103,7 +103,7 @@ Rerunning after a partial failure completes only what is missing. An existing ta
 
 ### Reconcile
 
-After a release, `reconcile.yml` puts `main` back into `dev` with [Squash Reconcile](https://github.com/davidbasilefilho/squash-reconcile), so the next release never conflicts. The merge changes no file, and the push is never forced. If `main` holds something `dev` never had, the run fails and changes nothing; bring it into `dev` with a pull request.
+After a release, `reconcile.yml` puts `main` back into `dev` with the [`squash-reconcile`](https://github.com/davidbasilefilho/worker-app/blob/main/docs/squash-reconcile.md) action of Worker App, so the next release never conflicts. The merge changes no file, and the push is never forced. If `main` holds something `dev` never had, the run fails and changes nothing; bring it into `dev` with a pull request.
 
 After a push to `dev` it does the same if `main` is still missing there. It then updates the open pull requests that hold work already squashed, and comments on one that has a real conflict.
 
@@ -142,13 +142,13 @@ gh api --method POST repos/$repo/rulesets --input .github/rulesets/release-tags.
 gh api --method PUT repos/$repo/immutable-releases
 ```
 
-The allowed actions are `jdx/mise-action`, `jdx/mr-boxington-action`, `rust-lang/crates-io-auth-action`, `davidbasilefilho/squash-reconcile` and `oven-sh/setup-bun`, which the one before it uses, besides GitHub's own; every workflow pins each of them to a commit.
+The allowed actions are `jdx/mise-action`, `jdx/mr-boxington-action`, `rust-lang/crates-io-auth-action`, `davidbasilefilho/worker-app/squash-reconcile` and `oven-sh/setup-bun`, which the one before it uses, besides GitHub's own; every workflow pins each of them to a commit.
 
 The `dev` ruleset has no linear history rule, because reconcile pushes a merge commit. The rulesets forbid deleting `dev` and `main`, so deleting merged branches never touches them. To change a ruleset later, `PUT repos/$repo/rulesets/<id>` with the edited file, and the list of required checks stays `pull-request` and `validation`.
 
 ### The reconcile App
 
-The App has write access to contents, pull requests and workflows, and is installed on this repository. Its `APP_CLIENT_ID` and `APP_PRIVATE_KEY` are secrets of the `reconcile` environment, and `dev.json` names it as a bypass actor. The [setup guide](https://github.com/davidbasilefilho/squash-reconcile/blob/main/docs/setup.md) has every step, and how to replace the key.
+The App has write access to contents, pull requests and workflows, and is installed on this repository. Its `APP_CLIENT_ID` and `APP_PRIVATE_KEY` are secrets of the `reconcile` environment, and `dev.json` names it as a bypass actor. The [setup guide](https://github.com/davidbasilefilho/worker-app/blob/main/docs/setup.md) has every step, and how to replace the key.
 
 ### Publishing to crates.io
 
