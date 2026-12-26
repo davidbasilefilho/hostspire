@@ -16,10 +16,4 @@ rules:
   workflow-secret-scope: error
   # An action pinned to a commit says which release the commit is.
   missing-version-comment: error
-  checkout-static-credentials:
-    level: error
-    # The reconcile job pushes main into dev, which the dev ruleset protects. Only a ruleset bypass
-    # can allow that push, and a bypass can name a deploy key or an app. The deploy key is the
-    # smaller credential: it belongs to this repository, it sits in the "reconcile" environment that
-    # only main may use, and the ruleset lets it bypass nothing but dev's pull request rule.
-    allow: [RECONCILE_DEPLOY_KEY]
+  checkout-static-credentials: error
