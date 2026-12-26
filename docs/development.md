@@ -67,11 +67,12 @@ Nothing runs twice for the same content. `validated.sh` finds proof that a Git t
 | Push to `dev`: squash of a pull request that was up to date | `lookup`, `plan`, `package` for six targets, `attest`, `release`, `binstall`; `crates` when `CRATES_PUBLISH_ENABLED` is true; `cache` on three systems when `Cargo.lock`, a `Cargo.toml`, `mise.toml` or `mise.lock` changed | The pre-release `0.Y.Z-dev.N` |
 | Push to `dev`: no proof for the tree | the same, after `validation` | |
 | Push to `dev`: main merged back, or documentation only | `lookup` | No release, no validation and no cache refresh |
-| Push to `main`: the release | `lookup`, `plan`, `package` for six targets, `attest`, `release`, `binstall`, `crates` when enabled, `reconcile` | `validation` too, when no proof exists. `reconcile` depends only on the push |
+| Push to `main`: the release | `lookup`, `plan`, `package` for six targets, `attest`, `release`, `binstall`, `crates` when enabled | `validation` too, when no proof exists |
+| Push to `dev` or `main` | `reconcile` | It is a workflow of its own, so a failed release does not block it, nor the other way around |
 
 A tag never starts a release, and release tags cannot be updated or deleted. The only way to release is a merge into `dev` or `main`.
 
-For an ordinary change that touches `apps/` only, the pull request runs 7 jobs (13 when it touches the platform package, 3 when it changes documentation only), and each release adds 3 on the release pull request. Merging into `dev` runs 11 jobs, 12 with crates publishing on, and 3 more `cache` jobs when the dependencies changed; the release on `main` runs 12, 13 with crates publishing on, and the push back into `dev` runs 1.
+For an ordinary change that touches `apps/` only, the pull request runs 7 jobs (13 when it touches the platform package, 3 when it changes documentation only), and each release adds 3 on the release pull request. Merging into `dev` runs 12 jobs, 13 with crates publishing on, and 3 more `cache` jobs when the dependencies changed; the release on `main` runs 12, 13 with crates publishing on, and the push back into `dev` runs 2.
 
 ### Jobs
 
@@ -102,9 +103,11 @@ Rerunning after a partial failure completes only what is missing. An existing ta
 
 ### Reconcile
 
-After a release, the `reconcile` job merges `main` into `dev` with a plain merge and a plain push, never a force push, so the next release never conflicts. It does nothing when `dev` already holds the commit, and it retries when `dev` moved. On a real conflict it leaves `dev` unchanged, opens an issue (or comments on the open one) and fails; resolve it in a pull request into `dev` that merges `main`, and merge that pull request without squashing.
+After a release, `reconcile.yml` puts `main` back into `dev` with [Squash Reconcile](https://github.com/davidbasilefilho/squash-reconcile), so the next release never conflicts. The merge changes no file, and the push is never forced. If `main` holds something `dev` never had, the run fails and changes nothing; bring it into `dev` with a pull request.
 
-The push needs a credential that the `dev` ruleset lets bypass its pull request rule, and only the `reconcile` environment, which only `main` may use, holds it: a deploy key with write access.
+After a push to `dev` it does the same if `main` is still missing there. It then updates the open pull requests that hold work already squashed, and comments on one that has a real conflict.
+
+The push needs a credential that the `dev` ruleset lets bypass its pull request rule: a token of the GitHub App `davidbasilefilho-squash-reconcile`, which expires after an hour. Only the `reconcile` environment, which only `main` and `dev` may use, holds the App's key.
 
 ## One-time repository setup
 
@@ -121,8 +124,8 @@ gh api --method PUT repos/$repo/actions/permissions/workflow --input .github/rul
 gh api --method PUT repos/$repo/actions/permissions --input .github/rulesets/actions-permissions.json
 gh api --method PUT repos/$repo/actions/permissions/selected-actions --input .github/rulesets/actions-allowed.json
 
-# Environments, each limited to the branch that may use it.
-for pair in crates-stable:main crates-dev:dev reconcile:main; do
+# Environments, each limited to the branches that may use it.
+for pair in crates-stable:main crates-dev:dev reconcile:main reconcile:dev; do
   env=${pair%%:*}; branch=${pair##*:}
   gh api --method PUT repos/$repo/environments/$env --input .github/rulesets/environment.json
   gh api --method POST repos/$repo/environments/$env/deployment-branch-policies -f name=$branch -f type=branch
@@ -139,20 +142,13 @@ gh api --method POST repos/$repo/rulesets --input .github/rulesets/release-tags.
 gh api --method PUT repos/$repo/immutable-releases
 ```
 
-The allowed actions are `jdx/mise-action`, `jdx/mr-boxington-action` and `rust-lang/crates-io-auth-action`, besides GitHub's own; every workflow pins each of them to a commit.
+The allowed actions are `jdx/mise-action`, `jdx/mr-boxington-action`, `rust-lang/crates-io-auth-action`, `davidbasilefilho/squash-reconcile` and `oven-sh/setup-bun`, which the one before it uses, besides GitHub's own; every workflow pins each of them to a commit.
 
 The `dev` ruleset has no linear history rule, because reconcile pushes a merge commit. The rulesets forbid deleting `dev` and `main`, so deleting merged branches never touches them. To change a ruleset later, `PUT repos/$repo/rulesets/<id>` with the edited file, and the list of required checks stays `pull-request` and `validation`.
 
-### The reconcile deploy key
+### The reconcile App
 
-```sh
-ssh-keygen -t ed25519 -N "" -C hostspire-reconcile -f reconcile_key
-gh repo deploy-key add reconcile_key.pub --title hostspire-reconcile --allow-write
-gh secret set RECONCILE_DEPLOY_KEY --env reconcile < reconcile_key
-rm reconcile_key reconcile_key.pub
-```
-
-The key is the one static credential in the pipeline, which jactionlint's `checkout-static-credentials` rule allows by name in `.github/jactionlint.yaml`. A GitHub App token, which expires, can replace it if the owner prefers to create an app.
+The App has write access to contents, pull requests and workflows, and is installed on this repository. Its `APP_CLIENT_ID` and `APP_PRIVATE_KEY` are secrets of the `reconcile` environment, and `dev.json` names it as a bypass actor. The [setup guide](https://github.com/davidbasilefilho/squash-reconcile/blob/main/docs/setup.md) has every step, and how to replace the key.
 
 ### Publishing to crates.io
 

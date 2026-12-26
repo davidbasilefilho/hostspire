@@ -132,7 +132,7 @@ mod repository {
     }
 
     /// A directory that holds a fake `gh`, which answers `gh api` from files named after the
-    /// endpoint and records `gh issue` calls. A missing answer is a failed call.
+    /// endpoint. A missing answer is a failed call.
     fn fake_gh(scratch: &Scratch) -> PathBuf {
         let dir = scratch.0.join("fake-gh");
         fs::create_dir_all(dir.join("answers")).expect("writable");
@@ -144,9 +144,6 @@ case $1 in
     key=$(printf '%s' "${2#repos/*/*/}" | tr '/?&=.' '_____')
     [ -f "$FAKE_GH/answers/$key" ] || exit 1
     cat "$FAKE_GH/answers/$key"
-    ;;
-  issue)
-    [ "$2" = list ] || printf '%s\n' "$*" >>"$FAKE_GH/issues"
     ;;
 esac
 "#,
@@ -650,98 +647,6 @@ esac
             }
             assert!(dependent >= 6, "{workflow}: {dependent} jobs were found");
         }
-    }
-
-    /// Catches: a reconcile that force-pushes dev or rewrites its history, a merge that loses a
-    /// commit of dev, and a conflict that is swallowed: it must leave dev as it was, open an issue
-    /// and fail.
-    #[test]
-    fn reconcile_merges_main_into_dev_and_reports_a_conflict() {
-        let scratch = Scratch::new("reconcile");
-        let config = scratch.write(
-            "gitconfig",
-            "[init]\n\tdefaultBranch = main\n[commit]\n\tgpgsign = false\n",
-        );
-        let gh = fake_gh(&scratch);
-        let origin = scratch.0.join("origin.git");
-        let work = scratch.0.join("work");
-        fs::create_dir_all(&origin).expect("writable");
-        git(&origin, &["init", "--bare", "--quiet"], &config);
-        git(
-            &scratch.0,
-            &["clone", "--quiet", &posix(&origin), &posix(&work)],
-            &config,
-        );
-        let commit = |dir: &Path, file: &str, content: &str| {
-            fs::write(dir.join(file), content).expect("writable");
-            git(dir, &["add", file], &config);
-            git(dir, &["commit", "--quiet", "-m", "change"], &config);
-            git(dir, &["rev-parse", "HEAD"], &config)
-        };
-        commit(&work, "shared.txt", "base\n");
-        git(&work, &["push", "--quiet", "origin", "main"], &config);
-        git(&work, &["checkout", "--quiet", "-b", "dev"], &config);
-        git(&work, &["push", "--quiet", "origin", "dev"], &config);
-        let dev_tip = |dir: &Path| git(dir, &["rev-parse", "refs/heads/dev"], &config);
-
-        let reconcile = |main_commit: &str| {
-            let ci = scratch.0.join("ci");
-            let _ = fs::remove_dir_all(&ci);
-            git(
-                &scratch.0,
-                &["clone", "--quiet", &posix(&origin), &posix(&ci)],
-                &config,
-            );
-            let mut env = with_gh(&gh).to_vec();
-            env.push(("GIT_CONFIG_GLOBAL", posix(&config)));
-            let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
-            script_in(&ci, "reconcile.sh", &[main_commit], "", &env)
-        };
-
-        // main gets a release commit, and dev has moved on since.
-        git(&work, &["checkout", "--quiet", "main"], &config);
-        let release = commit(&work, "released.txt", "release\n");
-        git(&work, &["push", "--quiet", "origin", "main"], &config);
-        git(&work, &["checkout", "--quiet", "dev"], &config);
-        let before = commit(&work, "next.txt", "next\n");
-        git(&work, &["push", "--quiet", "origin", "dev"], &config);
-
-        let merged = reconcile(&release);
-        assert_eq!(merged.code, 0, "{}{}", merged.out, merged.err);
-        let after = dev_tip(&origin);
-        assert_ne!(after, before, "dev received the merge");
-        git(
-            &origin,
-            &["merge-base", "--is-ancestor", &before, &after],
-            &config,
-        );
-        git(
-            &origin,
-            &["merge-base", "--is-ancestor", &release, &after],
-            &config,
-        );
-        assert_eq!(reconcile(&release).code, 0, "a rerun finds nothing to do");
-        assert_eq!(dev_tip(&origin), after);
-
-        // Now both sides change the same line.
-        git(&work, &["pull", "--quiet", "origin", "dev"], &config);
-        git(&work, &["checkout", "--quiet", "main"], &config);
-        git(&work, &["pull", "--quiet", "origin", "main"], &config);
-        let conflicting = commit(&work, "shared.txt", "from main\n");
-        git(&work, &["push", "--quiet", "origin", "main"], &config);
-        git(&work, &["checkout", "--quiet", "dev"], &config);
-        commit(&work, "shared.txt", "from dev\n");
-        git(&work, &["push", "--quiet", "origin", "dev"], &config);
-        let diverged = dev_tip(&origin);
-
-        let failed = reconcile(&conflicting);
-        assert_ne!(failed.code, 0, "a real conflict fails the job");
-        assert_eq!(dev_tip(&origin), diverged, "and leaves dev as it was");
-        let issues = fs::read_to_string(gh.join("issues")).expect("an issue was opened");
-        assert!(
-            issues.contains("issue create") && issues.contains("conflict at"),
-            "{issues}"
-        );
     }
 
     /// Runs cargo in a directory. The workspace of the test below has no dependencies, so it needs

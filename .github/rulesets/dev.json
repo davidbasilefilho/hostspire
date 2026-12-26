@@ -3,7 +3,7 @@
   "target": "branch",
   "enforcement": "active",
   "bypass_actors": [
-    { "actor_id": null, "actor_type": "DeployKey", "bypass_mode": "always" }
+    { "actor_id": 6406838, "actor_type": "Integration", "bypass_mode": "always" }
   ],
   "conditions": {
     "ref_name": {

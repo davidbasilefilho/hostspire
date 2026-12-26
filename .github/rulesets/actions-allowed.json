@@ -4,6 +4,8 @@
   "patterns_allowed": [
     "jdx/mise-action@*",
     "jdx/mr-boxington-action@*",
-    "rust-lang/crates-io-auth-action@*"
+    "rust-lang/crates-io-auth-action@*",
+    "davidbasilefilho/squash-reconcile@*",
+    "oven-sh/setup-bun@*"
   ]
 }
