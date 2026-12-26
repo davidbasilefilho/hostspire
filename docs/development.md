@@ -76,6 +76,7 @@ For an ordinary change that touches `apps/` only, the pull request runs 7 jobs (
 
 ### Jobs
 
+- `pull-request` (Linux, once): the title, the branches and the version, with the [`check-pull-request`](https://github.com/davidbasilefilho/worker-app/blob/main/docs/check-pull-request.md) action of Worker App. `branch-model.sh` and `version.sh plain` add the two rules that the action does not have: `dev` takes only work branches and no other branch takes pull requests, and the version is ZeroVer.
 - `check` (Linux, once): format, jactionlint and shellcheck, hk, `cargo deny`, rustdoc, and the dry-run packaging of both crates, which builds them from the files crates.io would receive.
 - `build` (each system): Clippy for that system's own modules, `mise run test` (the repository checks run on Linux only), the service conformance suite from the same compilation, then the install from source that `cargo install --locked` performs. On Windows those two run side by side, because the suite mostly waits there. That release build is the binary a pull request uploads; nothing is built twice.
 - `miri` and `asan` (each system): `hostspire-platform` only. AddressSanitizer on Windows needs the runtime that Visual Studio ships and reports without failing the run.
@@ -142,7 +143,7 @@ gh api --method POST repos/$repo/rulesets --input .github/rulesets/release-tags.
 gh api --method PUT repos/$repo/immutable-releases
 ```
 
-The allowed actions are `jdx/mise-action`, `jdx/mr-boxington-action`, `rust-lang/crates-io-auth-action`, `davidbasilefilho/worker-app/squash-reconcile` and `oven-sh/setup-bun`, which the one before it uses, besides GitHub's own; every workflow pins each of them to a commit.
+The allowed actions are `jdx/mise-action`, `jdx/mr-boxington-action`, `rust-lang/crates-io-auth-action`, `davidbasilefilho/worker-app/check-pull-request`, `davidbasilefilho/worker-app/squash-reconcile` and `oven-sh/setup-bun`, which the two before it use, besides GitHub's own; every workflow pins each of them to a commit.
 
 The `dev` ruleset has no linear history rule, because reconcile pushes a merge commit. The rulesets forbid deleting `dev` and `main`, so deleting merged branches never touches them. To change a ruleset later, `PUT repos/$repo/rulesets/<id>` with the edited file, and the list of required checks stays `pull-request` and `validation`.
 

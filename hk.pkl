@@ -42,8 +42,7 @@ hooks {
     steps {
       ["conventional"] {
         check = new Command {
-          // --commit also accepts the subject that git writes for a merge.
-          argv = List("bash", ".github/scripts/conventional.sh", "--commit", "{{commit_msg_file}}")
+          argv = List("bash", ".github/scripts/conventional.sh", "{{commit_msg_file}}")
         }
       }
     }

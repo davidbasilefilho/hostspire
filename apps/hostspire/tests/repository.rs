@@ -259,7 +259,7 @@ esac
     /// commit, a development number compared as text so that dev.10 sorts below dev.9, a rerun that
     /// fails or tags twice, a pre-release below the release it leads up to, which cargo never
     /// selects), a plain version released as a pre-release or the reverse, and a manifest that
-    /// holds a development number or a version that is not higher than main's.
+    /// holds a development number.
     #[test]
     fn version_rules_decide_what_may_be_released() {
         let scratch = Scratch::new("versions");
@@ -331,53 +331,36 @@ esac
             "main releases no pre-release"
         );
 
-        let newer = |head: &str, main: &str| {
-            script(
-                "version.sh",
-                &["newer", &manifest(head), &manifest(main)],
-                "",
-            )
-            .code
-        };
-        assert_eq!(newer("0.2.0", "0.1.9"), 0);
+        let plain = |version: &str| script("version.sh", &["plain", &manifest(version)], "").code;
+        assert_eq!(plain("0.2.0"), 0);
         assert_ne!(
-            newer("0.1.9", "0.1.9"),
-            0,
-            "an unchanged version must reach neither dev nor main"
-        );
-        assert_ne!(
-            newer("0.3.0-dev.1", "0.2.0"),
+            plain("0.3.0-dev.1"),
             0,
             "the manifest holds the next release, never a development number"
         );
-        let first = script(
-            "version.sh",
-            &[
-                "newer",
-                &manifest("0.1.0"),
-                &posix(&scratch.0.join("absent.toml")),
-            ],
-            "",
-        );
-        assert_eq!(first.code, 0, "{}", first.err);
+        assert_ne!(plain("1.0.0"), 0, "versions are ZeroVer");
     }
 
     /// Catches: a feature branch merged straight into main, a pull request into dev from main, and
-    /// a title that is not a Conventional Commit, which becomes the squash commit and the release
-    /// notes.
+    /// a commit message that is not a Conventional Commit, or a merge commit that the hook refuses.
     #[test]
-    fn pull_requests_follow_the_branch_model_and_title_convention() {
+    fn branches_and_commit_messages_follow_the_conventions() {
         let model = |base: &str, head: &str| script("branch-model.sh", &[base, head], "").code;
         assert_eq!(model("main", "dev"), 0);
         assert_eq!(model("dev", "release/0.1.0/feat/telemetry"), 0);
         assert_ne!(model("main", "release/0.1.0/feat/telemetry"), 0);
         assert_ne!(model("dev", "main"), 0);
 
-        let title = |text: &str| script("conventional.sh", &[], &format!("{text}\n")).code;
-        assert_eq!(title("feat(sync): merge histories without conflicts"), 0);
-        assert_eq!(title("fix!: drop the old format"), 0);
-        assert_ne!(title("Update the readme"), 0);
-        assert_ne!(title("feat: "), 0);
+        let scratch = Scratch::new("messages");
+        let message = |text: &str| {
+            let file = posix(&scratch.write("message", &format!("{text}\n")));
+            script("conventional.sh", &[&file], "").code
+        };
+        assert_eq!(message("feat(sync): merge histories without conflicts"), 0);
+        assert_eq!(message("fix!: drop the old format"), 0);
+        assert_ne!(message("Update the readme"), 0);
+        assert_ne!(message("feat: "), 0);
+        assert_eq!(message("Merge branch 'dev'"), 0);
     }
 
     /// Catches: a code change that is classified as documentation and so skips the builds, the

@@ -11,9 +11,6 @@
 #   version.sh check <manifest>
 #       Prints the workspace version when it is ZeroVer in either form, 0.Y.Z or 0.Y.Z-dev.N with N
 #       from 1; for the jobs that run after the version was applied.
-#   version.sh newer <head-manifest> <main-manifest>
-#       The head holds a plain version that is higher than the one on main. A main without a
-#       manifest has no release yet, so there is nothing to be higher than.
 #   version.sh derive <manifest> <commit>
 #       Prints 0.Y.Z-dev.N for <commit>, where 0.Y.Z is the plain version of <manifest> and N is the
 #       number of first-parent commits of <commit>. It rises with every commit of the branch and a
@@ -114,20 +111,6 @@ cmd_plain() {
   echo "$version"
 }
 
-cmd_newer() {
-  [ $# -eq 2 ] || die "usage: version.sh newer <head-manifest> <main-manifest>"
-  local head main
-  head=$(cmd_plain "$1")
-  if [ ! -f "$2" ]; then
-    echo "$head: main has no manifest yet, so there is no release to be higher than"
-    return
-  fi
-  main=$(cmd_check "$2")
-  [ "$(compare "$head" "$main")" = 1 ] ||
-    die "the version $head must be higher than $main, the version on main: raise it to the next 0.Y.Z"
-  echo "$head is higher than $main"
-}
-
 cmd_derive() {
   [ $# -eq 2 ] || die "usage: version.sh derive <manifest> <commit>"
   local plain count
@@ -217,11 +200,10 @@ main() {
   case $command in
     plain) cmd_plain "$@" ;;
     check) cmd_check "$@" ;;
-    newer) cmd_newer "$@" ;;
     derive) cmd_derive "$@" ;;
     apply) cmd_apply "$@" ;;
     release) cmd_release "$@" ;;
-    *) die "usage: version.sh <plain|check|newer|derive|apply|release> ..." ;;
+    *) die "usage: version.sh <plain|check|derive|apply|release> ..." ;;
   esac
 }
 

@@ -1,29 +1,17 @@
 #!/usr/bin/env bash
-# Checks that a pull request title or a commit message starts with a Conventional Commits subject:
-# type(scope)!: summary. A pull request merges by squash and its title becomes the commit, so the
-# title is checked exactly like a commit.
+# Checks that a commit message starts with a Conventional Commits subject: type(scope)!: summary.
+# The commit-msg hook calls it. The pull request check asks the same of a title, which becomes the
+# squash commit.
 #
-#   conventional.sh [--commit] [file]
+#   conventional.sh <file>
 #
-# The subject is the first line that is neither empty nor a git comment, read from the file or, with
-# no file, from standard input. --commit also accepts the merge commits that git writes itself.
-# Pass a pull request title through the environment and a pipe, never through the script text:
-#   printf '%s\n' "$PR_TITLE" | conventional.sh
+# The subject is the first line that is neither empty nor a git comment. The merge commits that git
+# writes itself are accepted too.
 set -euo pipefail
 
 readonly PATTERN='^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([a-z0-9._/-]+\))?!?: [^ ]'
 
-commit=false
-if [ "${1:-}" = "--commit" ]; then
-  commit=true
-  shift
-fi
-
-if [ $# -gt 0 ]; then
-  input=$(cat -- "$1")
-else
-  input=$(cat)
-fi
+input=$(cat -- "$1")
 
 subject=""
 while IFS= read -r line; do
@@ -35,7 +23,7 @@ while IFS= read -r line; do
   break
 done <<<"$input"
 
-if [ "$commit" = true ] && [[ $subject == "Merge "* ]]; then
+if [[ $subject == "Merge "* ]]; then
   exit 0
 fi
 
