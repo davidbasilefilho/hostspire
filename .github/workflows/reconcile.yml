@@ -36,6 +36,6 @@ jobs:
           # A push that brings a changed workflow file needs it.
           permission-workflows: write
       - name: Reconcile
-        uses: davidbasilefilho/squash-reconcile@069efa654ae51e9b237761f5c89c688300c83423 # v0.1.0
+        uses: davidbasilefilho/worker-app/squash-reconcile@ee8687ba83edbb3f28ec894d6a411fcf208e905c # v0.2.0
         with:
           token: ${{ steps.app-token.outputs.token }}
