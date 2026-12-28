@@ -68,11 +68,12 @@ Nothing runs twice for the same content. `validated.sh` finds proof that a Git t
 | Push to `dev`: no proof for the tree | the same, after `validation` | |
 | Push to `dev`: main merged back, or documentation only | `lookup` | No release, no validation and no cache refresh |
 | Push to `main`: the release | `lookup`, `plan`, `package` for six targets, `attest`, `release`, `binstall`, `crates` when enabled | `validation` too, when no proof exists |
+| Push to `main`, and every Monday | `plan`, and `apply` when the settings differ | It waits for the owner's approval before it changes a setting |
 | Push to `dev` or `main` | `reconcile` | It is a workflow of its own, so a failed release does not block it, nor the other way around |
 
 A tag never starts a release, and release tags cannot be updated or deleted. The only way to release is a merge into `dev` or `main`.
 
-For an ordinary change that touches `apps/` only, the pull request runs 7 jobs (13 when it touches the platform package, 3 when it changes documentation only), and each release adds 3 on the release pull request. Merging into `dev` runs 12 jobs, 13 with crates publishing on, and 3 more `cache` jobs when the dependencies changed; the release on `main` runs 12, 13 with crates publishing on, and the push back into `dev` runs 2.
+For an ordinary change that touches `apps/` only, the pull request runs 7 jobs (13 when it touches the platform package, 3 when it changes documentation only), and each release adds 3 on the release pull request. Merging into `dev` runs 12 jobs, 13 with crates publishing on, and 3 more `cache` jobs when the dependencies changed; the release on `main` runs 12, 13 with crates publishing on, and the push back into `dev` runs 2. `plan` of the settings adds one.
 
 ### Jobs
 
@@ -112,13 +113,10 @@ The push needs a credential that the `dev` ruleset lets bypass its pull request 
 
 ## One-time repository setup
 
-Nothing here is applied by the repository; the owner runs it, once. The JSON files are in `.github/rulesets` and name `davidbasilefilho/hostspire`.
+The owner runs this once, before the [settings](#settings) that the repository applies by itself. The JSON files are in `.github/rulesets`.
 
 ```sh
 repo=davidbasilefilho/hostspire
-
-# Settings: squash merges only, the pull request title becomes the commit, merged branches are deleted.
-gh api --method PATCH repos/$repo --input .github/rulesets/repository.json
 
 # Actions: a read-only token by default, only the actions in use, every action pinned to a commit.
 gh api --method PUT repos/$repo/actions/permissions/workflow --input .github/rulesets/workflow-token.json
@@ -132,20 +130,19 @@ for pair in crates-stable:main crates-dev:dev reconcile:main reconcile:dev; do
   gh api --method POST repos/$repo/environments/$env/deployment-branch-policies -f name=$branch -f type=branch
 done
 
-# Rulesets. Release tags cannot be updated or deleted; the tag is created by the release job.
-# Apply the branch rulesets after the checks have run once, because a ruleset can only require
-# checks that exist.
-gh api --method POST repos/$repo/rulesets --input .github/rulesets/main.json
-gh api --method POST repos/$repo/rulesets --input .github/rulesets/dev.json
-gh api --method POST repos/$repo/rulesets --input .github/rulesets/release-tags.json
-
 # Optional: immutable releases make a published release's assets and tag permanent.
 gh api --method PUT repos/$repo/immutable-releases
 ```
 
-The allowed actions are `jdx/mise-action`, `jdx/mr-boxington-action`, `rust-lang/crates-io-auth-action`, `davidbasilefilho/worker-app/check-pull-request`, `davidbasilefilho/worker-app/squash-reconcile` and `oven-sh/setup-bun`, which the two before it use, besides GitHub's own; every workflow pins each of them to a commit.
+The allowed actions are `jdx/mise-action`, `jdx/mr-boxington-action`, `rust-lang/crates-io-auth-action`, `davidbasilefilho/worker-app/apply-settings`, `davidbasilefilho/worker-app/check-pull-request`, `davidbasilefilho/worker-app/squash-reconcile` and `oven-sh/setup-bun`, which the two before it use, besides GitHub's own; every workflow pins each of them to a commit.
 
-The `dev` ruleset has no linear history rule, because reconcile pushes a merge commit. The rulesets forbid deleting `dev` and `main`, so deleting merged branches never touches them. To change a ruleset later, `PUT repos/$repo/rulesets/<id>` with the edited file, and the list of required checks stays `pull-request` and `validation`.
+### Settings
+
+The merge settings and the rulesets are in `.github/settings.json`: squash merges only, the title of the pull request becomes the commit, merged branches are deleted, and release tags cannot be updated or deleted. After a push to `main`, and once a week, `settings.yml` compares the file with GitHub through the [`apply-settings`](https://github.com/davidbasilefilho/worker-app/blob/main/docs/apply-settings.md) action of Worker App and shows each difference in the summary of the run. Nothing changes until the owner approves the run in the `settings` environment. Change the file, not the settings on GitHub.
+
+The `dev` ruleset has no linear history rule, because reconcile pushes a merge commit. The rulesets forbid deleting `dev` and `main`, so deleting merged branches never touches them. A ruleset can only require checks that have run before, and the list stays `pull-request` and `validation`.
+
+The action uses a GitHub App of its own, with write access to administration. Its `SETTINGS_APP_CLIENT_ID` and `SETTINGS_APP_PRIVATE_KEY` are secrets of the `settings` environment, which only `main` may use and which waits for the owner's approval.
 
 ### The reconcile App
 

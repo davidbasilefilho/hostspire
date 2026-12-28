@@ -1,0 +1,59 @@
+name: Settings
+
+# Keeps the merge settings and the rulesets of GitHub equal to .github/settings.json. The plan shows
+# each difference in the summary of the run, and nothing changes until the owner approves it in the
+# settings environment. docs/development.md has more.
+on:
+  push:
+    branches: [main]
+  # Finds what was changed on GitHub by hand.
+  schedule:
+    - cron: "0 9 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+# A newer push replaces a plan that still waits for the approval.
+concurrency:
+  group: settings
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    if: ${{ github.ref == 'refs/heads/main' && github.repository == 'davidbasilefilho/hostspire' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      changes: ${{ steps.plan.outputs.changes }}
+      approved: ${{ steps.plan.outputs.approved }}
+    steps:
+      - name: Compare the settings
+        id: plan
+        uses: davidbasilefilho/worker-app/apply-settings@44c4ccc6c900217279a1d56ca27a03b53875ba20 # v0.4.0
+        with:
+          mode: plan
+
+  apply:
+    needs: plan
+    if: needs.plan.outputs.changes == 'true'
+    # Holds SETTINGS_APP_CLIENT_ID and SETTINGS_APP_PRIVATE_KEY, and waits for the owner's approval.
+    environment: settings
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Create the App token
+        id: app-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ secrets.SETTINGS_APP_CLIENT_ID }}
+          private-key: ${{ secrets.SETTINGS_APP_PRIVATE_KEY }}
+          permission-administration: write
+          permission-contents: read
+      - name: Apply the approved changes
+        uses: davidbasilefilho/worker-app/apply-settings@44c4ccc6c900217279a1d56ca27a03b53875ba20 # v0.4.0
+        with:
+          mode: apply
+          token: ${{ steps.app-token.outputs.token }}
+          approved: ${{ needs.plan.outputs.approved }}

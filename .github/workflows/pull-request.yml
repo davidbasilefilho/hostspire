@@ -39,7 +39,7 @@ jobs:
       # the version is higher than main's. Documentation releases nothing, so into dev it needs no
       # new version; the list is the one of changes.sh.
       - name: Check the pull request
-        uses: davidbasilefilho/worker-app/check-pull-request@fde45190a9b501d9d9c4b93f72043a6f34bb846d # v0.3.0
+        uses: davidbasilefilho/worker-app/check-pull-request@44c4ccc6c900217279a1d56ca27a03b53875ba20 # v0.4.0
         with:
           source-branch: dev
           allow-forks: false
