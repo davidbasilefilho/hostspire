@@ -1,0 +1,68 @@
+name: Pull request
+
+# Checks what a pull request says about itself, apart from the code: where it comes from, its title,
+# its branches and its version. Its job, `pull-request`, is one of the two that rulesets require.
+#
+# It is a workflow of its own because it also runs when the title, the description or the base branch
+# changes. For a required check GitHub reads only the newest run of a workflow on the commit, so if
+# validation.yml ran on an edit, that run would hide the `validation` that passed.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+# Only the newest state of the pull request matters.
+concurrency:
+  group: pull-request-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # The title becomes the squash commit, the branches follow the branch model, and the version is
+  # a plain ZeroVer 0.Y.Z that is higher than main's, unless the change into dev is documentation
+  # only. All of it is cheap, so an edit reruns all of it. Text from the pull request reaches the
+  # scripts only through the environment.
+  pull-request:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read # reads the pull request and lists its files
+    steps:
+      # First, before anything from the head is checked out or run: a fork controls its own files.
+      # It checks the title, that the head is in this repository, that only dev enters main, and that
+      # the version is higher than main's. Documentation releases nothing, so into dev it needs no
+      # new version; the list is the one of changes.sh.
+      - name: Check the pull request
+        uses: davidbasilefilho/worker-app/check-pull-request@b5b581d481a813c2d3037e9bac5df3eef88271b0 # v0.4.1
+        with:
+          source-branch: dev
+          allow-forks: false
+          version-file: Cargo.toml
+          version-ignore: |
+            docs/**
+            AGENTS.md
+
+      - name: Check out the head
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      # The action lets main into dev, and a pull request into any other branch.
+      - name: Check the branch model
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.head_ref }}
+        run: bash .github/scripts/branch-model.sh "$BASE_REF" "$HEAD_REF"
+
+      # The action accepts any major version, and exempts documentation. The manifest always holds the
+      # next release version. A development number is never written by hand: dev.yml derives
+      # 0.Y.Z-dev.N from the history when it builds and publishes.
+      - name: Require a plain ZeroVer version
+        run: bash .github/scripts/version.sh plain Cargo.toml

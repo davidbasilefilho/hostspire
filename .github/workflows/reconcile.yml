@@ -1,0 +1,41 @@
+name: Reconcile
+
+# After a squash merge into main, puts main back into dev with a merge that changes no file, so that
+# the next release does not conflict with the one before. After a push to dev, it also updates the
+# open pull requests that hold work already squashed.
+#
+# The push needs a GitHub App, because one made with the workflow token cannot pass the rules of dev.
+# docs/development.md has the setup.
+on:
+  push:
+    branches: [main, dev]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: reconcile-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  reconcile:
+    if: ${{ github.ref_protected && github.repository == 'davidbasilefilho/hostspire' }}
+    # Holds APP_CLIENT_ID and APP_PRIVATE_KEY, for runs on main and dev only.
+    environment: reconcile
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Create the App token
+        id: app-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ secrets.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+          # A push that brings a changed workflow file needs it.
+          permission-workflows: write
+      - name: Reconcile
+        uses: davidbasilefilho/worker-app/squash-reconcile@b5b581d481a813c2d3037e9bac5df3eef88271b0 # v0.4.1
+        with:
+          token: ${{ steps.app-token.outputs.token }}
