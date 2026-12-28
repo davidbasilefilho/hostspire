@@ -31,7 +31,7 @@ jobs:
     steps:
       - name: Compare the settings
         id: plan
-        uses: davidbasilefilho/worker-app/apply-settings@44c4ccc6c900217279a1d56ca27a03b53875ba20 # v0.4.0
+        uses: davidbasilefilho/worker-app/apply-settings@b5b581d481a813c2d3037e9bac5df3eef88271b0 # v0.4.1
         with:
           mode: plan
 
@@ -52,7 +52,7 @@ jobs:
           permission-administration: write
           permission-contents: read
       - name: Apply the approved changes
-        uses: davidbasilefilho/worker-app/apply-settings@44c4ccc6c900217279a1d56ca27a03b53875ba20 # v0.4.0
+        uses: davidbasilefilho/worker-app/apply-settings@b5b581d481a813c2d3037e9bac5df3eef88271b0 # v0.4.1
         with:
           mode: apply
           token: ${{ steps.app-token.outputs.token }}

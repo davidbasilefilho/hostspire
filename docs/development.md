@@ -109,7 +109,7 @@ After a release, `reconcile.yml` puts `main` back into `dev` with the [`squash-r
 
 After a push to `dev` it does the same if `main` is still missing there. It then updates the open pull requests that hold work already squashed, and comments on one that has a real conflict.
 
-The push needs a credential that the `dev` ruleset lets bypass its pull request rule: a token of the GitHub App `davidbasilefilho-squash-reconcile`, which expires after an hour. Only the `reconcile` environment, which only `main` and `dev` may use, holds the App's key.
+The push needs a credential that the `dev` ruleset lets bypass its pull request rule: a token of the GitHub App `worker-app-code`, which expires after an hour. Only the `reconcile` environment, which only `main` and `dev` may use, holds the App's key.
 
 ## One-time repository setup
 
