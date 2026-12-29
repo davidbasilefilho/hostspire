@@ -1,0 +1,97 @@
+{
+  "id": "intent-0mxkraqcn-b282",
+  "slug": "hillclimb-hostspire-once-it-works-cost",
+  "objective": "Hillclimb hostspire once it works: cost of the service, accuracy of program detection, storage and sync size, and CI time",
+  "requirements": [],
+  "revision": 1,
+  "state": "Open",
+  "goal": {
+    "criteria": [
+      {
+        "id": "c1",
+        "text": "A hillclimb for whatever needs one",
+        "source": "user",
+        "kind": "check"
+      },
+      {
+        "id": "c2",
+        "text": "CI steps and workflows that run are not redundant: no step and no workflow repeats another",
+        "source": "user",
+        "kind": "check"
+      },
+      {
+        "id": "c3",
+        "text": "Mean CPU and peak private memory of the daemon over 30 min idle and over 30 min of a real build load, release build, default settings, 3 runs each",
+        "source": "addition",
+        "why": "checkable",
+        "kind": "metric",
+        "threshold": "CPU under 1% of the machine and memory under 80 MB"
+      },
+      {
+        "id": "c4",
+        "text": "Frame rate of one fixed scene of a demanding game with the service on and off, alternating, at least 5 runs each",
+        "source": "addition",
+        "why": "checkable",
+        "kind": "metric",
+        "threshold": "no measurable loss, at most 1%"
+      },
+      {
+        "id": "c5",
+        "text": "Precision and recall of detected programs against a trace labelled by hand, covering games, builds, browsers, editors, terminals, launchers and background work",
+        "source": "addition",
+        "why": "checkable",
+        "kind": "metric",
+        "threshold": "at least 95% each, weighted by time"
+      },
+      {
+        "id": "c6",
+        "text": "Size of the synchronised hour files and growth of the local database per day, projected to 400 days",
+        "source": "addition",
+        "why": "checkable",
+        "kind": "metric",
+        "threshold": "under 1 MB synchronised per day of heavy use"
+      },
+      {
+        "id": "c7",
+        "text": "Wall time and total runner minutes of a pull request that changes code, with cold and warm cache, and of one that changes only documentation",
+        "source": "addition",
+        "why": "checkable",
+        "kind": "metric",
+        "threshold": "lowest reachable"
+      },
+      {
+        "id": "c8",
+        "text": "Every reading, test, privacy rule and platform guarantee that held before still holds",
+        "source": "addition",
+        "why": "guardrail",
+        "kind": "check"
+      },
+      {
+        "id": "c9",
+        "text": "Labelled traces and measurements from a real machine stay local; only synthetic fixtures enter the repository",
+        "source": "addition",
+        "why": "guardrail",
+        "kind": "check"
+      }
+    ],
+    "issued": 9,
+    "assumptions": [
+      "Thresholds for cost come from docs/design.md; the others are proposals until the first baseline shows what is realistic",
+      "Starts after the service runs end to end, because there is nothing to measure before; the baseline is taken then",
+      "14 December: hostspire is to be the best performance telemetry there is, and the metric of PresentMon is worth measuring in real time. Read in PresentMon's documentation: one ETW trace gives frame time, CPU busy and wait, GPU busy and wait, displayed time, animation error, dropped frames, display latency and input to photon latency for each frame, in real time; it needs the user to be in the group Performance Log Users, set once with elevation and a new login, and no elevation after that. Today hostspire reads an average frame rate once a second on one vendor's driver only. When to build it is not decided",
+      "Decided on 14 December: no kernel driver, because it is too invasive, and every new measurement is cross-platform by default, so frame timing needs a source or a stated reason on Windows, Linux and macOS. Found by reading a real machine without elevation: the Energy Meter performance counters of Windows give the power of the processor package and of each core through the driver that ships with Windows, so the claim that processor power needs a kernel driver is wrong; temperature and voltage have no such source",
+      "The hillclimbs that hostspire needs include the performance of the service. They start after pull requests 3 and 4 and the guided setup are in dev. Known starting point of the service on one Windows desktop without a game: 0.008% of the processor over one minute, 31 MB, 340 handles; it is one reading, not a baseline",
+      "14 December, first run of 0.1.0-dev.3 with a demanding game on one Windows desktop, 15 minutes, the game in front for half of them: 0.065% of the processor, 21 MB of private memory on average and 26 MB at most with the frame rate helper, 270 KB written per minute, 320 to 1004 handles (the helper gathers them until it is replaced). One run, no comparison of the frame rate with the service off yet",
+      "Defects seen in that run, to repair with tests: 1) 'sessions --since' leaves out a session that is still running or overlaps the period when it began before it; 2) 'watch' says that no game is in front while one is, because only the service reads the frame rate; 3) the frame rate was read for about 250 of the 524 seconds in front, so find where the rest goes; 4) a frame rate of 562 was accepted as the highest, which looks like a menu or a glitch; 5) the averages of a session mix the time in front with the time behind other windows, which hides how the game ran: keep them apart; 6) the frame rate of the vendor library seems to count generated frames, and nothing says so; 7) 'config show' prints the whole address of the data repository; 8) 'setup' offers 'only on request' to a person who wrote the configuration by hand before the first setup; 9) asking whether the service is registered takes about three seconds on Windows",
+      "14 December, results on the merged dev (2e0b141): c3 Windows 0.05 to 0.1 percent and Linux 0.17 to 0.35 percent on hosted runners at rest and beside a build, macOS from 1.18-1.35 to 0.57-0.63 percent after reading the graphics use of programs every 10 s (6 alternating pairs); on one Windows desktop 0.04 percent with a game in front (one run). c4 one fixed scene, 5 rounds of 60 s on and off in alternating order after 20 s to settle: 162.1 against 164.5 frames a second, paired differences +0.2 +0.8 -3.1 -2.5 -2.9 percent, mean -1.5 percent, not significant with 5 pairs (t about -1.9) and with a drift of the scene of 5 percent between rounds; every on phase began 20 s after the service started. Not settled. c5 one day on one machine: 4 of 4 programs found and nothing wrong; editors, terminals and launchers not exercised. c6 209 KB compressed for 6 hours of use, under 1 MB a day. c7 the Windows build of a pull request from 10.5-12.2 to 7.6-10.8 min in a few runs. The frame rate is read for 97 percent of the time a game is in front instead of 72 percent"
+    ],
+    "baseline": {
+      "summary": "14 December. c3, service 0.1.0-dev.6 on hosted runners, 30 min each phase, 3 runs (2 cancelled on macOS): mean of the machine at rest and beside a build: Windows 0.045 to 0.105 and 0.058 to 0.093 percent, at most 15 MB private; Linux 0.17 to 0.20 and 0.26 to 0.35 percent, 13 MB resident; macOS 1.26 and 1.25 percent (one run, over the threshold), 19 MB resident. One real Windows desktop, 0.1.0-dev.3 with synchronisation on: 0.028 percent with a game behind (57 min), 0.037 percent plus 0.013 of the helper with it in front (49 min), 22 MB, 360 to 375 KB written a minute. c4: none. c5: none. c6: 85 KB of JSON an hour of heavy use before Git compresses it. c7: pull request with code 9.3 to 13 min of wall time, 21 to 35 runner minutes, the Windows build about 600 s of them, 250 to 280 s in the service suite. Coverage of the frame rate while a game is in front: 72 percent, 3 percent impossible values",
+      "evidence": "CI run 49339241128; CI runs 49308131335, 49301663601, 49299458658; local logs, not in the repository",
+      "sha": "d341ab1292db6cacd4342a19717508daaa1caae4",
+      "revision": 1,
+      "at": "2026-12-14T18:28:56.566Z"
+    }
+  },
+  "createdAt": "2026-12-12T18:36:41.064Z"
+}

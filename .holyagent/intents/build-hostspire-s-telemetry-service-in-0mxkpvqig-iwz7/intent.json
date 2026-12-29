@@ -1,0 +1,27 @@
+{
+  "id": "intent-0mxkpvqig-iwz7",
+  "slug": "build-hostspire-s-telemetry-service-in",
+  "objective": "Build hostspire's telemetry service in Rust: collect hardware, performance, activity and stability data, keep history, synchronise machines through Git without conflicts, and run as a per-user service on Windows, Linux and macOS",
+  "requirements": [
+    "0.1.0 also records the counters that explain a stutter and that need no elevation (decided on 14 December): latency and queue of the disks, hard page faults, processor time spent in interrupts and deferred procedure calls, the performance limit of the processor, video memory that spilled into system memory, and the use of each engine of the graphics card. Each has a source on Windows, Linux and macOS or a stated reason. The busy time of the graphics card for each frame stays in 0.2.0"
+  ],
+  "revision": 3,
+  "state": "Open",
+  "goal": {
+    "criteria": [],
+    "issued": 0,
+    "assumptions": [
+      "Commits use the GitHub noreply address in every work tree",
+      "README.md keeps the same sections and order as holyagent's, checked by a test",
+      "Project documentation lives in docs/ with an index (README.md), usage.md, data.md, sync.md, design.md and development.md, written against the finished code before the pull request; library documentation is rustdoc on docs.rs, built for Windows, Linux and macOS",
+      "Decided: SQLite through rusqlite with compact blocks; Turso rejected for now. The evaluated tools and reasons are in docs/decisions.md",
+      "Approved: merging pull requests into dev once CI passes on the three systems and the review has no open problem; the reconcile deploy key; the rulesets of main, dev and the release tags; trials of the service on a real machine, also while a game is open",
+      "Still needs approval: the first publication to crates.io, turning publishing on, and the release pull request from dev to main",
+      "First publication: wait until the release is ready; it goes through crates.io by hand",
+      "Decided and applied: only the actions in use may run, each pinned to a commit, and releases are immutable.",
+      "Decided on the daemon security review: the service follows an installed command only at an absolute path inside the user's own home, in folders that nobody else can write; data, log and configuration folders are private to the user; a new copy that fails before it runs also counts as a failed update and is rolled back; tool errors pass through the redactor before the log. Signing the release archives for cargo binstall is a later decision",
+      "Status on 14 December. In dev: pull requests 1 to 5, the last one being the guided setup with prompts (d341ab1); every one passed the validation on the three systems and its review has no open blocker. Verified on a real Windows desktop with 0.1.0-dev.3 (automatic updates find nothing before the first publication): installing, recording, a clean stop and start, the detection of a game and its readings. Never verified: a logoff, a shutdown and a restart of the machine with the service installed. Next: the defects listed in intent-0mxkraqcn-b282, then the release pull request into main (needs approval), the first publication on crates.io, turning publishing on, and the hillclimbs. For 0.2.0: timing of every frame on Windows, Linux and macOS without a kernel driver. Left out of 0.1.0: start counts of very early clean stops, CSV cells that look like formulas, signatures of the release archives, and the wrong message for a few seconds when a start goes back to the previous version"
+    ]
+  },
+  "createdAt": "2026-12-12T17:57:01.816Z"
+}
